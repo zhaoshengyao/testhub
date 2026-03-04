@@ -1,0 +1,44 @@
+# 虚拟环境
+venv/
+env/
+
+# 日志文件
+logs/
+*.log
+
+# 媒体文件
+media/
+
+# IDE文件
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# 环境变量文件
+.env
+
+# 构建文件
+frontend/dist/
+
+# 依赖项
+node_modules/
+
+# 操作系统文件
+Thumbs.db
+.DS_Store
+
+# 临时文件
+*.tmp
+*.temp
+
+# 测试文件
+__pycache__/
+*.pyc
+
+# 包文件
+*.egg
+*.egg-info/
+build/
+dist/
