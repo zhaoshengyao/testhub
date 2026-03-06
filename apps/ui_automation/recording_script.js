@@ -4,7 +4,26 @@
 class TestHubRecorder {
     constructor(sessionId, apiBase) {
         this.sessionId = sessionId;
-        this.apiBase = apiBase || 'http://localhost:8000/api/ui-automation';
+        let inferredApiBase = '';
+        const scriptSrc = document.currentScript && document.currentScript.src;
+        if (scriptSrc) {
+            try {
+                const scriptUrl = new URL(scriptSrc);
+                inferredApiBase = `${scriptUrl.protocol}//${scriptUrl.host}/api/ui-automation`;
+            } catch (e) {
+                // Ignore parse errors and continue with runtime fallbacks.
+            }
+        }
+        if (!inferredApiBase && window.__TESTHUB_API_BASE__) {
+            inferredApiBase = String(window.__TESTHUB_API_BASE__).replace(/\/+$/, '') + '/ui-automation';
+        }
+        if (!inferredApiBase && window.location && window.location.origin) {
+            inferredApiBase = `${window.location.origin}/api/ui-automation`;
+        }
+        if (!inferredApiBase) {
+            inferredApiBase = '/api/ui-automation';
+        }
+        this.apiBase = apiBase || inferredApiBase;
         this.events = [];
         this.sequence = 1;
         this.isRecording = false;

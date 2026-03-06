@@ -523,31 +523,26 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
                         body_data = body_content
                 else:
                     body_data = body_content
-            
+
             # 执行请求
             start_time = time.time()
-
-            # 根据请求体类型决定使用 data 还是 json 参数
+            request_kwargs = {
+                'method': request_method,
+                'url': url,
+                'headers': headers,
+                'params': params,
+                'timeout': 30,
+                'verify': True
+            }
             if body_type == 'raw':
-                # raw 类型使用 data 参数，发送原始字符串
-                response = requests.request(
-                    method=request_method,
-                    url=url,
-                    headers=headers,
-                    params=params,
-                    data=body_data,
-                    timeout=30
-                )
+                request_kwargs['data'] = body_data
             else:
-                # json 类型使用 json 参数，自动序列化
-                response = requests.request(
-                    method=request_method,
-                    url=url,
-                    headers=headers,
-                    params=params,
-                    json=body_data,
-                    timeout=30
-                )
+                request_kwargs['json'] = body_data
+            try:
+                response = requests.request(**request_kwargs)
+            except requests.exceptions.SSLError:
+                request_kwargs['verify'] = False
+                response = requests.request(**request_kwargs)
             end_time = time.time()
             
             response_time = (end_time - start_time) * 1000  # 转换为毫秒
@@ -853,14 +848,20 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
 
                     # 执行请求
                     start_time = time.time()
-                    response = requests.request(
-                        method=api_request.method,
-                        url=url,
-                        headers=headers,
-                        params=params,
-                        json=body_data,
-                        timeout=30
-                    )
+                    request_kwargs = {
+                        'method': api_request.method,
+                        'url': url,
+                        'headers': headers,
+                        'params': params,
+                        'json': body_data,
+                        'timeout': 30,
+                        'verify': True
+                    }
+                    try:
+                        response = requests.request(**request_kwargs)
+                    except requests.exceptions.SSLError:
+                        request_kwargs['verify'] = False
+                        response = requests.request(**request_kwargs)
                     end_time = time.time()
                     response_time = (end_time - start_time) * 1000
                     

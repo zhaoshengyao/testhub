@@ -592,6 +592,7 @@ import {
   getLocatorStrategies
 } from '@/api/ui_automation'
 import { getVariableFunctions } from '@/api/data-factory'
+import { getUiAutomationApiBase } from '@/utils/apiBase'
 
 // 响应式数据
 const projects = ref([])
@@ -1330,7 +1331,8 @@ const startRecordingSession = async () => {
 const generateRecordingScript = (sessionId, token) => {
   // 获取后端API服务器的地址
   // 使用后端API地址，而不是前端开发服务器地址
-  const apiBase = 'http://localhost:8000/api/ui-automation';
+  // Use the platform origin where this page is opened, avoiding hard-coded localhost.
+  const apiBase = getUiAutomationApiBase()
   
   const script = `
 // TestHub 录制脚本

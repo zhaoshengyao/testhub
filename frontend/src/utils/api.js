@@ -1,9 +1,10 @@
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
+import { getApiBase } from '@/utils/apiBase'
 
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: getApiBase(),
   timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
