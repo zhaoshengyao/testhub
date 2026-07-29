@@ -146,8 +146,8 @@ class EnvironmentConfigViewSet(viewsets.ViewSet):
         else:  # Linux
             playwright_cache_dir = os.path.expanduser('~/.cache/ms-playwright')
         
-        # 调试信息：打印缓存路径
-        print(f"Playwright cache dir: {playwright_cache_dir}")
+        # 调试信息：缓存路径
+        logger.debug("Playwright cache dir: %s", playwright_cache_dir)
 
         for browser in playwright_browsers_list:
             installed = False
@@ -460,11 +460,12 @@ class AIIntelligentModeConfigViewSet(viewsets.ViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        logger.info(f"=== AI智能模式 - 开始测试模型连接 ===")
+        logger.info("=== AI智能模式 - 开始测试模型连接 ===")
         logger.info(f"模型类型: {config.model_type}")
         logger.info(f"模型名称: {config.model_name}")
         logger.info(f"API URL: {config.base_url}")
-        logger.info(f"API Key前缀: {config.api_key[:10]}..." if len(config.api_key) > 10 else f"API Key: {config.api_key}")
+        # 注意：api_key 为加密字段，读取即解密明文，严禁写入日志
+        logger.info(f"API Key长度: {len(config.api_key) if config.api_key else 0}")
 
         base_url = config.base_url
         if not base_url:

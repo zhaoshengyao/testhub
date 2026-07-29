@@ -26,7 +26,15 @@ class AppExecutionConsumer(AsyncJsonWebsocketConsumer):
             logger.error(f"WebSocket 断开处理失败: {e}")
 
     async def execution_update(self, event):
+        """处理执行状态更新消息"""
         try:
             await self.send_json(event)
         except Exception as e:
-            logger.error(f"WebSocket 推送消息失败: {e}")
+            logger.error(f"WebSocket 推送状态消息失败: {e}")
+
+    async def execution_log(self, event):
+        """处理实时日志推送消息"""
+        try:
+            await self.send_json(event)
+        except Exception as e:
+            logger.error(f"WebSocket 推送日志消息失败: {e}")

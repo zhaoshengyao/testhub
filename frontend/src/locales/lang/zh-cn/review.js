@@ -227,7 +227,12 @@ export default {
     projectRequired: '请选择项目',
     testcasesRequired: '请选择要评审的用例',
     reviewersRequired: '请选择评审人员',
+    deadlineRequired: '请选择截止日期',
     selectProjectFirst: '请先选择项目',
+
+    // Testcase Selection UI
+    selectedCount: '已选 {count} 个用例',
+    clearAll: '清空全部',
 
     // Messages
     createSuccess: '评审创建成功',

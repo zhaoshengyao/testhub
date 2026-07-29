@@ -318,7 +318,7 @@ import {
   updatePageObjectElement,
   deletePageObjectElement,
   getElements
-} from '@/api/ui_automation'
+} from '@/api/ui-automation'
 
 const { t } = useI18n()
 

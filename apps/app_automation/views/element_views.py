@@ -12,6 +12,7 @@ from .test_case_views import AppPagination
 import hashlib
 import re
 import logging
+import time
 
 from ..models import AppElement
 from ..serializers import AppElementSerializer
@@ -71,24 +72,9 @@ class AppElementViewSet(viewsets.ModelViewSet):
         search = self.request.query_params.get('search', '').strip()
         if search:
             from django.db.models import Q
-            from django.db import connection
-            import json
-            
-            if 'mysql' in connection.vendor:
-                # MySQL: 使用 JSON_CONTAINS 查询
-                search_json = json.dumps(search)  # "登录" → '"登录"'
-                
-                # 不使用表名前缀，让 Django 自动处理
-                queryset = queryset.extra(
-                    where=["name LIKE %s OR JSON_CONTAINS(tags, %s)"],
-                    params=[f'%{search}%', search_json]
-                )
-            else:
-                # PostgreSQL: 使用 @> 运算符
-                queryset = queryset.filter(
-                    Q(name__icontains=search) | 
-                    Q(tags__contains=[search])
-                )
+            queryset = queryset.filter(
+                Q(name__icontains=search) | Q(tags__contains=[search])
+            )
         
         return queryset
     
@@ -396,7 +382,8 @@ class AppElementViewSet(viewsets.ModelViewSet):
             }, status=status.HTTP_404_NOT_FOUND)
         
         try:
-            return FileResponse(open(file_path, 'rb'), content_type='image/png')
+            img_file = open(file_path, 'rb')
+            return FileResponse(img_file, content_type='image/png')
         except Exception as e:
             logger.error(f"读取图片失败: {str(e)}")
             return Response({
@@ -426,8 +413,7 @@ class AppElementViewSet(viewsets.ModelViewSet):
             from PIL import Image
             import io
             import base64
-            import time
-            
+
             # 获取参数
             image_data = request.data.get('image_data', '')
             x = int(request.data.get('x', 0))

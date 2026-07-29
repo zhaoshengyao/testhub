@@ -337,7 +337,8 @@ class AirtestBase:
                     if result.strip():
                         logger.info(f"应用 {package_name} 正在运行")
                         return True
-                except Exception:
+                except Exception as exc:
+                    logger.debug("检查应用运行状态命令失败（尝试下一种方式）: %s", exc)
                     continue
             
             logger.info(f"应用 {package_name} 未运行")

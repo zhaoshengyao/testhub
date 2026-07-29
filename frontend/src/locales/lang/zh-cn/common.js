@@ -23,5 +23,8 @@ export default {
   warning: '警告',
   selectProject: '选择项目',
   previous: '上一步',
-  next: '下一步'
+  next: '下一步',
+  pageNotFound: '页面不存在',
+  pageNotFoundHint: '您访问的页面可能已被删除或暂时不可用',
+  backToHome: '返回首页'
 }

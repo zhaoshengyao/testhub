@@ -1,22 +1,48 @@
 from pathlib import Path
 from decouple import config
+from django.core.exceptions import ImproperlyConfigured
 import os
+import sys
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = config('SECRET_KEY', default='django-insecure-your-secret-key-here')
+# 检测是否在运行测试（manage.py test 或 pytest）
+IS_TESTING = 'test' in sys.argv or 'pytest' in sys.argv or os.environ.get('DJANGO_TEST') == 'true'
 
-DEBUG = config('DEBUG', default=True, cast=bool)
+
+def _require_env(name, *, test_default):
+    """生产/非测试环境强制从环境变量读取，缺失即启动失败；测试环境使用安全的固定占位值。"""
+    value = config(name, default=None)
+    if value in (None, ''):
+        if IS_TESTING:
+            return test_default
+        raise ImproperlyConfigured(
+            f'{name} 必须通过环境变量（或 .env）配置，生产环境禁止使用弱默认值。'
+        )
+    return value
+
+
+# SECRET_KEY：生产环境强制配置，缺失即拒绝启动；测试环境使用固定占位密钥（不接入真实签名）
+SECRET_KEY = _require_env('SECRET_KEY', test_default='test-secret-key-unit-tests-only-not-for-production')
+
+# DEBUG：安全默认 False（生产不应开启调试）；可通过环境变量显式开启用于开发
+DEBUG = config('DEBUG', default=False, cast=bool)
+
+# 字段级加密密钥（独立于 SECRET_KEY，用于加密数据库中的敏感字段如 api_key）。
+# 生产环境强制配置，缺失即启动失败；测试环境使用固定占位密钥。
+FIELD_ENCRYPTION_KEY = _require_env(
+    'FIELD_ENCRYPTION_KEY',
+    test_default='test-field-encryption-key-not-for-production-xxxxxxxx',
+)
 
 # 根据DEBUG模式设置ALLOWED_HOSTS，生产环境不应使用通配符
 if DEBUG:
     ALLOWED_HOSTS = ['*']
 else:
-    ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1',
+    ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1,0.0.0.0',
                            cast=lambda v: [s.strip() for s in v.split(',')])
 
 DJANGO_APPS = [
-    'simpleui',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -26,6 +52,7 @@ DJANGO_APPS = [
 ]
 
 THIRD_PARTY_APPS = [
+    'simpleui',
     'rest_framework',
     'rest_framework.authtoken',
     'rest_framework_simplejwt',  # 添加JWT支持
@@ -40,7 +67,7 @@ LOCAL_APPS = [
     'apps.users',
     'apps.projects',
     'apps.testcases',
-    'apps.testsuites',
+
     'apps.executions',
     'apps.reports',
     'apps.reviews',
@@ -50,8 +77,12 @@ LOCAL_APPS = [
     'apps.api_testing',
     'apps.ui_automation.apps.UiAutomationConfig',
     'apps.app_automation.apps.AppAutomationConfig',  # APP自动化测试
-    'apps.core',
+    'apps.core.apps.CoreConfig',
     'apps.data_factory',
+    'apps.defects',
+    'apps.variables.apps.VariablesConfig',
+    'apps.mock_server.apps.MockServerConfig',
+    'apps.pipeline.apps.PipelineConfig',
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -61,7 +92,9 @@ MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
-    'backend.middleware.DisableCSRFMiddleware',  # 添加CSRF禁用中间件
+    # 仅对 Bearer / 匿名 / 安全方法放行；Cookie 认证路径仍由 CsrfViewMiddleware 校验双提交 CSRF。
+    # 取代原先对全 /api/ 全局禁用 CSRF 的 DisableCSRFMiddleware（纵深防御，review P2-1）。
+    'backend.middleware.CookieAuthCSRFMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
@@ -101,6 +134,11 @@ DATABASES = {
             'charset': 'utf8mb4',
             'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
         },
+        'TEST': {},
+    } if not IS_TESTING else {
+        # 测试环境使用 SQLite 内存数据库，避免 MySQL 内存不足崩溃
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': ':memory:',
     }
 }
 
@@ -138,6 +176,10 @@ STATIC_FILES_ROOT = os.path.join(BASE_DIR, 'static_files')
 MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
+# 报告根目录（独立于 MEDIA_ROOT，避免 Allure 报告被静态文件路由公开访问；
+# 报告仅经签名端点 /api-testing/test-executions/<id>/report/ 访问）。
+REPORTS_ROOT = config('REPORTS_ROOT', default=os.path.join(BASE_DIR, 'private_reports'))
+
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Custom User Model
@@ -146,7 +188,8 @@ AUTH_USER_MODEL = 'users.User'
 # DRF Settings
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework_simplejwt.authentication.JWTAuthentication',  # JWT认证（优先）
+        'apps.users.auth.CookieJWTAuthentication',  # 优先 Cookie(httpOnly) 读 JWT，回退 Bearer 头
+        'rest_framework_simplejwt.authentication.JWTAuthentication',  # 标准 Bearer 头（API 客户端）
         'rest_framework.authentication.TokenAuthentication',  # 保留Token认证（兼容）
         'rest_framework.authentication.SessionAuthentication',
     ],
@@ -165,6 +208,7 @@ REST_FRAMEWORK = {
         'rest_framework.renderers.JSONRenderer',
     ],
 }
+
 
 # JWT Settings
 from datetime import timedelta
@@ -209,24 +253,49 @@ if DEBUG:
     CSRF_COOKIE_SAMESITE = 'Lax'
 else:
     CSRF_COOKIE_SECURE = True
-    CSRF_COOKIE_HTTPONLY = True
+    # 注意：csrftoken（双提交 CSRF）Cookie 必须可被 JS 读取，故保持 httponly=False（Django 默认）；
+    # 真正的会话令牌 access_token/refresh_token 由后端单独以 httponly=True 写入（review P2-1）。
+    CSRF_COOKIE_HTTPONLY = False
     CSRF_COOKIE_SAMESITE = 'Strict'
 
 # CORS Settings
+import socket
+
+def get_local_ip():
+    """获取本地IP地址"""
+    try:
+        # 创建socket连接来获取本地IP
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(('8.8.8.8', 80))
+        local_ip = s.getsockname()[0]
+        s.close()
+        return local_ip
+    except (OSError, socket.error) as e:
+        import logging
+        logging.getLogger(__name__).warning("获取本地IP失败: %s", e)
+        return '127.0.0.1'
+
+# 获取本地IP
+LOCAL_IP = get_local_ip()
+
+
 cors_origins_str = config('CORS_ALLOWED_ORIGINS', default='')
 parsed_cors_origins = [s.strip() for s in cors_origins_str.split(',') if s.strip()]
 
 if DEBUG:
     # 开发环境默认允许本地地址，同时合并环境变量里的配置
     # 优先使用环境变量配置的地址，确保服务器IP优先级最高
+    # 额外允许的 CORS 来源通过 EXTRA_CORS_ORIGINS 环境变量配置（逗号分隔）
+    extra_cors_origins = [s.strip() for s in config('EXTRA_CORS_ORIGINS', default='').split(',') if s.strip()]
     CORS_ALLOWED_ORIGINS = [
         *parsed_cors_origins,  # 环境变量配置的地址优先
+        *extra_cors_origins,  # 额外 CORS 来源
+        f"http://{LOCAL_IP}:3000",  # 自动添加本地IP地址
+        f"http://{LOCAL_IP}:8080",  # 自动添加本地IP地址
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "http://localhost:8080",
         "http://127.0.0.1:8080",
-        "http://192.168.2.85:6089",  # 允许目标网站的地址
-        "https://192.168.2.33",  # 允许录制时的源地址
     ]
     CORS_ALLOW_CREDENTIALS = True
     # 支持EventSource (SSE) 的额外CORS头部
@@ -243,13 +312,15 @@ if DEBUG:
         'cache-control',  # 添加 SSE 需要的头部
     ]
 else:
-    # 生产环境 CORS 配置
+    # 生产环境 CORS 配置（fail-closed：未显式配置来源时不允许任何跨域，
+    # 避免结合 SSE/凭证泄露；与 requirement_analysis 严格白名单保持一致，review P2-2）
     if parsed_cors_origins:
         # 如果配置了 CORS_ALLOWED_ORIGINS，使用配置的值
         CORS_ALLOWED_ORIGINS = parsed_cors_origins
     else:
-        # 如果未配置，允许所有来源（可根据需求调整）
-        CORS_ALLOW_ALL_ORIGINS = True
+        # 未配置时显式为空（不开放全部来源），仅同源可用
+        CORS_ALLOWED_ORIGINS = []
+        CORS_ALLOW_ALL_ORIGINS = False
 
     CORS_ALLOW_CREDENTIALS = True
     CORS_ALLOW_HEADERS = [
@@ -281,17 +352,28 @@ SPECTACULAR_SETTINGS = {
     'SERVE_INCLUDE_SCHEMA': False,
 }
 
+# Celery / Channels / Cache 统一使用 REDIS_URL；生产环境强制配置（禁止内嵌弱密码默认），测试环境使用本地默认
+REDIS_URL = _require_env('REDIS_URL', test_default='redis://127.0.0.1:6379/0')
+
 # Celery Configuration
-CELERY_BROKER_URL = config('REDIS_URL', default='redis://:1234@127.0.0.1:6379/0')
-CELERY_RESULT_BACKEND = config('REDIS_URL', default='redis://:1234@127.0.0.1:6379/0')
+CELERY_BROKER_URL = REDIS_URL
+CELERY_RESULT_BACKEND = REDIS_URL
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+
+# Celery Beat 定时任务配置
+CELERY_BEAT_SCHEDULE = {
+    'environment-health-check': {
+        'task': 'api_testing.health_check_all_environments',
+        'schedule': 300.0,  # 每5分钟检查一次
+    },
+}
 
 # Channels Configuration
 CHANNEL_LAYERS = {
     'default': {
         'BACKEND': 'channels_redis.core.RedisChannelLayer',
         'CONFIG': {
-            'hosts': [config('REDIS_URL', default='redis://:1234@127.0.0.1:6379/0')],
+            'hosts': [REDIS_URL],
         },
     },
 }

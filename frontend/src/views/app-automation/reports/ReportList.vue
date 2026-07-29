@@ -388,6 +388,7 @@ import {
   getAppProjects,
 } from '@/api/app-automation.js'
 import { getExecutionStatusType, getExecutionStatusText, getDisplayStatus, formatDateTime } from '@/utils/app-automation-helpers.js'
+import { safeOpenUrl } from '@/utils/safeOpen'
 
 // ==================== 公共 ====================
 const activeTab = ref('suite')
@@ -471,9 +472,9 @@ async function viewSuiteAllureReport(suite) {
   try {
     const res = await getTestSuiteExecutions(suite.id)
     const records = res.data.data || res.data.results || res.data || []
-    const withReport = records.find(r => r.report_path)
+    const withReport = records.find(r => r.report_url)
     if (withReport) {
-      window.open(`/api/app-automation/executions/${withReport.id}/report/`, '_blank')
+      safeOpenUrl(withReport.report_url)
     } else {
       ElMessage.warning('该套件暂无 Allure 报告')
     }
@@ -566,8 +567,8 @@ function viewCaseDetail(row) {
 }
 
 function viewAllureReport(row) {
-  if (!row.report_path) return ElMessage.warning('该记录没有 Allure 报告')
-  window.open(`/api/app-automation/executions/${row.id}/report/`, '_blank')
+  if (!row.report_url) return ElMessage.warning('该记录没有 Allure 报告')
+  safeOpenUrl(row.report_url)
 }
 
 async function deleteCaseReport(row) {

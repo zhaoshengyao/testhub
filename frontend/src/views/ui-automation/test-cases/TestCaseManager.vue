@@ -569,7 +569,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Search, Plus, Edit, Delete, Check, CaretRight, ArrowUp, ArrowDown, Rank, Picture, Warning, View, ZoomIn, Refresh, WarningFilled, MagicStick, VideoCamera, CopyDocument, Download
@@ -577,6 +577,7 @@ import {
 import draggable from 'vuedraggable'
 import DataFactorySelector from '@/components/DataFactorySelector.vue'
 import { useI18n } from 'vue-i18n'
+import { buildUiAutomationLocalVariableCategories } from '@/composables/useVariableCategories'
 
 const { t } = useI18n()
 
@@ -590,7 +591,7 @@ import {
   runTestCase as runTestCaseApi,
   copyTestCase as copyTestCaseApi,
   getLocatorStrategies
-} from '@/api/ui_automation'
+} from '@/api/ui-automation'
 import { getVariableFunctions } from '@/api/data-factory'
 import { getUiAutomationApiBase } from '@/utils/apiBase'
 
@@ -1047,30 +1048,13 @@ const loadVariableFunctions = async () => {
   } catch (error) {
     console.error('加载变量函数失败:', error)
     ElMessage.error('加载变量函数失败，使用本地数据')
-    useLocalVariableCategories()
+    variableCategories.value = buildUiAutomationLocalVariableCategories(t)
   } finally {
     loading.value = false
   }
 }
 
-// 使用本地变量分类数据作为 fallback
-const useLocalVariableCategories = () => {
-  variableCategories.value = [
-    {
-      label: t('uiAutomation.testCase.variableCategory.randomNumber'),
-      variables: [
-        { name: 'random_int', syntax: '${random_int(min, max, count)}', desc: t('uiAutomation.testCase.variable.randomInt.desc'), example: '${random_int(100, 999, 1)}' },
-        { name: 'random_float', syntax: '${random_float(min, max, precision, count)}', desc: t('uiAutomation.testCase.variable.randomFloat.desc'), example: '${random_float(0, 1, 2, 1)}' }
-      ]
-    },
-    {
-      label: t('uiAutomation.testCase.variableCategory.randomString'),
-      variables: [
-        { name: 'random_string', syntax: '${random_string(length, char_type, count)}', desc: t('uiAutomation.testCase.variable.randomString.desc'), example: '${random_string(8, "all", 1)}' }
-      ]
-    }
-  ]
-}
+// 本地变量分类数据已抽至 @/composables/useVariableCategories
 
 // 计算属性提供变量分类数据
 const variableCategoriesComputed = computed(() => {
@@ -1283,15 +1267,22 @@ onMounted(async () => {
     await onProjectChange()
   }
 
-  // 添加消息监听器，接收录制完成的通知
-  window.addEventListener('message', async (event) => {
-    if (event.data && event.data.type === 'RECORDING_COMPLETED') {
-      console.log('收到录制完成通知，重新加载元素列表...')
-      await loadElements()
-      await loadTestCases()
-      ElMessage.success('录制完成，元素列表已更新')
-    }
-  })
+  // 添加消息监听器，接收录制完成的通知（具名 handler，便于卸载时移除，review P2-8）
+  window.addEventListener('message', handleRecordingMessage)
+})
+
+// 录制完成消息处理（具名，配合 onUnmounted 移除监听，避免路由切换后闭包累积）
+const handleRecordingMessage = async (event) => {
+  if (event.data && event.data.type === 'RECORDING_COMPLETED') {
+    console.log('收到录制完成通知，重新加载元素列表...')
+    await loadElements()
+    await loadTestCases()
+    ElMessage.success('录制完成，元素列表已更新')
+  }
+}
+
+onUnmounted(() => {
+  window.removeEventListener('message', handleRecordingMessage)
 })
 
 // 录制相关方法
@@ -1346,8 +1337,8 @@ const generateRecordingScript = (sessionId, token) => {
 class TestHubRecorder {
   constructor(sessionId) {
     this.sessionId = sessionId;
-    this.apiBase = '${apiBase}';
-    this.token = '${token || ''}';
+    this.apiBase = ${JSON.stringify(apiBase)};
+    this.token = ${JSON.stringify(token || '')};
     this.events = [];
     this.sequence = 1;
     this.isRecording = false;
@@ -1789,10 +1780,10 @@ class TestHubRecorder {
         
         // 通知主应用窗口重新加载元素列表
         if (window.opener) {
-          window.opener.postMessage({ type: 'RECORDING_COMPLETED' }, '*');
+          window.opener.postMessage({ type: 'RECORDING_COMPLETED' }, window.location.origin);
         } else {
           // 如果不是在弹出窗口中，尝试向父窗口发送消息
-          window.parent.postMessage({ type: 'RECORDING_COMPLETED' }, '*');
+          window.parent.postMessage({ type: 'RECORDING_COMPLETED' }, window.location.origin);
         }
         
         return testCase;
@@ -1806,8 +1797,8 @@ class TestHubRecorder {
 }
 
 // 创建录制器实例
-const recorder = new TestHubRecorder('${sessionId}');
-console.log('TestHub Recorder initialized. Session ID: ${sessionId}');
+const recorder = new TestHubRecorder(${JSON.stringify(String(sessionId))});
+console.log('TestHub Recorder initialized. Session ID: ' + ${JSON.stringify(String(sessionId))});
 console.log('Use: recorder.start() to begin recording');
 console.log('Use: recorder.stop() to stop recording');
 console.log('Use: recorder.saveAsTestCase("测试用例名称", "测试用例描述") to save as test case');

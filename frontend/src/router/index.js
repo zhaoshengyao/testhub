@@ -6,33 +6,7 @@ import i18n from '@/locales'
 import Login from '@/views/auth/Login.vue'
 import Register from '@/views/auth/Register.vue'
 import Layout from '@/layout/index.vue'
-import ProjectList from '@/views/projects/ProjectList.vue'
 import Home from '@/views/Home.vue'
-import DataFactory from '@/views/data-factory/DataFactory.vue'
-import ApiDashboard from '@/views/api-testing/Dashboard.vue'
-import ApiProjectManagement from '@/views/api-testing/ProjectManagement.vue'
-import ApiInterfaceManagement from '@/views/api-testing/InterfaceManagement.vue'
-import ApiAutomationTesting from '@/views/api-testing/AutomationTesting.vue'
-import ApiRequestHistory from '@/views/api-testing/RequestHistory.vue'
-import ApiEnvironmentManagement from '@/views/api-testing/EnvironmentManagement.vue'
-import ApiReportView from '@/views/api-testing/ReportView.vue'
-import ApiScheduledTasks from '@/views/api-testing/ScheduledTasks.vue'
-import ApiAIServiceConfig from '@/views/api-testing/AIServiceConfig.vue'
-import NotificationLogs from '@/views/notification/NotificationLogs.vue'
-import UiDashboard from '@/views/ui-automation/dashboard/Dashboard.vue'
-import UiProjectList from '@/views/ui-automation/projects/ProjectList.vue'
-import UiElementManagerEnhanced from '@/views/ui-automation/elements/ElementManagerEnhanced.vue'
-import UiTestCaseManager from '@/views/ui-automation/test-cases/TestCaseManager.vue'
-import UiScriptEditorEnhanced from '@/views/ui-automation/scripts/ScriptEditorEnhanced.vue'
-import UiScriptList from '@/views/ui-automation/scripts/ScriptList.vue'
-import UiSuiteList from '@/views/ui-automation/suites/SuiteList.vue'
-import UiExecutionList from '@/views/ui-automation/executions/ExecutionList.vue'
-import UiReportList from '@/views/ui-automation/reports/ReportList.vue'
-import UiScheduledTasks from '@/views/ui-automation/scheduled-tasks/ScheduledTasks.vue'
-import UiNotificationLogs from '@/views/ui-automation/notification/NotificationLogs.vue'
-import UiAITesting from '@/views/ui-automation/ai/AITesting.vue'
-import UiAICaseList from '@/views/ui-automation/ai/AICaseList.vue'
-import UiAIExecutionRecords from '@/views/ui-automation/ai/AIExecutionRecords.vue'
 
 /** @type {import('vue-router').RouteRecordRaw[]} */
 const routes = [
@@ -60,9 +34,30 @@ const routes = [
   },
   {
     path: '/ai-generation/assistant',
-    name: 'Assistant',
-    component: () => import('@/views/assistant/AssistantView.vue'),
-    meta: { requiresAuth: true, title: 'AI助手' }
+    redirect: '/assistant/chat'
+  },
+  {
+    path: '/assistant',
+    component: Layout,
+    meta: { requiresAuth: true },
+    children: [
+      {
+        path: '',
+        redirect: 'chat'
+      },
+      {
+        path: 'chat',
+        name: 'Assistant',
+        component: () => import('@/views/assistant/AssistantView.vue'),
+        meta: { title: 'AI助手' }
+      },
+      {
+        path: 'config',
+        name: 'AssistantConfig',
+        component: () => import('@/views/assistant/AssistantConfig.vue'),
+        meta: { title: 'AI助手配置' }
+      }
+    ]
   },
   {
     path: '/ai-generation',
@@ -82,7 +77,7 @@ const routes = [
       {
         path: 'projects',
         name: 'Projects',
-        component: ProjectList,
+        component: () => import('@/views/projects/ProjectList.vue'),
         meta: { title: '项目管理' }
       },
       {
@@ -90,30 +85,6 @@ const routes = [
         name: 'ProjectDetail',
         component: () => import('@/views/projects/ProjectDetail.vue'),
         meta: { title: '项目详情' }
-      },
-      {
-        path: 'testcases',
-        name: 'TestCases',
-        component: () => import('@/views/testcases/TestCaseList.vue'),
-        meta: { title: '测试用例' }
-      },
-      {
-        path: 'testcases/create',
-        name: 'CreateTestCase',
-        component: () => import('@/views/testcases/TestCaseForm.vue'),
-        meta: { title: '创建测试用例' }
-      },
-      {
-        path: 'testcases/:id',
-        name: 'TestCaseDetail',
-        component: () => import('@/views/testcases/TestCaseDetail.vue'),
-        meta: { title: '测试用例详情' }
-      },
-      {
-        path: 'testcases/:id/edit',
-        name: 'EditTestCase',
-        component: () => import('@/views/testcases/TestCaseEdit.vue'),
-        meta: { title: '编辑测试用例' }
       },
       {
         path: 'versions',
@@ -196,6 +167,65 @@ const routes = [
     ]
   },
   {
+    path: '/testcases',
+    component: Layout,
+    meta: { requiresAuth: true },
+    children: [
+      {
+        path: '',
+        redirect: '/testcases/list'
+      },
+      {
+        path: 'list',
+        name: 'TestCases',
+        component: () => import('@/views/testcases/TestCaseList.vue'),
+        meta: { title: '测试用例' }
+      },
+      {
+        path: 'create',
+        name: 'CreateTestCase',
+        component: () => import('@/views/testcases/TestCaseForm.vue'),
+        meta: { title: '创建测试用例' }
+      },
+      {
+        path: ':id',
+        name: 'TestCaseDetail',
+        component: () => import('@/views/testcases/TestCaseDetail.vue'),
+        meta: { title: '测试用例详情' }
+      },
+      {
+        path: ':id/edit',
+        name: 'EditTestCase',
+        component: () => import('@/views/testcases/TestCaseEdit.vue'),
+        meta: { title: '编辑测试用例' }
+      },
+      {
+        path: 'defects',
+        name: 'DefectList',
+        component: () => import('@/views/defects/DefectList.vue'),
+        meta: { title: '缺陷管理', requiresAuth: true }
+      },
+      {
+        path: 'defects/create',
+        name: 'CreateDefect',
+        component: () => import('@/views/defects/DefectForm.vue'),
+        meta: { title: '新建缺陷', requiresAuth: true }
+      },
+      {
+        path: 'defects/:id',
+        name: 'DefectDetail',
+        component: () => import('@/views/defects/DefectDetail.vue'),
+        meta: { title: '缺陷详情', requiresAuth: true }
+      },
+      {
+        path: 'defects/:id/edit',
+        name: 'EditDefect',
+        component: () => import('@/views/defects/DefectForm.vue'),
+        meta: { title: '编辑缺陷', requiresAuth: true }
+      }
+    ]
+  },
+  {
     path: '/api-testing',
     component: Layout,
     meta: { requiresAuth: true },
@@ -207,62 +237,68 @@ const routes = [
       {
         path: 'dashboard',
         name: 'ApiDashboard',
-        component: ApiDashboard,
+        component: () => import('@/views/api-testing/Dashboard.vue'),
         meta: { title: '数据看板' }
       },
       {
         path: 'projects',
         name: 'ApiProjects',
-        component: ApiProjectManagement,
+        component: () => import('@/views/api-testing/ProjectManagement.vue'),
         meta: { title: '项目管理' }
       },
       {
         path: 'interfaces',
         name: 'ApiInterfaces',
-        component: ApiInterfaceManagement,
+        component: () => import('@/views/api-testing/InterfaceManagement.vue'),
         meta: { title: '接口管理' }
       },
       {
         path: 'automation',
         name: 'ApiAutomation',
-        component: ApiAutomationTesting,
+        component: () => import('@/views/api-testing/AutomationTesting.vue'),
         meta: { title: '自动化测试' }
       },
       {
         path: 'history',
         name: 'ApiHistory',
-        component: ApiRequestHistory,
+        component: () => import('@/views/api-testing/RequestHistory.vue'),
         meta: { title: '请求历史' }
       },
       {
         path: 'environments',
         name: 'ApiEnvironments',
-        component: ApiEnvironmentManagement,
+        component: () => import('@/views/api-testing/EnvironmentManagement.vue'),
         meta: { title: '环境管理' }
       },
       {
         path: 'reports',
         name: 'ApiReports',
-        component: ApiReportView,
+        component: () => import('@/views/api-testing/ReportView.vue'),
         meta: { title: '测试报告' }
       },
       {
         path: 'scheduled-tasks',
         name: 'ApiScheduledTasks',
-        component: ApiScheduledTasks,
+        component: () => import('@/views/api-testing/ScheduledTasks.vue'),
         meta: { title: '定时任务' }
       },
       {
         path: 'ai-service-config',
         name: 'ApiAIServiceConfig',
-        component: ApiAIServiceConfig,
+        component: () => import('@/views/api-testing/AIServiceConfig.vue'),
         meta: { title: 'AI服务配置' }
       },
       {
         path: 'notification-logs',
         name: 'ApiNotificationLogs',
-        component: NotificationLogs,
+        component: () => import('@/views/notification/NotificationLogs.vue'),
         meta: { title: '通知列表' }
+      },
+      {
+        path: 'performance',
+        name: 'ApiPerformanceDashboard',
+        component: () => import('@/views/api-testing/PerformanceDashboard.vue'),
+        meta: { title: '性能监控' }
       }
     ]
   },
@@ -278,73 +314,73 @@ const routes = [
       {
         path: 'dashboard',
         name: 'UiDashboard',
-        component: UiDashboard,
+        component: () => import('@/views/ui-automation/dashboard/Dashboard.vue'),
         meta: { title: '数据看板' }
       },
       {
         path: 'projects',
         name: 'UiProjects',
-        component: UiProjectList,
+        component: () => import('@/views/ui-automation/projects/ProjectList.vue'),
         meta: { title: '项目管理' }
       },
       {
         path: 'elements-enhanced',
         name: 'UiElementsEnhanced',
-        component: UiElementManagerEnhanced,
+        component: () => import('@/views/ui-automation/elements/ElementManagerEnhanced.vue'),
         meta: { title: '元素管理' }
       },
       {
         path: 'test-cases',
         name: 'UiTestCases',
-        component: UiTestCaseManager,
+        component: () => import('@/views/ui-automation/test-cases/TestCaseManager.vue'),
         meta: { title: '用例管理' }
       },
       {
         path: 'scripts-enhanced',
         name: 'UiScriptsEnhanced',
-        component: UiScriptEditorEnhanced,
+        component: () => import('@/views/ui-automation/scripts/ScriptEditorEnhanced.vue'),
         meta: { title: '脚本生成' }
       },
       {
         path: 'scripts/editor',
         name: 'UiScriptEditor',
-        component: UiScriptEditorEnhanced,
+        component: () => import('@/views/ui-automation/scripts/ScriptEditorEnhanced.vue'),
         meta: { title: '脚本编辑器' }
       },
       {
         path: 'scripts',
         name: 'UiScripts',
-        component: UiScriptList,
+        component: () => import('@/views/ui-automation/scripts/ScriptList.vue'),
         meta: { title: '脚本列表' }
       },
       {
         path: 'suites',
         name: 'UiSuites',
-        component: UiSuiteList,
+        component: () => import('@/views/ui-automation/suites/SuiteList.vue'),
         meta: { title: '套件管理' }
       },
       {
         path: 'executions',
         name: 'UiExecutions',
-        component: UiExecutionList,
+        component: () => import('@/views/ui-automation/executions/ExecutionList.vue'),
         meta: { title: '执行记录' }
       },
       {
         path: 'reports',
         name: 'UiReports',
-        component: UiReportList,
+        component: () => import('@/views/ui-automation/reports/ReportList.vue'),
         meta: { title: '测试报告' }
       },
       {
         path: 'scheduled-tasks',
         name: 'UiScheduledTasks',
-        component: UiScheduledTasks,
+        component: () => import('@/views/ui-automation/scheduled-tasks/ScheduledTasks.vue'),
         meta: { title: '定时任务' }
       },
       {
         path: 'notification-logs',
         name: 'UiNotificationLogs',
-        component: UiNotificationLogs,
+        component: () => import('@/views/ui-automation/notification/NotificationLogs.vue'),
         meta: { title: '通知列表' }
       }
     ]
@@ -361,19 +397,19 @@ const routes = [
       {
         path: 'testing',
         name: 'AITesting',
-        component: UiAITesting,
+        component: () => import('@/views/ui-automation/ai/AITesting.vue'),
         meta: { title: 'AI 智能测试' }
       },
       {
         path: 'cases',
         name: 'AICaseList',
-        component: UiAICaseList,
+        component: () => import('@/views/ui-automation/ai/AICaseList.vue'),
         meta: { title: 'AI 用例管理' }
       },
       {
         path: 'execution-records',
         name: 'AIExecutionRecords',
-        component: UiAIExecutionRecords,
+        component: () => import('@/views/ui-automation/ai/AIExecutionRecords.vue'),
         meta: { title: 'AI测试报告' }
       }
     ]
@@ -381,7 +417,7 @@ const routes = [
   {
     path: '/data-factory',
     name: 'DataFactory',
-    component: DataFactory,
+    component: () => import('@/views/data-factory/DataFactory.vue'),
     meta: { requiresAuth: true, title: '数据工厂' }
   },
   {
@@ -443,9 +479,21 @@ const routes = [
           {
             path: 'dify',
             name: 'DifyConfig',
-            component: () => import('@/views/configuration/DifyConfig.vue'),
-            meta: { title: 'AI评测师配置' }
-          }
+            component: () => import('@/views/assistant/AssistantConfig.vue'),
+            meta: { title: 'AI助手配置' }
+          },
+          {
+            path: 'variables',
+            name: 'VariableManagement',
+            component: () => import('@/views/variables/VariableManagement.vue'),
+            meta: { title: '变量管理' }
+          },
+          {
+            path: 'variable-groups',
+            name: 'VariableGroupManagement',
+            component: () => import('@/views/variables/VariableGroupManagement.vue'),
+            meta: { title: '变量组管理' }
+          },
         ]
       }
     ]
@@ -527,12 +575,79 @@ const routes = [
         meta: { title: '执行记录' }
       },
       {
+        path: 'executions/:id',
+        name: 'AppExecutionDetail',
+        component: () => import('@/views/app-automation/executions/ExecutionDetail.vue'),
+        meta: { title: '执行详情' }
+      },
+      {
         path: 'reports',
         name: 'AppReportList',
         component: () => import('@/views/app-automation/reports/ReportList.vue'),
         meta: { title: '测试报告' }
       }
     ]
+  },
+  // AI 测试流水线路由
+  {
+    path: '/pipeline',
+    component: Layout,
+    meta: { requiresAuth: true },
+    children: [
+      {
+        path: '',
+        redirect: 'runs'
+      },
+      {
+        path: 'runs',
+        name: 'PipelineList',
+        component: () => import('@/views/pipeline/PipelineList.vue'),
+        meta: { title: '流水线列表' }
+      },
+      {
+        path: 'runs/:id',
+        name: 'PipelineDetail',
+        component: () => import('@/views/pipeline/PipelineDetail.vue'),
+        meta: { title: '流水线详情' }
+      }
+    ]
+  },
+  // Mock服务器路由
+  {
+    path: '/mock-server',
+    component: Layout,
+    meta: { requiresAuth: true },
+    children: [
+      {
+        path: '',
+        redirect: 'projects'
+      },
+      {
+        path: 'projects',
+        name: 'MockProjects',
+        component: () => import('@/views/mock-server/ProjectManagement.vue'),
+        meta: { title: 'Mock项目管理' }
+      },
+      {
+        path: 'routes',
+        name: 'MockRoutes',
+        component: () => import('@/views/mock-server/RouteManagement.vue'),
+        meta: { title: 'Mock路由管理' }
+      },
+      {
+        path: 'logs',
+        name: 'MockLogs',
+        component: () => import('@/views/mock-server/RequestLogs.vue'),
+        meta: { title: '请求日志' }
+      }
+    ]
+  },
+  // 404 兜底路由
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'NotFound',
+    component: () => import('@/views/NotFound.vue'),
+    meta: { title: '页面不存在' }
   }
 ]
 
@@ -541,19 +656,33 @@ const router = createRouter({
   routes
 })
 
+// 全局处理 NavigationDuplicated 错误（用户快速点击同一菜单项时触发）
+const originalPush = router.push
+router.push = function push(location) {
+  return originalPush.call(this, location).catch((err) => {
+    if (err.name !== 'NavigationDuplicated') throw err
+  })
+}
+const originalReplace = router.replace
+router.replace = function replace(location) {
+  return originalReplace.call(this, location).catch((err) => {
+    if (err.name !== 'NavigationDuplicated') throw err
+  })
+}
+
 router.beforeEach(async (to, from, next) => {
   const userStore = useUserStore()
 
   console.log('路由守卫:', {
     to: to.path,
     from: from.path,
-    hasToken: !!userStore.accessToken,
+    hasToken: userStore.loggedIn,
     hasUser: !!userStore.user,
     isAuthenticated: userStore.isAuthenticated
   })
 
-  // 只在应用初始化或从登录页面导航时初始化认证
-  if (!userStore.user && userStore.accessToken) {
+  // 只在应用初始化或从登录页面导航时初始化认证（令牌存于 httpOnly Cookie，用 loggedIn 标志判断）
+  if (!userStore.user && userStore.loggedIn) {
     try {
       console.log('初始化认证...')
       await userStore.initAuth()
@@ -563,6 +692,8 @@ router.beforeEach(async (to, from, next) => {
       })
     } catch (error) {
       console.error('认证初始化失败:', error)
+      next('/login')
+      return
     }
   }
 

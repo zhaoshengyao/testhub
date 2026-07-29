@@ -227,7 +227,12 @@ export default {
     projectRequired: 'Please select project',
     testcasesRequired: 'Please select test cases for review',
     reviewersRequired: 'Please select reviewers',
+    deadlineRequired: 'Please select deadline',
     selectProjectFirst: 'Please select a project first',
+
+    // Testcase Selection UI
+    selectedCount: '{count} test cases selected',
+    clearAll: 'Clear All',
 
     // Messages
     createSuccess: 'Review created successfully',

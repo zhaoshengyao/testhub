@@ -95,7 +95,7 @@
           <el-tab-pane :label="$t('apiTesting.history.requestInfo')" name="request">
             <div class="detail-section">
               <h4>{{ $t('apiTesting.history.requestUrl') }}</h4>
-              <el-input v-model="selectedHistory.request_data.url" readonly />
+              <el-input :model-value="formatUrl(selectedHistory.request_data.url)" readonly />
 
               <h4>{{ $t('apiTesting.history.requestHeaders') }}</h4>
               <el-table :data="formatHeaders(selectedHistory.request_data.headers)" style="width: 100%">
@@ -117,7 +117,7 @@
 
               <h4 v-if="selectedHistory.request_data.body">{{ $t('apiTesting.history.requestBody') }}</h4>
               <pre v-if="selectedHistory.request_data.body" class="json-content">
-                {{ JSON.stringify(selectedHistory.request_data.body, null, 2) }}
+                {{ formatJson(selectedHistory.request_data.body) }}
               </pre>
             </div>
           </el-tab-pane>
@@ -152,6 +152,54 @@
               <el-empty :description="$t('apiTesting.history.noResponseData')" />
             </div>
           </el-tab-pane>
+
+          <el-tab-pane :label="tr('apiTesting.history.resolvedVariables', 'Variables')" name="variables">
+            <div class="detail-section">
+              <h4>{{ tr('apiTesting.history.resolvedVariables', 'Resolved Variables') }}</h4>
+              <pre v-if="hasData(selectedHistory.resolved_variables)" class="json-content">
+                {{ formatJson(selectedHistory.resolved_variables) }}
+              </pre>
+              <el-empty v-else :description="tr('apiTesting.history.noResolvedVariables', 'No resolved variables')" />
+
+              <h4>{{ tr('apiTesting.history.extractedVariables', 'Extracted Variables') }}</h4>
+              <pre v-if="hasData(selectedHistory.extracted_variables)" class="json-content">
+                {{ formatJson(selectedHistory.extracted_variables) }}
+              </pre>
+              <el-empty v-else :description="tr('apiTesting.history.noExtractedVariables', 'No extracted variables')" />
+            </div>
+          </el-tab-pane>
+
+          <el-tab-pane :label="tr('apiTesting.history.extractorResults', 'Extractors')" name="extractors">
+            <div class="detail-section">
+              <el-table
+                v-if="Array.isArray(selectedHistory.extractor_results) && selectedHistory.extractor_results.length > 0"
+                :data="selectedHistory.extractor_results"
+                style="width: 100%"
+              >
+                <el-table-column prop="target" :label="tr('apiTesting.history.targetVariable', 'Target')" min-width="140" />
+                <el-table-column prop="type" :label="tr('apiTesting.history.extractorType', 'Type')" width="120" />
+                <el-table-column prop="expression" :label="tr('apiTesting.history.expression', 'Expression')" min-width="180" />
+                <el-table-column :label="tr('apiTesting.history.result', 'Result')" width="120">
+                  <template #default="{ row }">
+                    <el-tag :type="row.success ? 'success' : 'danger'">
+                      {{ row.success ? tr('apiTesting.common.success', 'Success') : tr('apiTesting.common.failed', 'Failed') }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column :label="tr('apiTesting.history.value', 'Value')" min-width="180">
+                  <template #default="{ row }">
+                    <span>{{ formatCellValue(maskSensitiveData(row.value, row.target)) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column :label="tr('apiTesting.history.error', 'Error')" min-width="180">
+                  <template #default="{ row }">
+                    <span>{{ row.error || '-' }}</span>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <el-empty v-else :description="tr('apiTesting.history.noExtractorResults', 'No extractor results')" />
+            </div>
+          </el-tab-pane>
         </el-tabs>
       </div>
 
@@ -170,6 +218,7 @@ import { ref, onMounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import api from '@/utils/api'
+import { formatSensitiveJson, formatSensitiveUrl, maskSensitiveData } from '@/utils/apiTestingSecurity'
 import { deleteRequestHistory, batchDeleteRequestHistory } from '@/api/api-testing'
 import dayjs from 'dayjs'
 import HistoryTable from './components/HistoryTable.vue'
@@ -188,21 +237,30 @@ const selectedHistory = ref(null)
 const detailTab = ref('request')
 const selectedIds = ref([])
 
+const tr = (key, fallback) => {
+  const value = t(key)
+  return value === key ? fallback : value
+}
+
 const currentHistory = computed(() => {
   return activeTab.value === 'HTTP' ? httpHistory.value : websocketHistory.value
 })
+
+const formatUrl = (url) => {
+  return formatSensitiveUrl(url)
+}
 
 const responseBodyText = computed(() => {
   if (!selectedHistory.value?.response_data) return ''
   
   try {
     if (selectedHistory.value.response_data.json) {
-      return JSON.stringify(selectedHistory.value.response_data.json, null, 2)
+      return formatJson(selectedHistory.value.response_data.json)
     } else {
-      return selectedHistory.value.response_data.body || ''
+      return formatJson(selectedHistory.value.response_data.body)
     }
   } catch (e) {
-    return selectedHistory.value.response_data.body || ''
+    return formatJson(selectedHistory.value.response_data.body)
   }
 })
 
@@ -233,8 +291,32 @@ const formatHeaders = (headers) => {
   if (!headers || typeof headers !== 'object') return []
   return Object.keys(headers).map(key => ({
     key,
-    value: headers[key]
+    value: formatCellValue(maskSensitiveData(headers[key], key))
   }))
+}
+
+const hasData = (value) => {
+  if (value === null || value === undefined) return false
+  if (Array.isArray(value)) return value.length > 0
+  if (typeof value === 'object') return Object.keys(value).length > 0
+  return value !== ''
+}
+
+const formatJson = (value) => {
+  if (!hasData(value)) return ''
+  return formatSensitiveJson(value)
+}
+
+const formatCellValue = (value) => {
+  if (value === null || value === undefined || value === '') {
+    return '-'
+  }
+
+  if (typeof value === 'object') {
+    return formatJson(value)
+  }
+
+  return String(value)
 }
 
 const loadHistory = async () => {

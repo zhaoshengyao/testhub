@@ -6,15 +6,31 @@ from django.db.models.functions import TruncDate, Length
 from django.utils import timezone
 from datetime import timedelta, datetime
 from .models import TestReport, ReportTemplate
+from .serializers import TestReportSerializer
 from apps.executions.models import TestPlan, TestRun, TestRunCase
-from apps.testcases.models import TestCase
+from apps.testcases.models import TestCase as TestCaseModel
 from apps.requirement_analysis.models import RequirementAnalysis, GeneratedTestCase, BusinessRequirement
 
 class TestReportViewSet(viewsets.ModelViewSet):
     """测试报告视图集"""
     queryset = TestReport.objects.all()
+    serializer_class = TestReportSerializer
     permission_classes = [permissions.IsAuthenticated]
-    
+
+    def get_queryset(self):
+        # 对象级鉴权：仅报告生成者或所属项目成员可访问；管理员可见全部
+        user = self.request.user
+        if user.is_staff or user.is_superuser:
+            return TestReport.objects.all()
+        return TestReport.objects.filter(
+            Q(generated_by=user)
+            | Q(project__owner=user)
+            | Q(project__members=user)
+        ).distinct()
+
+    def perform_create(self, serializer):
+        serializer.save(generated_by=self.request.user)
+
     @action(detail=False, methods=['get'])
     def dashboard(self, request):
         """获取概览数据"""
@@ -22,7 +38,7 @@ class TestReportViewSet(viewsets.ModelViewSet):
         
         # 基础查询集
         plans_qs = TestPlan.objects.filter(is_active=True)
-        cases_qs = TestCase.objects.all()
+        cases_qs = TestCaseModel.objects.all()
         
         if project_id:
             plans_qs = plans_qs.filter(projects__id=project_id)
@@ -197,7 +213,7 @@ class TestReportViewSet(viewsets.ModelViewSet):
         """获取AI效能分析"""
         project_id = request.query_params.get('project')
         
-        cases_qs = TestCase.objects.all()
+        cases_qs = TestCaseModel.objects.all()
         generated_qs = GeneratedTestCase.objects.all()
         requirements_qs = BusinessRequirement.objects.all()
         

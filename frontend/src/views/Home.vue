@@ -46,6 +46,15 @@
           <p>{{ $t('home.aiCaseGenerationDesc') }}</p>
         </div>
 
+        <!-- 用例与缺陷管理 -->
+        <div class="nav-card" @click="handleNavigate('testcases')" role="button" tabindex="0">
+          <div class="card-icon testcase-icon">
+            <el-icon><Document /></el-icon>
+          </div>
+          <h3>{{ $t('home.testCaseAndDefectManagement') }}</h3>
+          <p>{{ $t('home.testCaseAndDefectManagementDesc') }}</p>
+        </div>
+
         <!-- 接口测试 -->
         <div class="nav-card" @click="handleNavigate('api')" role="button" tabindex="0">
           <div class="card-icon api-icon">
@@ -106,6 +115,22 @@
           <h3>{{ $t('home.configCenter') }}</h3>
           <p>{{ $t('home.configCenterDesc') }}</p>
         </div>
+        <!-- Mock服务器 -->
+        <div class="nav-card" @click="handleNavigate('mock-server')" role="button" tabindex="0">
+          <div class="card-icon mock-icon">
+            <el-icon><Connection /></el-icon>
+          </div>
+          <h3>{{ $t('home.mockServer') }}</h3>
+          <p>{{ $t('home.mockServerDesc') }}</p>
+        </div>
+        <!-- AI测试流水线 -->
+        <div class="nav-card" @click="handleNavigate('pipeline')" role="button" tabindex="0">
+          <div class="card-icon pipeline-icon">
+            <el-icon><Promotion /></el-icon>
+          </div>
+          <h3>{{ $t('home.pipeline') }}</h3>
+          <p>{{ $t('home.pipelineDesc') }}</p>
+        </div>
       </div>
     </div>
   </div>
@@ -118,7 +143,7 @@ import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/stores/user'
 import { useAppStore } from '@/stores/app'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { MagicStick, Link, Monitor, DataLine, Cpu, Setting, ChatDotRound, UserFilled, ArrowDown, Cellphone } from '@element-plus/icons-vue'
+import { MagicStick, Link, Monitor, DataLine, Cpu, Setting, ChatDotRound, UserFilled, ArrowDown, Cellphone, Document, Connection, Promotion } from '@element-plus/icons-vue'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -154,18 +179,21 @@ const handleLogout = () => {
 const handleNavigate = (type) => {
   const routes = {
     'ai': '/ai-generation/requirement-analysis',
+    'testcases': '/testcases/list',
     'api': '/api-testing/dashboard',
     'ui': '/ui-automation/dashboard',
     'app': '/app-automation/dashboard',
     'ai-intelligent': '/ai-intelligent-mode/testing',
-    'assistant': '/ai-generation/assistant',
+    'assistant': '/assistant/chat',
     'config': '/configuration/ai-model',
-    'data': '/data-factory'
+    'data': '/data-factory',
+    'mock-server': '/mock-server/projects',
+    'pipeline': '/pipeline/runs'
   }
 
   if (routes[type]) {
     const routeData = router.resolve({ path: routes[type] })
-    window.open(routeData.href, '_blank')
+    window.open(routeData.href, '_blank', 'noopener')
   }
 }
 </script>
@@ -321,6 +349,11 @@ const handleNavigate = (type) => {
     color: #409eff;
   }
 
+  &.testcase-icon {
+    background: #f6ffed;
+    color: #52c41a;
+  }
+
   &.api-icon {
     background: #f0f9eb;
     color: #67c23a;
@@ -354,6 +387,16 @@ const handleNavigate = (type) => {
   &.assistant-icon {
     background: #fff7e6;
     color: #fa8c16;
+  }
+
+  &.mock-icon {
+    background: #fde2e2;
+    color: #f5222d;
+  }
+
+  &.pipeline-icon {
+    background: #fff1f0;
+    color: #cf1322;
   }
 }
 

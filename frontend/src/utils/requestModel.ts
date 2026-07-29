@@ -213,14 +213,14 @@ export class RequestModelParser {
       url = new URL('http://localhost')
     }
     
-    model.query.forEach(param => {
+    ;(model.query || []).forEach(param => {
       if (param.enabled && param.key) {
         url.searchParams.append(param.key, param.value)
       }
     })
     curl += ` '${url.toString()}'`
     
-    model.headers.forEach(header => {
+    ;(model.headers || []).forEach(header => {
       if (header.enabled && header.key) {
         curl += ` -H '${header.key}: ${header.value}'`
       }

@@ -22,7 +22,8 @@ from .views import (
     UiNotificationLogViewSet,
     OperationRecordViewSet,
     UiDashboardViewSet,
-    RecordingViewSet
+    RecordingViewSet,
+    ui_allure_report,
 )
 from .views_config import EnvironmentConfigViewSet, AIIntelligentModeConfigViewSet
 
@@ -56,6 +57,9 @@ router.register(r'config/ai-mode', AIIntelligentModeConfigViewSet, basename='con
 router.register(r'ai-models', AIIntelligentModeConfigViewSet, basename='ai-models')
 
 urlpatterns = [
+    # 受签名的报告访问端点（须置于 router include 之前以优先匹配）
+    path('test-executions/<int:pk>/report/', ui_allure_report),
+    path('test-executions/<int:pk>/report/<path:file_path>', ui_allure_report),
     path('', include(router.urls)),
 ]
 

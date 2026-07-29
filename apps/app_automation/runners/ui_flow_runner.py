@@ -44,13 +44,15 @@ logger = logging.getLogger(__name__)
 class UiFlowRunner:
     """将 ui_flow 转换为 Airtest 动作并执行"""
     
-    def __init__(self, image_base_dir: Optional[str] = None, username: Optional[str] = None):
+    def __init__(self, image_base_dir: Optional[str] = None, username: Optional[str] = None, execution_id: Optional[int] = None, log_callback: Optional[Any] = None):
         """
         初始化 UiFlowRunner
         
         Args:
             image_base_dir: 图片元素基础目录
             username: 执行用户名，用于截图目录分组
+            execution_id: 执行记录ID，用于写入AppExecutionLog
+            log_callback: 日志回调函数，签名为 (level, step_name, step_index, message, screenshot, extra)
         """
         if image_base_dir:
             self.image_base_dir = image_base_dir
@@ -81,8 +83,30 @@ class UiFlowRunner:
         
         # OCR 工具（延迟初始化）
         self._ocr_helper = None
+
+        # 日志记录
+        self.execution_id = execution_id
+        self.log_callback = log_callback or self._default_log_callback
         
         logger.info(f"初始化UiFlowRunner，图片目录: {self.image_base_dir}")
+    
+    def _default_log_callback(self, level: str, step_name: str, step_index: int, message: str, screenshot: Optional[str] = None, extra: Optional[Dict[str, Any]] = None):
+        """默认日志回调：写入 AppExecutionLog"""
+        if not self.execution_id:
+            return
+        try:
+            from ..models import AppExecutionLog
+            AppExecutionLog.objects.create(
+                execution_id=self.execution_id,
+                level=level,
+                step_name=step_name or '',
+                step_index=step_index,
+                message=message,
+                screenshot=screenshot or '',
+                extra_data=extra or {},
+            )
+        except Exception as e:
+            logger.debug(f"写入APP执行日志失败: {e}")
     
     def run(
         self,
@@ -129,6 +153,7 @@ class UiFlowRunner:
             
             try:
                 logger.info(f"执行步骤 {idx}/{total_steps}: {step_name}")
+                self.log_callback('INFO', step_name, idx, f"开始执行步骤: {step_name}")
                 step_title = f"步骤{idx}-{step_name}"
                 if ALLURE_AVAILABLE:
                     with allure.step(step_title):
@@ -136,6 +161,7 @@ class UiFlowRunner:
                 else:
                     self._execute_step(step)
                 passed_steps += 1
+                self.log_callback('INFO', step_name, idx, "步骤执行成功")
                 
                 # 通知：步骤执行成功
                 if progress_callback:
@@ -147,6 +173,15 @@ class UiFlowRunner:
             except Exception as e:
                 logger.error(f"步骤 {idx} 执行失败: {str(e)}", exc_info=True)
                 failed_steps += 1
+                screenshot = self._capture_screenshot(f"步骤{idx}-{step_name}-error")
+                self.log_callback(
+                    'ERROR',
+                    step_name,
+                    idx,
+                    f"步骤执行失败: {str(e)}",
+                    screenshot=screenshot,
+                    extra={'traceback': str(e)},
+                )
                 self._attach_allure(f"步骤{idx}-{step.get('name', step.get('type', 'unknown'))}-error", step)
                 
                 # 通知：步骤执行失败

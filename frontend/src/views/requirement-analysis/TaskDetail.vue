@@ -317,6 +317,17 @@ export default {
     this.loadTaskDetail()
   },
 
+  watch: {
+    // 同路由参数变化时重新加载（review P3-10）
+    '$route.params.taskId'(newId, oldId) {
+      if (newId && newId !== oldId) {
+        this.taskId = newId
+        this.currentPage = 1
+        this.loadTaskDetail()
+      }
+    }
+  },
+
   methods: {
     // 复制需求描述文本
     async copyRequirementText() {

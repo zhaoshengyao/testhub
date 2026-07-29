@@ -15,6 +15,10 @@ import configurationModule from './configuration.js'
 import assistantModule from './assistant.js'
 import dataFactoryModule from './data-factory.js'
 import notificationModule from './notification.js'
+import defectsModule from './defects.js'
+import variablesModule from './variables.js'
+import mockServerModule from './mock-server.js'
+import pipelineModule from './pipeline.js'
 
 export default {
   // 模块化导出
@@ -69,6 +73,18 @@ export default {
 
   // 通知模块
   notification: notificationModule,
+
+  // 缺陷管理模块
+  defects: defectsModule.defects,
+
+  // 变量管理模块
+  variables: variablesModule.variables,
+
+  // Mock服务器模块
+  mockServer: mockServerModule.mockServer,
+
+  // 流水线模块
+  pipeline: pipelineModule.pipeline,
 
   // Element Plus 语言包
   ...elementZhCn

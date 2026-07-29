@@ -185,7 +185,7 @@
 import { ref, reactive, computed, onMounted, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, View, Edit, Delete } from '@element-plus/icons-vue'
-import { getUiProjects, createUiProject, updateUiProject, deleteUiProject } from '@/api/ui_automation'
+import { getUiProjects, createUiProject, updateUiProject, deleteUiProject } from '@/api/ui-automation'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()

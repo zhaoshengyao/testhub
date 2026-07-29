@@ -81,14 +81,17 @@ class TestCaseReviewSerializer(serializers.ModelSerializer):
 
 # 创建和更新用的简化序列化器
 class TestCaseReviewCreateSerializer(serializers.ModelSerializer):
-    testcases = serializers.ListField(child=serializers.IntegerField(), write_only=True)
-    reviewers = serializers.ListField(child=serializers.IntegerField(), write_only=True)
-    projects = serializers.ListField(child=serializers.IntegerField(), write_only=True)
+    testcases = serializers.ListField(child=serializers.IntegerField(), write_only=True, required=False, default=list)
+    reviewers = serializers.ListField(child=serializers.IntegerField(), write_only=True, required=False, default=list)
+    projects = serializers.ListField(child=serializers.IntegerField(), write_only=True, required=False, default=list)
     template = serializers.IntegerField(write_only=True, required=False, allow_null=True)
     
     class Meta:
         model = TestCaseReview
-        fields = ['title', 'description', 'projects', 'priority', 'deadline', 'testcases', 'reviewers', 'template']
+        fields = ['title', 'description', 'projects', 'priority', 'deadline', 'testcases', 'reviewers', 'template', 'status']
+        extra_kwargs = {
+            'deadline': {'required': True, 'allow_null': False, 'error_messages': {'required': '截止日期为必填项'}}
+        }
     
     def create(self, validated_data):
         testcases_ids = validated_data.pop('testcases', [])
@@ -127,6 +130,61 @@ class TestCaseReviewCreateSerializer(serializers.ModelSerializer):
                     continue
         
         return review
+
+    def update(self, instance, validated_data):
+        """更新评审 — 手动处理 template FK 和 M2M 字段
+
+        DRF 默认 update 会尝试 setattr(instance, 'template', int_id)，
+        但 Django FK 期望模型实例而非整数，导致 ValueError。
+        同时 reviewers 通过 ReviewAssignment through 表，set() 会重置
+        已有 ReviewAssignment 的状态，需要增量更新。
+        """
+        testcases_ids = validated_data.pop('testcases', None)
+        reviewers_ids = validated_data.pop('reviewers', None)
+        projects_ids = validated_data.pop('projects', None)
+        template_id = validated_data.pop('template', None)
+
+        # 更新普通字段
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+
+        # 处理 template FK — 手动查找对象，不能用整数直接 set
+        if template_id is not None:
+            try:
+                instance.template = ReviewTemplate.objects.get(id=template_id)
+            except ReviewTemplate.DoesNotExist:
+                pass
+        else:
+            instance.template = None
+
+        instance.save()
+
+        # 处理 M2M（仅当字段在请求中提供时才更新）
+        if projects_ids is not None:
+            instance.projects.set(projects_ids)
+        if testcases_ids is not None:
+            instance.testcases.set(testcases_ids)
+        if reviewers_ids is not None:
+            # reviewers 通过 ReviewAssignment through 表
+            # 增量更新：只添加新的 reviewer，移除被取消的，不重置已有状态
+            from apps.users.models import User
+            existing_reviewer_ids = set(instance.reviewers.values_list('id', flat=True))
+            new_reviewer_ids = set(reviewers_ids) - existing_reviewer_ids
+            removed_reviewer_ids = existing_reviewer_ids - set(reviewers_ids)
+
+            for rid in new_reviewer_ids:
+                try:
+                    reviewer = User.objects.get(id=rid)
+                    ReviewAssignment.objects.create(review=instance, reviewer=reviewer)
+                except User.DoesNotExist:
+                    continue
+
+            if removed_reviewer_ids:
+                ReviewAssignment.objects.filter(
+                    review=instance, reviewer_id__in=removed_reviewer_ids
+                ).delete()
+
+        return instance
 
 
 class ReviewTemplateCreateSerializer(serializers.ModelSerializer):

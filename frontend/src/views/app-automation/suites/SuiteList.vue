@@ -304,6 +304,7 @@ import {
   getAppProjects,
 } from '@/api/app-automation'
 import { getExecutionStatusType, getExecutionStatusText, getDisplayStatus, formatDateTime } from '@/utils/app-automation-helpers'
+import { safeOpenUrl } from '@/utils/safeOpen'
 
 // ===== 响应式数据 =====
 const loading = ref(false)
@@ -617,11 +618,11 @@ const showSuiteExecutions = async (suite) => {
 }
 
 const viewReport = (execution) => {
-  if (!execution.report_path) {
+  if (!execution.report_url) {
     ElMessage.info('报告路径不存在')
     return
   }
-  window.open(`/api/app-automation/executions/${execution.id}/report/`, '_blank')
+  safeOpenUrl(execution.report_url)
 }
 
 // ===== 工具方法 =====

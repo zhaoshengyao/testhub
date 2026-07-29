@@ -2,6 +2,9 @@ from django.db import models
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 
 User = get_user_model()
 
@@ -94,6 +97,8 @@ class ApiRequest(models.Model):
     pre_request_script = models.TextField(blank=True, verbose_name='请求前脚本')
     post_request_script = models.TextField(blank=True, verbose_name='请求后脚本')
     assertions = models.JSONField(default=list, verbose_name='断言规则')
+    extractors = models.JSONField(default=list, blank=True, verbose_name='提取规则')
+    response_schema = models.JSONField(default=dict, blank=True, verbose_name='响应 Schema')
     order = models.IntegerField(default=0, verbose_name='排序')
     created_by = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='创建者')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
@@ -120,6 +125,10 @@ class Environment(models.Model):
     scope = models.CharField(max_length=10, choices=SCOPE_CHOICES, verbose_name='作用域')
     variables = models.JSONField(default=dict, verbose_name='环境变量')
     is_active = models.BooleanField(default=False, verbose_name='是否激活')
+    health_check_url = models.URLField(blank=True, verbose_name='健康检查 URL')
+    is_healthy = models.BooleanField(null=True, blank=True, default=None, verbose_name='是否健康')
+    last_health_check = models.DateTimeField(null=True, blank=True, verbose_name='最后检查时间')
+    sort_order = models.IntegerField(default=0, verbose_name='排序')
     project = models.ForeignKey(ApiProject, on_delete=models.CASCADE, null=True, blank=True,
                                 related_name='environments', verbose_name='关联项目')
     created_by = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='创建者')
@@ -130,6 +139,7 @@ class Environment(models.Model):
         db_table = 'api_environments'
         verbose_name = '环境变量'
         verbose_name_plural = '环境变量'
+        ordering = ['sort_order', '-created_at']
 
     def __str__(self):
         return f"{self.name} ({self.get_scope_display()})"
@@ -146,6 +156,9 @@ class RequestHistory(models.Model):
     response_time = models.FloatField(null=True, blank=True, verbose_name='响应时间(ms)')
     error_message = models.TextField(blank=True, verbose_name='错误信息')
     assertions_results = models.JSONField(null=True, blank=True, verbose_name='断言结果')
+    resolved_variables = models.JSONField(default=dict, blank=True, verbose_name='解析变量')
+    extracted_variables = models.JSONField(default=dict, blank=True, verbose_name='提取变量')
+    extractor_results = models.JSONField(default=list, blank=True, verbose_name='提取结果')
     executed_by = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='执行者')
     executed_at = models.DateTimeField(auto_now_add=True, verbose_name='执行时间')
 
@@ -168,6 +181,7 @@ class TestSuite(models.Model):
     requests = models.ManyToManyField(ApiRequest, through='TestSuiteRequest', verbose_name='包含请求')
     environment = models.ForeignKey(Environment, on_delete=models.SET_NULL, null=True, blank=True,
                                     verbose_name='执行环境')
+    continue_on_failure = models.BooleanField(default=False, verbose_name='失败后继续执行')
     created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='api_test_suites',
                                    verbose_name='创建者')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
@@ -189,6 +203,7 @@ class TestSuiteRequest(models.Model):
     request = models.ForeignKey(ApiRequest, on_delete=models.CASCADE, verbose_name='API请求')
     order = models.IntegerField(default=0, verbose_name='执行顺序')
     assertions = models.JSONField(default=list, verbose_name='断言规则')
+    extractors = models.JSONField(default=list, blank=True, verbose_name='响应提取规则')
     enabled = models.BooleanField(default=True, verbose_name='是否启用')
 
     class Meta:
@@ -222,8 +237,10 @@ class TestExecution(models.Model):
     passed_requests = models.IntegerField(default=0, verbose_name='通过请求数')
     failed_requests = models.IntegerField(default=0, verbose_name='失败请求数')
     results = models.JSONField(default=dict, verbose_name='执行结果')
+    context_snapshot = models.JSONField(default=dict, blank=True, verbose_name='上下文快照')
     executed_by = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='执行者')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+    error_message = models.TextField(blank=True, null=True, verbose_name='错误信息')
 
     class Meta:
         db_table = 'api_test_executions'
@@ -319,7 +336,12 @@ class ScheduledTask(models.Model):
             try:
                 iter = croniter(self.cron_expression, now)
                 return iter.get_next(datetime)
-            except Exception:
+            except Exception as exc:
+                # 无效 CRON 静默吞异常会导致任务不再调度且无日志，运维不可观测（review P2-5）
+                logger.warning(
+                    'calculate_next_run: 解析 CRON 表达式失败（task=%s, expr=%r）: %s',
+                    getattr(self, 'pk', None), self.cron_expression, exc,
+                )
                 return None
 
         elif self.trigger_type == 'INTERVAL' and self.interval_seconds:

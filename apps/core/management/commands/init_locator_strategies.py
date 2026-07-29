@@ -87,7 +87,7 @@ class Command(BaseCommand):
                     self.stdout.write(f'  - 策略已存在: {strategy.name}')
 
         self.stdout.write('\n' + '='*60)
-        self.stdout.write(self.style.SUCCESS(f'初始化完成！'))
+        self.stdout.write(self.style.SUCCESS('初始化完成！'))
         self.stdout.write(self.style.SUCCESS(f'新创建: {created_count} 个'))
         self.stdout.write(self.style.SUCCESS(f'更新: {updated_count} 个'))
         self.stdout.write(self.style.SUCCESS(f'总计: {LocatorStrategy.objects.count()} 个定位策略'))

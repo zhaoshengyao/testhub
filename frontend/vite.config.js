@@ -26,6 +26,10 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    // 生产构建移除 console 和 debugger
+    esbuild: {
+      drop: process.env.NODE_ENV === 'production' ? ['console', 'debugger'] : [],
+    },
   },
   server: {
     port: 3000,

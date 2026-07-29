@@ -258,6 +258,7 @@ import {
 } from '@/api/app-automation'
 import { getDeviceList } from '@/api/app-automation'
 import { getExecutionStatusType, getExecutionStatusText, getDisplayStatus, formatDateTime } from '@/utils/app-automation-helpers'
+import { safeOpenUrl } from '@/utils/safeOpen'
 
 const router = useRouter()
 
@@ -415,12 +416,11 @@ const viewAllExecutions = () => {
 }
 
 const viewReport = (execution) => {
-  if (!execution.report_path) {
+  if (!execution.report_url) {
     ElMessage.info('报告路径不存在')
     return
   }
-  const reportUrl = `/api/app-automation/executions/${execution.id}/report/`
-  window.open(reportUrl, '_blank')
+  safeOpenUrl(execution.report_url)
 }
 
 // 停止测试
@@ -550,6 +550,7 @@ const updateExecutionData = (updates) => {
   if (updates.result !== undefined) target.result = updates.result
   if (updates.progress !== null && updates.progress !== undefined) target.progress = updates.progress
   if (updates.report_path !== undefined) target.report_path = updates.report_path
+  if (updates.report_url !== undefined) target.report_url = updates.report_url
   if (updates.finished_at) target.finished_at = updates.finished_at
 }
 
@@ -572,6 +573,7 @@ const startPolling = (executionId) => {
           result: res.data.result,
           progress: res.data.progress,
           report_path: res.data.report_path,
+          report_url: res.data.report_url,
           finished_at: res.data.finished_at,
         })
         if (['completed', 'error', 'stopped'].includes(res.data.status)) {

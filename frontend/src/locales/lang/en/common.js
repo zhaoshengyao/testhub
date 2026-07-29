@@ -22,5 +22,8 @@ export default {
   tips: 'Tips',
   warning: 'Warning',
   previous: 'Previous',
-  next: 'Next'
+  next: 'Next',
+  pageNotFound: 'Page Not Found',
+  pageNotFoundHint: 'The page you are looking for may have been deleted or is temporarily unavailable',
+  backToHome: 'Back to Home'
 }

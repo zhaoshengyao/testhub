@@ -98,7 +98,7 @@
                         <el-form-item label="API_BASE_URL">
                             <el-input
                                 v-model.trim="sceneRuntime.base_url"
-                                placeholder="http://127.0.0.1:8000"
+                                :placeholder="DEFAULT_RUNTIME_BASE_URL"
                                 size="small"
                             />
                         </el-form-item>
@@ -899,7 +899,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Download, FolderAdd, DocumentCopy, Check, Search, Link, Refresh, Camera } from '@element-plus/icons-vue'
@@ -921,10 +921,13 @@ import {
   getDeviceList,
   getAppProjects
 } from '@/api/app-automation'
+import { DEFAULT_RUNTIME_BASE_URL } from '@/config/runtime'
 
 // Route
 const route = useRoute()
 const router = useRouter()
+
+// 运行时默认 API 地址（来自 @/config/runtime，可通过 VITE_RUNTIME_BACKEND_URL 环境变量配置）
 
 // Reactive state
 const saving = ref(false)
@@ -937,7 +940,7 @@ const sceneForm = ref({
 })
 const sceneVariables = ref([])
 const sceneRuntime = ref({
-    base_url: "http://127.0.0.1:8000",
+    base_url: DEFAULT_RUNTIME_BASE_URL,
     retry_times: 0,
     retry_interval: 0.5
 })
@@ -1541,7 +1544,7 @@ const resetScene = () => {
     }
     sceneVariables.value = []
     sceneRuntime.value = {
-        base_url: "http://127.0.0.1:8000",
+        base_url: DEFAULT_RUNTIME_BASE_URL,
         retry_times: 0,
         retry_interval: 0.5
     }
@@ -1836,7 +1839,7 @@ const loadCaseDetail = async (caseId) => {
             sceneForm.value.project = data.project || null
             loadSceneVariables(data.variables || [])
             sceneRuntime.value = {
-                base_url: data.runtime?.base_url || "http://127.0.0.1:8000",
+                base_url: data.runtime?.base_url || DEFAULT_RUNTIME_BASE_URL,
                 retry_times: data.runtime?.retry_times || 0,
                 retry_interval: data.runtime?.retry_interval || 0.5
             }

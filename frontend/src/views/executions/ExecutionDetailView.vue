@@ -1,31 +1,42 @@
 <template>
   <div class="execution-detail">
-    <!-- 美化的页面头部 -->
+    <!-- 白色卡片头部 -->
     <div class="page-header-card">
-      <div class="header-content">
+      <div class="header-top">
         <div class="title-section">
           <h1 class="page-title">{{ testPlan.name }}</h1>
           <el-tag v-if="testPlan.version" type="primary" size="large" class="version-tag">
             <el-icon><Stamp /></el-icon>
             {{ testPlan.version }}
           </el-tag>
+          <el-tag
+            v-if="testPlan.is_active !== undefined"
+            :type="testPlan.is_active ? 'success' : 'info'"
+            size="large">
+            {{ testPlan.is_active ? $t('execution.active') : $t('execution.closed') }}
+          </el-tag>
         </div>
-        
-        <!-- 项目信息 -->
-        <div class="project-info">
-          <el-icon class="info-icon"><FolderOpened /></el-icon>
-          <span v-if="testPlan.projects && testPlan.projects.length > 0">
-            {{ testPlan.projects.join(', ') }}
+        <div class="header-meta">
+          <span v-if="testPlan.created_at" class="meta-item">
+            <el-icon><Clock /></el-icon>
+            {{ formatDate(testPlan.created_at) }}
           </span>
-          <span v-else class="no-data">{{ $t('execution.noProject') }}</span>
         </div>
+      </div>
+
+      <div class="project-info">
+        <el-icon class="info-icon"><FolderOpened /></el-icon>
+        <span v-if="testPlan.projects && testPlan.projects.length > 0">
+          {{ testPlan.projects.join(', ') }}
+        </span>
+        <span v-else class="no-data">{{ $t('execution.noProject') }}</span>
       </div>
     </div>
 
     <!-- 测试执行区域 -->
     <div v-if="testPlan.test_runs && testPlan.test_runs.length > 0">
       <div v-for="run in testPlan.test_runs" :key="run.id" class="test-run-card">
-        <!-- 美化的运行头部 -->
+        <!-- 运行头部：标题 + 环形进度 + 紧凑统计 -->
         <div class="run-header">
           <div class="run-title-section">
             <h2 class="run-title">{{ run.name }}</h2>
@@ -33,75 +44,102 @@
               {{ getRunStatusText(run.progress) }}
             </el-tag>
           </div>
-          
-          <!-- 美化的统计卡片 -->
-          <div class="stats-cards">
-            <div class="stat-card total">
-              <el-icon class="stat-icon"><Document /></el-icon>
-              <div class="stat-content">
-                <div class="stat-value">{{ run.progress.total }}</div>
-                <div class="stat-label">{{ $t('execution.total') }}</div>
-              </div>
+
+          <!-- 环形进度图 + 紧凑统计 -->
+          <div class="stats-area">
+            <div class="ring-progress">
+              <el-progress
+                type="circle"
+                :percentage="run.progress.progress"
+                :width="100"
+                :stroke-width="8"
+                :color="getProgressColor(run.progress.progress)">
+                <template #default="{ percentage }">
+                  <div class="ring-content">
+                    <span class="ring-value">{{ percentage }}%</span>
+                    <span class="ring-label">{{ $t('execution.progressRate') }}</span>
+                  </div>
+                </template>
+              </el-progress>
             </div>
-            <div class="stat-card passed">
-              <el-icon class="stat-icon"><CircleCheck /></el-icon>
-              <div class="stat-content">
-                <div class="stat-value">{{ run.progress.passed }}</div>
-                <div class="stat-label">{{ $t('execution.passed') }}</div>
+            <div class="compact-stats">
+              <div class="compact-stat">
+                <span class="stat-dot total-dot"></span>
+                <span class="stat-num">{{ run.progress.total }}</span>
+                <span class="stat-text">{{ $t('execution.total') }}</span>
               </div>
-            </div>
-            <div class="stat-card failed">
-              <el-icon class="stat-icon"><CircleClose /></el-icon>
-              <div class="stat-content">
-                <div class="stat-value">{{ run.progress.failed }}</div>
-                <div class="stat-label">{{ $t('execution.failed') }}</div>
+              <div class="compact-stat">
+                <span class="stat-dot passed-dot"></span>
+                <span class="stat-num">{{ run.progress.passed }}</span>
+                <span class="stat-text">{{ $t('execution.passed') }}</span>
               </div>
-            </div>
-            <div class="stat-card blocked">
-              <el-icon class="stat-icon"><WarningFilled /></el-icon>
-              <div class="stat-content">
-                <div class="stat-value">{{ run.progress.blocked }}</div>
-                <div class="stat-label">{{ $t('execution.blocked') }}</div>
+              <div class="compact-stat">
+                <span class="stat-dot failed-dot"></span>
+                <span class="stat-num">{{ run.progress.failed }}</span>
+                <span class="stat-text">{{ $t('execution.failed') }}</span>
               </div>
-            </div>
-            <div class="stat-card untested">
-              <el-icon class="stat-icon"><QuestionFilled /></el-icon>
-              <div class="stat-content">
-                <div class="stat-value">{{ run.progress.untested }}</div>
-                <div class="stat-label">{{ $t('execution.untested') }}</div>
+              <div class="compact-stat">
+                <span class="stat-dot blocked-dot"></span>
+                <span class="stat-num">{{ run.progress.blocked }}</span>
+                <span class="stat-text">{{ $t('execution.blocked') }}</span>
+              </div>
+              <div class="compact-stat">
+                <span class="stat-dot untested-dot"></span>
+                <span class="stat-num">{{ run.progress.untested }}</span>
+                <span class="stat-text">{{ $t('execution.untested') }}</span>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- 进度条 -->
+        <!-- 线性进度条 -->
         <div class="progress-section">
-          <el-progress 
-            :percentage="run.progress.progress" 
-            :stroke-width="12"
+          <el-progress
+            :percentage="run.progress.progress"
+            :stroke-width="10"
             :color="getProgressColor(run.progress.progress)"
-            :show-text="true">
-            <template #default="{ percentage }">
-              <span class="progress-text">{{ percentage }}%</span>
-            </template>
+            :show-text="false">
           </el-progress>
         </div>
 
-        <!-- 批量操作按钮 -->
-        <div v-if="selectedCases.length > 0" class="batch-actions">
-          <el-button
-            type="danger"
-            :icon="Delete"
-            @click="batchDeleteCases"
-            :disabled="isDeleting">
-            {{ $t('execution.batchDelete') }} ({{ selectedCases.length }})
-          </el-button>
+        <!-- 工具栏：状态筛选 + 批量操作 -->
+        <div class="table-toolbar">
+          <div class="toolbar-left">
+            <el-select
+              v-model="statusFilter"
+              :placeholder="$t('execution.filterByStatus')"
+              size="small"
+              clearable
+              style="width: 160px">
+              <el-option :label="$t('execution.allStatuses')" value="" />
+              <el-option :label="$t('execution.untested')" value="untested" />
+              <el-option :label="$t('execution.passed')" value="passed" />
+              <el-option :label="$t('execution.failed')" value="failed" />
+              <el-option :label="$t('execution.blocked')" value="blocked" />
+              <el-option :label="$t('execution.retest')" value="retest" />
+            </el-select>
+          </div>
+          <div v-if="selectedCases.length > 0" class="toolbar-right">
+            <span class="selected-count">{{ $t('execution.selectedCount', { count: selectedCases.length }) }}</span>
+            <el-button size="small" type="success" :icon="CircleCheck" @click="batchUpdateStatus('passed')" :disabled="isBatchUpdating">
+              {{ $t('execution.batchMarkPassed') }}
+            </el-button>
+            <el-button size="small" type="danger" :icon="CircleClose" @click="batchUpdateStatus('failed')" :disabled="isBatchUpdating">
+              {{ $t('execution.batchMarkFailed') }}
+            </el-button>
+            <el-button size="small" type="warning" :icon="WarningFilled" @click="batchUpdateStatus('blocked')" :disabled="isBatchUpdating">
+              {{ $t('execution.batchMarkBlocked') }}
+            </el-button>
+            <el-button size="small" type="danger" plain :icon="Delete" @click="batchDeleteCases" :disabled="isBatchUpdating">
+              {{ $t('execution.batchDelete') }}
+            </el-button>
+          </div>
         </div>
 
-        <!-- 优化的用例表格 -->
+        <!-- 用例表格 -->
         <el-table
           ref="tableRef"
-          :data="paginatedCases(run.run_cases)"
+          :data="filteredAndPaginatedCases(run.run_cases)"
           style="width: 100%"
           class="execution-table"
           @selection-change="handleSelectionChange"
@@ -113,30 +151,53 @@
             width="80"
             :index="getSerialNumber" />
           <el-table-column prop="testcase" :label="$t('execution.testCase')" min-width="250" />
-          <el-table-column :label="$t('execution.executionStatus')" width="150">
+          <el-table-column :label="$t('execution.executionResult')" min-width="220">
             <template #default="scope">
-              <el-select
-                v-model="scope.row.status"
-                @change="updateCaseStatus(scope.row)"
-                size="small">
-                <el-option :label="$t('execution.untested')" value="untested" />
-                <el-option :label="$t('execution.passed')" value="passed" />
-                <el-option :label="$t('execution.failed')" value="failed" />
-                <el-option :label="$t('execution.blocked')" value="blocked" />
-                <el-option :label="$t('execution.retest')" value="retest" />
-              </el-select>
-            </template>
-          </el-table-column>
-          <el-table-column :label="$t('execution.comments')" min-width="250">
-            <template #default="scope">
-              <el-input
-                v-model="scope.row.comments"
-                :placeholder="$t('execution.commentsPlaceholder')"
-                type="textarea"
-                :rows="2"
-                size="small"
-                @blur="updateCaseDetails(scope.row)">
-              </el-input>
+              <el-popover
+                trigger="click"
+                placement="bottom"
+                :width="340"
+                :show-after="100"
+              >
+                <template #reference>
+                  <div class="result-cell">
+                    <el-tag :type="getStatusType(scope.row.status)" size="small" class="result-tag">
+                      {{ getStatusText(scope.row.status) }}
+                    </el-tag>
+                    <span v-if="scope.row.comments" class="result-comment" :title="scope.row.comments">
+                      {{ scope.row.comments }}
+                    </span>
+                    <span v-else class="result-placeholder">{{ $t('execution.clickToEdit') }}</span>
+                    <el-icon class="edit-icon"><Edit /></el-icon>
+                  </div>
+                </template>
+
+                <div class="result-popover">
+                  <el-form label-width="80px" size="small">
+                    <el-form-item :label="$t('execution.executionStatus')">
+                      <el-select
+                        v-model="scope.row.status"
+                        @change="updateCaseStatus(scope.row)"
+                        style="width: 100%">
+                        <el-option :label="$t('execution.untested')" value="untested" />
+                        <el-option :label="$t('execution.passed')" value="passed" />
+                        <el-option :label="$t('execution.failed')" value="failed" />
+                        <el-option :label="$t('execution.blocked')" value="blocked" />
+                        <el-option :label="$t('execution.retest')" value="retest" />
+                      </el-select>
+                    </el-form-item>
+                    <el-form-item :label="$t('execution.comments')">
+                      <el-input
+                        v-model="scope.row.comments"
+                        :placeholder="$t('execution.commentsPlaceholder')"
+                        type="textarea"
+                        :rows="3"
+                        @blur="updateCaseDetails(scope.row)"
+                      />
+                    </el-form-item>
+                  </el-form>
+                </div>
+              </el-popover>
             </template>
           </el-table-column>
           <el-table-column :label="$t('execution.actions')" width="120" fixed="right">
@@ -158,7 +219,7 @@
             v-model:current-page="currentPage"
             v-model:page-size="pageSize"
             :page-sizes="[10, 20, 50, 100]"
-            :total="run.run_cases.length"
+            :total="getFilteredTotal(run.run_cases)"
             layout="total, sizes, prev, pager, next, jumper"
             @current-change="handlePageChange"
             @size-change="handleSizeChange">
@@ -193,15 +254,15 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Delete, Clock, Document, CircleCheck, CircleClose,
-  WarningFilled, QuestionFilled, Stamp, FolderOpened
+  WarningFilled, QuestionFilled, Stamp, FolderOpened, Edit
 } from '@element-plus/icons-vue'
-import axios from 'axios'
+import api from '@/utils/api'
 
 const { t } = useI18n()
 
@@ -213,12 +274,14 @@ const selectedCases = ref([])
 const currentPage = ref(1)
 const pageSize = ref(10)
 const isDeleting = ref(false)
+const isBatchUpdating = ref(false)
+const statusFilter = ref('')
 const tableRef = ref(null)
 
 const fetchTestPlan = async () => {
   try {
     const planId = route.params.id
-    const response = await axios.get(`/api/executions/plans/${planId}/`)
+    const response = await api.get(`/executions/plans/${planId}/`)
     testPlan.value = response.data
   } catch (error) {
     ElMessage.error(t('execution.fetchDetailFailed'))
@@ -227,11 +290,11 @@ const fetchTestPlan = async () => {
 
 const updateCaseStatus = async (runCase) => {
   try {
-    await axios.patch(`/api/executions/run_cases/${runCase.id}/update_status/`, {
+    await api.patch(`/executions/run_cases/${runCase.id}/update_status/`, {
       status: runCase.status,
       comments: runCase.comments || ''
     })
-    await fetchTestPlan() // 刷新数据以更新进度和最后执行时间
+    await fetchTestPlan()
     ElMessage.success(t('execution.statusUpdateSuccess'))
   } catch (error) {
     ElMessage.error(t('execution.statusUpdateFailed'))
@@ -240,7 +303,7 @@ const updateCaseStatus = async (runCase) => {
 
 const updateCaseDetails = async (runCase) => {
   try {
-    await axios.patch(`/api/executions/run_cases/${runCase.id}/update_status/`, {
+    await api.patch(`/executions/run_cases/${runCase.id}/update_status/`, {
       status: runCase.status,
       comments: runCase.comments || ''
     })
@@ -252,11 +315,72 @@ const updateCaseDetails = async (runCase) => {
 
 const viewCaseHistory = async (runCase) => {
   try {
-    const response = await axios.get(`/api/executions/run_cases/${runCase.id}/history/`)
+    const response = await api.get(`/executions/run_cases/${runCase.id}/history/`)
     currentCaseHistory.value = response.data
     historyDialogVisible.value = true
   } catch (error) {
     ElMessage.error(t('execution.fetchHistoryFailed'))
+  }
+}
+
+// 批量更新状态
+const batchUpdateStatus = async (status) => {
+  if (selectedCases.value.length === 0) {
+    ElMessage.warning(t('execution.selectCasesFirst'))
+    return
+  }
+
+  try {
+    await ElMessageBox.confirm(
+      t('execution.batchUpdateConfirm', { count: selectedCases.value.length, status: getStatusText(status) }),
+      t('common.warning'),
+      {
+        confirmButtonText: t('common.confirm'),
+        cancelButtonText: t('common.cancel'),
+        type: 'warning'
+      }
+    )
+
+    isBatchUpdating.value = true
+    let successCount = 0
+    let failCount = 0
+
+    for (const runCase of selectedCases.value) {
+      try {
+        await api.patch(`/executions/run_cases/${runCase.id}/update_status/`, {
+          status: status,
+          comments: runCase.comments || ''
+        })
+        successCount++
+      } catch (error) {
+        console.error(`更新用例 ${runCase.id} 状态失败:`, error)
+        failCount++
+      }
+    }
+
+    if (successCount > 0) {
+      if (failCount > 0) {
+        ElMessage.success(t('execution.batchUpdatePartialSuccess', { successCount, failCount }))
+      } else {
+        ElMessage.success(t('execution.batchUpdateSuccess', { successCount }))
+      }
+    } else {
+      ElMessage.error(t('execution.batchUpdateFailed'))
+    }
+
+    selectedCases.value = []
+    if (tableRef.value) {
+      tableRef.value.clearSelection()
+    }
+    await fetchTestPlan()
+
+  } catch (error) {
+    if (error !== 'cancel') {
+      console.error('批量更新状态失败:', error)
+      ElMessage.error(t('execution.batchUpdateFailed'))
+    }
+  } finally {
+    isBatchUpdating.value = false
   }
 }
 
@@ -289,7 +413,7 @@ const batchDeleteCases = async () => {
 
     for (const runCase of selectedCases.value) {
       try {
-        await axios.delete(`/api/executions/run_cases/${runCase.id}/`)
+        await api.delete(`/executions/run_cases/${runCase.id}/`)
         successCount++
       } catch (error) {
         console.error(`删除用例 ${runCase.id} 失败:`, error)
@@ -308,6 +432,9 @@ const batchDeleteCases = async () => {
     }
 
     selectedCases.value = []
+    if (tableRef.value) {
+      tableRef.value.clearSelection()
+    }
     await fetchTestPlan()
 
   } catch (error) {
@@ -320,12 +447,22 @@ const batchDeleteCases = async () => {
   }
 }
 
-// 分页相关
-const paginatedCases = (cases) => {
+// 状态筛选 + 分页
+const getFilteredCases = (cases) => {
   if (!cases) return []
+  if (!statusFilter.value) return cases
+  return cases.filter(c => c.status === statusFilter.value)
+}
+
+const getFilteredTotal = (cases) => {
+  return getFilteredCases(cases).length
+}
+
+const filteredAndPaginatedCases = (cases) => {
+  const filtered = getFilteredCases(cases)
   const start = (currentPage.value - 1) * pageSize.value
   const end = start + pageSize.value
-  return cases.slice(start, end)
+  return filtered.slice(start, end)
 }
 
 const getSerialNumber = (index) => {
@@ -334,7 +471,6 @@ const getSerialNumber = (index) => {
 
 const handlePageChange = () => {
   selectedCases.value = []
-  // 清空表格选择
   if (tableRef.value) {
     tableRef.value.clearSelection()
   }
@@ -343,7 +479,6 @@ const handlePageChange = () => {
 const handleSizeChange = () => {
   currentPage.value = 1
   selectedCases.value = []
-  // 清空表格选择
   if (tableRef.value) {
     tableRef.value.clearSelection()
   }
@@ -404,6 +539,14 @@ const getStatusText = (status) => {
 onMounted(() => {
   fetchTestPlan()
 })
+
+// 同路由参数变化时重新加载（review P3-10）
+watch(() => route.params.id, (newId, oldId) => {
+  if (newId && newId !== oldId) {
+    currentPage.value = 1
+    fetchTestPlan()
+  }
+})
 </script>
 
 <style scoped>
@@ -413,43 +556,55 @@ onMounted(() => {
   min-height: 100vh;
 }
 
-/* 美化的页面头部 */
+/* 白色卡片头部 */
 .page-header-card {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  border-radius: 16px;
-  padding: 32px;
+  background: white;
+  border: 1px solid #e4e7ed;
+  border-radius: 12px;
+  padding: 24px;
   margin-bottom: 24px;
-  box-shadow: 0 8px 24px rgba(102, 126, 234, 0.25);
-  color: white;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
 }
 
-.header-content {
+.header-top {
   display: flex;
-  flex-direction: column;
-  gap: 16px;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 12px;
 }
 
 .title-section {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .page-title {
   margin: 0;
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 600;
-  color: white;
+  color: #303133;
 }
 
 .version-tag {
   display: flex;
   align-items: center;
   gap: 6px;
-  background: rgba(255, 255, 255, 0.2);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  color: white;
-  backdrop-filter: blur(10px);
+}
+
+.header-meta {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.meta-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: #909399;
 }
 
 .project-info {
@@ -457,29 +612,31 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   font-size: 14px;
-  color: rgba(255, 255, 255, 0.9);
+  color: #606266;
 }
 
 .info-icon {
   font-size: 18px;
+  color: #909399;
 }
 
 .no-data {
-  color: rgba(255, 255, 255, 0.6);
+  color: #c0c4cc;
   font-style: italic;
 }
 
 /* 测试运行卡片 */
 .test-run-card {
   background: white;
+  border: 1px solid #e4e7ed;
   border-radius: 12px;
   padding: 24px;
   margin-bottom: 24px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
 }
 
 .run-header {
-  margin-bottom: 24px;
+  margin-bottom: 20px;
 }
 
 .run-title-section {
@@ -500,94 +657,118 @@ onMounted(() => {
   font-weight: 600;
 }
 
-/* 美化的统计卡片 */
-.stats-cards {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 16px;
-  margin-bottom: 20px;
-}
-
-.stat-card {
+/* 环形进度图 + 紧凑统计 */
+.stats-area {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 16px;
-  border-radius: 12px;
-  transition: all 0.3s ease;
-  cursor: default;
+  gap: 32px;
+  padding: 16px 0;
 }
 
-.stat-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+.ring-progress {
+  flex-shrink: 0;
 }
 
-.stat-card.total {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: white;
-}
-
-.stat-card.passed {
-  background: linear-gradient(135deg, #84fab0 0%, #8fd3f4 100%);
-  color: #155724;
-}
-
-.stat-card.failed {
-  background: linear-gradient(135deg, #fa709a 0%, #fee140 100%);
-  color: #721c24;
-}
-
-.stat-card.blocked {
-  background: linear-gradient(135deg, #ffecd2 0%, #fcb69f 100%);
-  color: #856404;
-}
-
-.stat-card.untested {
-  background: linear-gradient(135deg, #e0e7ff 0%, #cfd9ff 100%);
-  color: #383d41;
-}
-
-.stat-icon {
-  font-size: 32px;
-  opacity: 0.9;
-}
-
-.stat-content {
+.ring-content {
   display: flex;
   flex-direction: column;
+  align-items: center;
 }
 
-.stat-value {
-  font-size: 24px;
+.ring-value {
+  font-size: 22px;
   font-weight: 700;
+  color: #303133;
   line-height: 1;
 }
 
-.stat-label {
-  font-size: 12px;
+.ring-label {
+  font-size: 11px;
+  color: #909399;
   margin-top: 4px;
-  opacity: 0.9;
 }
 
-/* 进度条区域 */
-.progress-section {
-  margin-bottom: 24px;
-  padding: 16px;
-  background: #f8f9fa;
-  border-radius: 8px;
-}
-
-.progress-text {
-  font-weight: 600;
-  font-size: 14px;
-}
-
-/* 批量操作 */
-.batch-actions {
-  margin-bottom: 16px;
+.compact-stats {
   display: flex;
-  justify-content: flex-end;
+  gap: 28px;
+  flex-wrap: wrap;
+}
+
+.compact-stat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stat-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.total-dot {
+  background: #409eff;
+}
+
+.passed-dot {
+  background: #67c23a;
+}
+
+.failed-dot {
+  background: #f56c6c;
+}
+
+.blocked-dot {
+  background: #e6a23c;
+}
+
+.untested-dot {
+  background: #909399;
+}
+
+.stat-num {
+  font-size: 22px;
+  font-weight: 700;
+  color: #303133;
+  line-height: 1;
+}
+
+.stat-text {
+  font-size: 13px;
+  color: #606266;
+}
+
+/* 线性进度条 */
+.progress-section {
+  margin-bottom: 16px;
+}
+
+/* 工具栏 */
+.table-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  min-height: 40px;
+}
+
+.toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.selected-count {
+  font-size: 13px;
+  color: #606266;
+  margin-right: 4px;
 }
 
 /* 表格样式 */
@@ -601,5 +782,57 @@ onMounted(() => {
   margin-top: 20px;
   display: flex;
   justify-content: center;
+}
+
+/* 执行结果列 (el-popover) */
+.result-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+  transition: background 0.2s;
+}
+
+.result-cell:hover {
+  background: #f5f7fa;
+}
+
+.result-tag {
+  flex-shrink: 0;
+}
+
+.result-comment {
+  color: #606266;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 120px;
+}
+
+.result-placeholder {
+  color: #c0c4cc;
+  font-size: 13px;
+  font-style: italic;
+}
+
+.edit-icon {
+  color: #909399;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.result-popover {
+  padding: 4px 0;
+}
+
+.result-popover .el-form-item {
+  margin-bottom: 12px;
+}
+
+.result-popover .el-form-item:last-child {
+  margin-bottom: 0;
 }
 </style>

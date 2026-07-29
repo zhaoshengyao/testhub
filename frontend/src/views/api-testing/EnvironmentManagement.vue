@@ -94,6 +94,9 @@
         </el-form-item>
 
         <el-form-item :label="$t('apiTesting.environment.environmentVariables')" prop="variables">
+          <div class="global-var-tip">
+            <el-text size="small" type="info">{{ $t('apiTesting.environment.globalVarTip') }}</el-text>
+          </div>
           <div class="variables-editor">
             <div class="variables-header">
               <div class="column">{{ $t('apiTesting.environment.variableName') }}</div>
@@ -117,14 +120,16 @@
                 </div>
                 <div class="column">
                   <el-input
-                    v-model="variable.initialValue"
+                    :model-value="variable.initialValue"
+                    @update:model-value="value => onInitialValueChange(variable, value)"
                     :placeholder="$t('apiTesting.environment.initialValue')"
                     size="small"
                   />
                 </div>
                 <div class="column">
                   <el-input
-                    v-model="variable.currentValue"
+                    :model-value="variable.currentValue"
+                    @update:model-value="value => onCurrentValueChange(variable, value)"
                     :placeholder="$t('apiTesting.environment.currentValue')"
                     size="small"
                   />
@@ -310,7 +315,9 @@ const addVariable = () => {
   form.variables.push({
     key: '',
     initialValue: '',
-    currentValue: ''
+    currentValue: '',
+    _lastInitialValue: '',
+    _currentTouched: false
   })
 }
 
@@ -331,16 +338,23 @@ const editEnvironment = (environment) => {
   form.variables = Object.keys(variables).map(key => {
     const value = variables[key]
     if (typeof value === 'object') {
+      const initialValue = value.initialValue || ''
+      const currentValue = value.currentValue || ''
       return {
         key,
-        initialValue: value.initialValue || '',
-        currentValue: value.currentValue || ''
+        initialValue,
+        currentValue,
+        _lastInitialValue: initialValue,
+        _currentTouched: currentValue !== '' && currentValue !== initialValue
       }
     } else {
+      const normalized = value || ''
       return {
         key,
-        initialValue: value || '',
-        currentValue: value || ''
+        initialValue: normalized,
+        currentValue: normalized,
+        _lastInitialValue: normalized,
+        _currentTouched: false
       }
     }
   })
@@ -349,11 +363,31 @@ const editEnvironment = (environment) => {
     form.variables.push({
       key: '',
       initialValue: '',
-      currentValue: ''
+      currentValue: '',
+      _lastInitialValue: '',
+      _currentTouched: false
     })
   }
   
   showCreateDialog.value = true
+}
+
+const onInitialValueChange = (variable, value) => {
+  const previousInitial = variable._lastInitialValue ?? ''
+  variable.initialValue = value
+
+  // If current value has not been manually edited, keep it in sync with initial value.
+  if (!variable._currentTouched || variable.currentValue === previousInitial || variable.currentValue === '') {
+    variable.currentValue = value
+    variable._currentTouched = false
+  }
+
+  variable._lastInitialValue = value
+}
+
+const onCurrentValueChange = (variable, value) => {
+  variable.currentValue = value
+  variable._currentTouched = true
 }
 
 const deleteEnvironment = async (environment) => {
@@ -480,7 +514,9 @@ const resetForm = () => {
       {
         key: '',
         initialValue: '',
-        currentValue: ''
+        currentValue: '',
+        _lastInitialValue: '',
+        _currentTouched: false
       }
     ]
   })
@@ -521,6 +557,10 @@ onMounted(async () => {
 
 .scope-help {
   margin-top: 5px;
+}
+
+.global-var-tip {
+  margin-bottom: 8px;
 }
 
 .variables-editor {

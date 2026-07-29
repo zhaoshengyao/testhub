@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import os
 from rest_framework import serializers
 from django.utils import timezone
 from .models import (
@@ -16,6 +17,7 @@ from .models import (
     AppTestExecution,
     AppScheduledTask,
     AppNotificationLog,
+    AppExecutionLog,
 )
 
 
@@ -130,7 +132,7 @@ class AppElementSerializer(serializers.ModelSerializer):
                 if existing:
                     raise serializers.ValidationError(
                         f'相同的图片已被元素 "{existing.name}" (ID: {existing.id}) 使用。'
-                        f'建议复制该元素或上传不同的图片。'
+                        '建议复制该元素或上传不同的图片。'
                     )
         
         elif element_type == 'pos':
@@ -189,11 +191,20 @@ class AppTestExecutionSerializer(serializers.ModelSerializer):
     pass_rate = serializers.FloatField(read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     result_display = serializers.CharField(source='get_result_display', read_only=True, default=None)
+    report_url = serializers.SerializerMethodField()
     
     class Meta:
         model = AppTestExecution
         fields = '__all__'
         read_only_fields = ('created_at', 'updated_at', 'started_at', 'finished_at', 'duration')
+
+    def get_report_url(self, instance):
+        """报告位于 report_path（不挂静态路由），仅经签名端点访问；无报告返回 None。"""
+        if not instance.report_path:
+            return None
+        from apps.core.security import sign_report_token
+        token = sign_report_token(instance.id, scope='app')
+        return f'/api/app-automation/executions/{instance.id}/report/?token={token}'
 
 
 class AppComponentSerializer(serializers.ModelSerializer):
@@ -291,7 +302,7 @@ class AppTestSuiteCreateSerializer(serializers.ModelSerializer):
         child=serializers.IntegerField(),
         required=False,
         write_only=True,
-        default=[]
+        default=list
     )
 
     class Meta:
@@ -446,3 +457,28 @@ class AppNotificationLogSerializer(serializers.ModelSerializer):
         if obj.recipient_info and isinstance(obj.recipient_info, list) and len(obj.recipient_info) > 0:
             return '邮箱通知'
         return '-'
+
+
+class AppExecutionLogSerializer(serializers.ModelSerializer):
+    """APP执行日志序列化器"""
+    level_display = serializers.CharField(source='get_level_display', read_only=True)
+    screenshot_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AppExecutionLog
+        fields = [
+            'id', 'execution', 'timestamp', 'level', 'level_display',
+            'step_name', 'step_index', 'message', 'screenshot',
+            'screenshot_url', 'extra_data',
+        ]
+        read_only_fields = ['timestamp']
+
+    def get_screenshot_url(self, obj):
+        if obj.screenshot and os.path.exists(obj.screenshot):
+            from django.conf import settings
+            media_root = os.path.abspath(settings.MEDIA_ROOT)
+            screenshot_abs = os.path.abspath(obj.screenshot)
+            if screenshot_abs.startswith(media_root):
+                rel_path = os.path.relpath(screenshot_abs, media_root).replace('\\', '/')
+                return f"{settings.MEDIA_URL}{rel_path}"
+        return None

@@ -1,834 +1,656 @@
 <template>
-  <div class="assistant-layout">
-    <!-- 左侧侧边栏 -->
-    <div class="sidebar">
-      <div class="new-chat-btn-wrapper">
-        <el-button type="primary" class="new-chat-btn" @click="startNewChat" :icon="Plus">
+  <div class="assistant-container">
+    <!-- 顶部工具栏 -->
+    <div class="chat-toolbar">
+      <div class="toolbar-left">
+        <el-select
+          v-model="currentSessionId"
+          placeholder="选择会话"
+          class="session-select"
+          @change="switchToSession"
+          clearable
+        >
+          <el-option
+            v-for="session in sessions"
+            :key="session.id"
+            :label="session.title || $t('assistant.newChat')"
+            :value="session.id"
+          />
+        </el-select>
+        <el-button type="primary" :icon="Plus" @click="startNewChat" size="small">
           {{ $t('assistant.newChat') }}
         </el-button>
       </div>
-      
-      <div class="history-list">
-        <div class="history-label">{{ $t('assistant.historyChat') }}</div>
-        <div class="session-scroll-area">
-          <div 
-            v-for="session in historySessionsDescending" 
-            :key="session.id"
-            :class="['session-item', { active: currentSession?.id === session.id }]"
-            @click="switchToSession(session)"
-          >
-            <div class="session-title-wrapper">
-              <el-icon class="chat-icon"><ChatDotRound /></el-icon>
-              <span class="session-title" :title="session.title">{{ session.title || $t('assistant.newChat') }}</span>
-            </div>
-            <div class="session-actions" @click.stop>
-              <el-popconfirm :title="$t('assistant.deleteSessionConfirm')" @confirm="deleteSession(session.id)">
-                <template #reference>
-                  <el-icon class="delete-icon"><Delete /></el-icon>
-                </template>
-              </el-popconfirm>
-            </div>
-          </div>
-        </div>
-      </div>
-      
-      <div class="user-profile">
-        <el-dropdown trigger="click" @command="handleCommand">
-          <div class="user-info">
-            <el-avatar :size="32" :icon="UserFilled" />
-            <span class="username">{{ userStore.user?.username || $t('assistant.user') }}</span>
-            <el-icon class="el-icon--right"><ArrowDown /></el-icon>
-          </div>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="home">{{ $t('assistant.goHome') }}</el-dropdown-item>
-              <el-dropdown-item command="logout" divided>{{ $t('assistant.logout') }}</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+      <div class="toolbar-right">
+        <el-tag v-if="providerInfo.active" type="success" size="small">
+          {{ providerInfo.provider_display || providerInfo.provider }}
+          {{ providerInfo.model ? `· ${providerInfo.model}` : '' }}
+        </el-tag>
+        <el-tag v-else type="danger" size="small">{{ $t('assistant.noProvider') }}</el-tag>
+        <el-button :icon="Delete" size="small" @click="confirmDeleteSession" :disabled="!currentSessionId" />
       </div>
     </div>
 
-    <!-- 右侧主内容区 -->
-    <div class="main-content">
-      <!-- 场景1：新会话（居中输入框） -->
-      <div v-if="isNewChatMode" class="welcome-screen">
+    <!-- 消息区域 -->
+    <div class="messages-area" ref="messagesArea">
+      <!-- 新会话欢迎页 -->
+      <div v-if="!currentSessionId && messages.length === 0" class="welcome-section">
         <div class="welcome-content">
-          <div class="logo-area">
-            <div class="logo-circle">
-              <el-icon><Cpu /></el-icon>
-            </div>
-            <h1>{{ $t('assistant.title') }}</h1>
-            <p>{{ $t('assistant.subtitle') }}</p>
+          <div class="logo-circle">
+            <el-icon><Cpu /></el-icon>
           </div>
-          
-          <div class="center-input-wrapper">
-            <el-input
-              v-model="inputMessage"
-              type="textarea"
-              :rows="3"
-              :placeholder="$t('assistant.inputPlaceholder')"
-              class="center-input"
-              resize="none"
-              @keydown.enter.exact.prevent="handleEnter"
-            />
-            <div class="input-actions">
-              <el-button 
-                type="primary" 
-                circle 
-                :icon="Promotion" 
-                :disabled="!inputMessage.trim()"
-                @click="sendMessage"
-              />
-            </div>
-          </div>
-          
+          <h2>{{ $t('assistant.title') }}</h2>
+          <p>{{ $t('assistant.subtitle') }}</p>
           <div class="suggestion-chips">
-            <div class="chip" @click="useSuggestion($t('assistant.suggestions.apiTestQuestion'))">{{ $t('assistant.suggestions.apiTest') }}</div>
-            <div class="chip" @click="useSuggestion($t('assistant.suggestions.performancePlanQuestion'))">{{ $t('assistant.suggestions.performancePlan') }}</div>
-            <div class="chip" @click="useSuggestion($t('assistant.suggestions.testTheoryQuestion'))">{{ $t('assistant.suggestions.testTheory') }}</div>
-            <div class="chip" @click="useSuggestion($t('assistant.suggestions.automationDebugQuestion'))">{{ $t('assistant.suggestions.automationDebug') }}</div>
+            <div class="chip" @click="useSuggestion($t('assistant.suggestions.apiTestQuestion'))">
+              {{ $t('assistant.suggestions.apiTest') }}
+            </div>
+            <div class="chip" @click="useSuggestion($t('assistant.suggestions.performancePlanQuestion'))">
+              {{ $t('assistant.suggestions.performancePlan') }}
+            </div>
+            <div class="chip" @click="useSuggestion($t('assistant.suggestions.testTheoryQuestion'))">
+              {{ $t('assistant.suggestions.testTheory') }}
+            </div>
+            <div class="chip" @click="useSuggestion($t('assistant.suggestions.automationDebugQuestion'))">
+              {{ $t('assistant.suggestions.automationDebug') }}
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- 场景2：对话界面 -->
-      <div v-else class="chat-screen">
-        <div class="chat-header">
-          <span class="chat-title">{{ currentSession?.title || $t('assistant.newChat') }}</span>
-          <span class="chat-time" v-if="currentSession">{{ formatDate(currentSession.updated_at) }}</span>
+      <!-- 聊天消息列表 -->
+      <div v-for="(message, index) in messages" :key="message.id || index"
+           :class="['message-item', message.role]">
+        <div class="avatar">
+          <el-avatar v-if="message.role === 'user'" :size="36" class="user-avatar">
+            <el-icon><User /></el-icon>
+          </el-avatar>
+          <el-avatar v-else :size="36" class="ai-avatar">
+            <el-icon><Cpu /></el-icon>
+          </el-avatar>
         </div>
-        
-        <div class="messages-container" ref="messagesContainer">
-          <div 
-            v-for="(message, index) in messages" 
-            :key="message.id || index"
-            :class="['message-row', message.role]"
-          >
-            <div class="avatar">
-              <el-avatar v-if="message.role === 'user'" :size="36" :icon="User" class="user-avatar" />
-              <el-avatar v-else :size="36" :icon="Cpu" class="ai-avatar" />
-            </div>
-            <div class="message-bubble">
-              <div class="message-content" v-html="formatMessageContent(message.content)"></div>
-              <div class="message-status" v-if="message.isPending">
-                <el-icon class="is-loading"><Loading /></el-icon> {{ $t('assistant.thinking') }}
-              </div>
-            </div>
+        <div class="message-bubble">
+          <div class="message-content" v-html="renderMarkdown(message.content)"></div>
+          <div v-if="message.isStreaming" class="streaming-indicator">
+            <span class="dot-anim"></span>
+            <span class="dot-anim"></span>
+            <span class="dot-anim"></span>
           </div>
-          
-          <!-- 底部占位，确保滚动到底部 -->
-          <div style="height: 20px;"></div>
-        </div>
-
-        <div class="chat-footer">
-          <div class="input-box">
-            <el-input
-              v-model="inputMessage"
-              type="textarea"
-              :rows="1"
-              :autosize="{ minRows: 1, maxRows: 5 }"
-              :placeholder="$t('assistant.chatInputPlaceholder')"
-              resize="none"
-              @keydown.enter.exact.prevent="handleEnter"
-            />
-            <el-button 
-              type="primary" 
-              class="send-btn"
-              :disabled="!inputMessage.trim() || sending"
-              @click="sendMessage"
-            >
-              <el-icon><Promotion /></el-icon>
-            </el-button>
-          </div>
-          <div class="footer-tip">{{ $t('assistant.aiDisclaimer') }}</div>
         </div>
       </div>
+    </div>
+
+    <!-- 输入区域 -->
+    <div class="input-area">
+      <div class="input-box">
+        <el-input
+          v-model="inputMessage"
+          type="textarea"
+          :autosize="{ minRows: 1, maxRows: 4 }"
+          :placeholder="$t('assistant.chatInputPlaceholder')"
+          resize="none"
+          @keydown.enter.exact.prevent="handleEnter"
+          :disabled="sending"
+        />
+        <el-button
+          type="primary"
+          class="send-btn"
+          :icon="Promotion"
+          :disabled="!inputMessage.trim() || sending"
+          @click="sendMessage"
+          circle
+        />
+      </div>
+      <div class="input-footer">{{ $t('assistant.aiDisclaimer') }}</div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, onMounted, nextTick, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useUserStore } from '@/stores/user'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Delete, ChatDotRound, User, Cpu, Promotion, Loading, UserFilled, ArrowDown } from '@element-plus/icons-vue'
-import api from '@/utils/api'
+import { Plus, Delete, ChatDotRound, User, Cpu, Promotion } from '@element-plus/icons-vue'
+import {
+  getSessions, createSession, deleteSession, getSessionMessages,
+  sendMessage as apiSendMessage, sendMessageStream,
+  getProviderStatus
+} from '@/api/assistant'
 
-const router = useRouter()
-const userStore = useUserStore()
-const { t, locale } = useI18n()
+const { t } = useI18n()
 
-// 状态
-const historySessions = ref([])
+// ==================== 状态 ====================
+const sessions = ref([])
+const currentSessionId = ref(null)
 const currentSession = ref(null)
 const messages = ref([])
 const inputMessage = ref('')
 const sending = ref(false)
-const messagesContainer = ref(null)
+const messagesArea = ref(null)
+const providerInfo = ref({ active: false, provider: null, provider_display: '', model: '' })
+const abortController = ref(null)
 
-const handleCommand = (command) => {
-  if (command === 'logout') {
-    handleLogout()
-  } else if (command === 'home') {
-    router.push('/home')
-  }
-}
-
-const handleLogout = () => {
-  ElMessageBox.confirm(t('assistant.logoutConfirm'), t('assistant.logoutTitle'), {
-    confirmButtonText: t('assistant.confirm'),
-    cancelButtonText: t('assistant.cancel'),
-    type: 'warning'
-  }).then(() => {
-    userStore.logout()
-    router.push('/login')
-    ElMessage.success(t('assistant.loggedOut'))
-  }).catch(() => {})
-}
-
-// 计算属性
-const historySessionsDescending = computed(() => {
-  return [...historySessions.value].sort((a, b) => 
-    new Date(b.updated_at) - new Date(a.updated_at)
-  )
-})
-
-const isNewChatMode = computed(() => {
-  // 如果没有当前会话，或者当前会话没有消息且没有ID（临时会话），则显示新会话模式
-  return !currentSession.value || (!currentSession.value.id && messages.value.length === 0)
-})
-
-// 方法
-const formatDate = (dateString) => {
-  if (!dateString) return ''
-  const date = new Date(dateString)
-  const now = new Date()
-  const localeCode = locale.value === 'zh-cn' ? 'zh-CN' : 'en-US'
-  // 如果是今天，只显示时间
-  if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString(localeCode, { hour: '2-digit', minute: '2-digit' })
-  }
-  return date.toLocaleDateString(localeCode, { month: '2-digit', day: '2-digit' })
-}
-
-const formatMessageContent = (content) => {
+// ==================== Markdown 渲染 ====================
+const renderMarkdown = (content) => {
   if (!content) return ''
-  // 简单的 markdown 处理，实际项目中建议使用 markdown-it
-  return content
-    .replace(/\n/g, '<br>')
-    .replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
+  // HTML 转义防 XSS
+  let text = content
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+
+  // 代码块
+  text = text.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    return `<pre class="code-block"><code>${code.trim()}</code></pre>`
+  })
+  // 行内代码
+  text = text.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>')
+  // 加粗
+  text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+  // 斜体
+  text = text.replace(/\*(.+?)\*/g, '<em>$1</em>')
+  // 换行
+  text = text.replace(/\n/g, '<br>')
+  return text
 }
 
+// ==================== 滚动到底部 ====================
 const scrollToBottom = () => {
   nextTick(() => {
-    if (messagesContainer.value) {
-      messagesContainer.value.scrollTop = messagesContainer.value.scrollHeight
+    if (messagesArea.value) {
+      messagesArea.value.scrollTop = messagesArea.value.scrollHeight
     }
   })
 }
 
-// 开启新会话
+// ==================== Provider 状态 ====================
+const loadProviderStatus = async () => {
+  try {
+    const res = await getProviderStatus()
+    providerInfo.value = res.data
+  } catch (e) {
+    console.error('Load provider status failed:', e)
+  }
+}
+
+// ==================== 会话管理 ====================
+const loadSessions = async () => {
+  try {
+    const res = await getSessions()
+    sessions.value = res.data.results || res.data || []
+  } catch (e) {
+    console.error('Load sessions failed:', e)
+  }
+}
+
 const startNewChat = () => {
-  currentSession.value = { title: t('assistant.newChat') } // 临时会话对象
+  currentSessionId.value = null
+  currentSession.value = null
   messages.value = []
   inputMessage.value = ''
 }
 
-// 切换会话
-const switchToSession = async (session) => {
-  if (currentSession.value?.id === session.id) return
-  
+const switchToSession = async (sessionId) => {
+  if (!sessionId) {
+    startNewChat()
+    return
+  }
   try {
-    currentSession.value = { ...session }
-    const response = await api.get(`/assistant/sessions/${session.id}/messages/`)
-    messages.value = response.data
+    const session = sessions.value.find(s => s.id === sessionId)
+    if (session) {
+      currentSession.value = { ...session }
+      currentSessionId.value = sessionId
+    }
+    const res = await getSessionMessages(sessionId)
+    messages.value = res.data || []
     scrollToBottom()
-  } catch (error) {
-    console.error('Load messages failed:', error)
+  } catch (e) {
+    console.error('Switch session failed:', e)
     ElMessage.error(t('assistant.messages.loadMessageFailed'))
   }
 }
 
-// 删除会话
-const deleteSession = async (sessionId) => {
-  try {
-    await api.delete(`/assistant/sessions/${sessionId}/`)
-    historySessions.value = historySessions.value.filter(s => s.id !== sessionId)
-    
-    if (currentSession.value?.id === sessionId) {
+const confirmDeleteSession = () => {
+  if (!currentSessionId.value) return
+  ElMessageBox.confirm(t('assistant.deleteSessionConfirm'), t('assistant.confirm'), {
+    confirmButtonText: t('assistant.confirm'),
+    cancelButtonText: t('assistant.cancel'),
+    type: 'warning'
+  }).then(async () => {
+    try {
+      await deleteSession(currentSessionId.value)
+      sessions.value = sessions.value.filter(s => s.id !== currentSessionId.value)
+      ElMessage.success(t('assistant.messages.sessionDeleted'))
       startNewChat()
+    } catch (e) {
+      ElMessage.error(t('assistant.messages.deleteSessionFailed'))
     }
-    ElMessage.success(t('assistant.messages.sessionDeleted'))
-  } catch (error) {
-    console.error('Delete session failed:', error)
-    ElMessage.error(t('assistant.messages.deleteSessionFailed'))
-  }
+  }).catch(() => {})
 }
 
-// 使用建议
+// ==================== 发送消息 ====================
 const useSuggestion = (text) => {
   inputMessage.value = text
   sendMessage()
 }
 
-// 处理回车发送
 const handleEnter = (e) => {
   if (!e.shiftKey && !sending.value) {
     sendMessage()
   }
 }
 
-// 发送消息
 const sendMessage = async () => {
   const text = inputMessage.value.trim()
   if (!text || sending.value) return
-  
+
+  if (!providerInfo.value.active) {
+    ElMessage.warning(t('assistant.noProviderHint'))
+    return
+  }
+
   inputMessage.value = ''
   sending.value = true
-  
-  // 1. 立即上屏用户消息
-  const tempUserMsg = {
+
+  // 立即上屏用户消息
+  messages.value.push({
     role: 'user',
     content: text,
-    created_at: new Date().toISOString()
-  }
-  messages.value.push(tempUserMsg)
-  
-  // 2. 添加一个临时的"思考中"消息
-  const tempAiMsg = {
+    created_at: new Date().toISOString(),
+  })
+
+  // 添加流式占位消息
+  const streamMsgIndex = messages.value.length
+  messages.value.push({
     role: 'assistant',
     content: '',
-    isPending: true
-  }
-  messages.value.push(tempAiMsg)
+    isStreaming: true,
+  })
   scrollToBottom()
-  
+
   try {
-    // 如果是新会话（没有ID），先创建会话
-    let sessionId = currentSession.value?.id
-    let isFirstMessage = false
-    
+    // 如果是新会话，先创建
+    let sessionId = currentSession.value?.session_id
     if (!sessionId) {
-      isFirstMessage = true
       const newSessionId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 15)}`
-      // 智能生成标题（取前10个字）
-      const title = text.length > 10 ? text.substring(0, 10) + '...' : text
-      
-      const sessionRes = await api.post('/assistant/sessions/', {
+      const title = text.length > 20 ? text.substring(0, 20) + '...' : text
+      const res = await createSession({
         session_id: newSessionId,
-        title: title
+        title: title,
       })
-      
-      currentSession.value = sessionRes.data
-      sessionId = currentSession.value.session_id // 注意：后端返回的是对象，这里需要用 session_id 字段
-      
-      // 立即添加到历史列表
-      historySessions.value.unshift(currentSession.value)
+      currentSession.value = res.data
+      sessionId = res.data.session_id
+      currentSessionId.value = res.data.id
+      sessions.value.unshift(res.data)
     } else {
-      // 如果是已有会话，使用 session_id 字段
       sessionId = currentSession.value.session_id
     }
-    
-    // 3. 发送请求
-    const response = await api.post('/assistant/chat/send_message/', {
+
+    // 使用流式模式发送
+    abortController.value = new AbortController()
+    const response = await sendMessageStream({
       session_id: sessionId,
-      message: text
-    }, {
-      timeout: 60000
+      message: text,
     })
-    
-    // 4. 替换临时消息为真实消息
-    messages.value.pop() // 移除思考中
-    messages.value.pop() // 移除临时用户消息（因为后端返回了完整的用户消息对象）
-    
-    messages.value.push(response.data.user_message)
-    messages.value.push(response.data.assistant_message)
-    
-    // 更新会话的 conversation_id
-    if (response.data.conversation_id && currentSession.value) {
-      currentSession.value.conversation_id = response.data.conversation_id
+
+    if (!response.ok) {
+      // 流式请求失败，回退到阻塞模式
+      const blockRes = await apiSendMessage({
+        session_id: sessionId,
+        message: text,
+      })
+      // 移除占位消息
+      messages.value.splice(streamMsgIndex, 1)
+      messages.value.push(blockRes.data.assistant_message)
+      scrollToBottom()
+      return
     }
-    
-    // 如果是第一次对话，更新历史列表中的会话信息（比如 updated_at）
-    if (!isFirstMessage) {
-      const index = historySessions.value.findIndex(s => s.id === currentSession.value.id)
-      if (index !== -1) {
-        historySessions.value[index] = { ...currentSession.value, updated_at: new Date().toISOString() }
-        // 重新排序（移到最前）
-        const updatedSession = historySessions.value.splice(index, 1)[0]
-        historySessions.value.unshift(updatedSession)
+
+    // 读取 SSE 流
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let fullContent = ''
+    let buffer = ''
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() // 保留不完整的行
+
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue
+        try {
+          const event = JSON.parse(line.substring(6))
+          if (event.type === 'token') {
+            fullContent += event.content || ''
+            messages.value[streamMsgIndex].content = fullContent
+            scrollToBottom()
+          } else if (event.type === 'done') {
+            fullContent = event.content || fullContent
+            messages.value[streamMsgIndex].content = fullContent
+            messages.value[streamMsgIndex].isStreaming = false
+            messages.value[streamMsgIndex].id = event.message_id || Date.now()
+            messages.value[streamMsgIndex].provider_name = event.provider || ''
+            messages.value[streamMsgIndex].model_name = event.model || ''
+            scrollToBottom()
+          } else if (event.type === 'error') {
+            messages.value[streamMsgIndex].content = `❌ ${event.content}`
+            messages.value[streamMsgIndex].isStreaming = false
+            ElMessage.error(event.content || t('assistant.messages.sendFailed'))
+          }
+        } catch (e) {
+          // 忽略解析错误
+        }
       }
     }
-    
+
+    // 处理剩余 buffer
+    if (buffer.startsWith('data: ')) {
+      try {
+        const event = JSON.parse(buffer.substring(6))
+        if (event.type === 'done') {
+          messages.value[streamMsgIndex].content = event.content || fullContent
+          messages.value[streamMsgIndex].isStreaming = false
+        }
+      } catch (e) {}
+    }
+
+    // 确保停止 streaming 状态
+    if (messages.value[streamMsgIndex]?.isStreaming) {
+      messages.value[streamMsgIndex].isStreaming = false
+    }
+
+    // 刷新会话列表（更新 updated_at）
+    await loadSessions()
+
   } catch (error) {
     console.error('Send failed:', error)
-    // 移除临时消息，显示错误
-    messages.value.pop() // 移除思考中
-    ElMessage.error(error.response?.data?.error || t('assistant.messages.sendFailed'))
+    // 移除占位消息
+    const streamMsg = messages.value[streamMsgIndex]
+    if (streamMsg?.isStreaming) {
+      messages.value.splice(streamMsgIndex, 1)
+    }
+    ElMessage.error(error.message || t('assistant.messages.sendFailed'))
   } finally {
     sending.value = false
-    scrollToBottom()
+    abortController.value = null
   }
 }
 
-// 加载历史
-const loadHistory = async () => {
-  try {
-    const response = await api.get('/assistant/sessions/')
-    historySessions.value = response.data.results || response.data || []
-  } catch (error) {
-    console.error('Load history failed:', error)
-  }
-}
-
+// ==================== 生命周期 ====================
 onMounted(() => {
-  loadHistory()
+  loadSessions()
+  loadProviderStatus()
   startNewChat()
+})
+
+onUnmounted(() => {
+  // 取消正在进行的流式请求
+  if (abortController.value) {
+    abortController.value.abort()
+  }
 })
 </script>
 
 <style scoped lang="scss">
-.assistant-layout {
+.assistant-container {
   display: flex;
-  height: 100vh;
+  flex-direction: column;
+  height: calc(100vh - 120px);  /* 减去 header + padding */
   background: #fff;
+  border-radius: 8px;
   overflow: hidden;
 }
 
-/* 左侧侧边栏 */
-.sidebar {
-  width: 260px;
-  background: #001529; /* 与主布局一致的深色背景 */
-  border-right: 1px solid #1f1f1f;
+/* 顶部工具栏 */
+.chat-toolbar {
   display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  color: rgba(255, 255, 255, 0.65);
-  
-  .new-chat-btn-wrapper {
-    padding: 20px;
-    
-    .new-chat-btn {
-      width: 100%;
-      height: 40px;
-      border-radius: 4px; /* 稍微减小圆角以匹配整体风格 */
-      font-size: 14px;
-      background: #1890ff;
-      border-color: #1890ff;
-      color: white;
-      
-      &:hover {
-        background: #40a9ff;
-        border-color: #40a9ff;
-      }
-    }
-  }
-  
-  .history-list {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    
-    .history-label {
-      padding: 0 20px 10px;
-      font-size: 12px;
-      color: rgba(255, 255, 255, 0.45);
-    }
-    
-    .session-scroll-area {
-      flex: 1;
-      overflow-y: auto;
-      padding: 0 10px;
-      
-      &::-webkit-scrollbar {
-        width: 4px;
-      }
-      &::-webkit-scrollbar-thumb {
-        background: rgba(255, 255, 255, 0.2);
-        border-radius: 2px;
-      }
-    }
-    
-    .session-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 10px 12px;
-      margin-bottom: 4px;
-      border-radius: 4px;
-      cursor: pointer;
-      transition: all 0.2s;
-      color: rgba(255, 255, 255, 0.65);
-      
-      &:hover {
-        background: rgba(255, 255, 255, 0.08);
-        color: white;
-        
-        .session-actions {
-          opacity: 1;
-        }
-      }
-      
-      &.active {
-        background: #1890ff;
-        color: white;
-      }
-      
-      .session-title-wrapper {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex: 1;
-        overflow: hidden;
-        
-        .chat-icon {
-          font-size: 16px;
-        }
-        
-        .session-title {
-          font-size: 14px;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-        }
-      }
-      
-      .session-actions {
-        opacity: 0;
-        transition: opacity 0.2s;
-        
-        .delete-icon {
-          font-size: 14px;
-          color: rgba(255, 255, 255, 0.45);
-          &:hover {
-            color: #ff4d4f;
-          }
-        }
-      }
-    }
-  }
-  
-  .user-profile {
-    padding: 16px;
-    border-top: 1px solid #1f1f1f;
-    
-    .user-info {
-      display: flex;
-      align-items: center;
-      cursor: pointer;
-      padding: 8px;
-      border-radius: 4px;
-      transition: all 0.2s;
-      
-      &:hover {
-        background: rgba(255, 255, 255, 0.08);
-      }
-      
-      .username {
-        margin: 0 8px;
-        font-size: 14px;
-        color: rgba(255, 255, 255, 0.85);
-        flex: 1;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      
-      .el-icon {
-        color: rgba(255, 255, 255, 0.45);
-      }
-    }
-  }
-}
-
-/* 右侧主内容区 */
-.main-content {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  position: relative;
-  background: #fff;
-}
-
-/* 场景1：欢迎页（新会话） */
-.welcome-screen {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding-bottom: 100px;
-  
-  .welcome-content {
-    width: 100%;
-    max-width: 800px;
-    padding: 0 20px;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid #f0f2f5;
+  flex-shrink: 0;
+
+  .toolbar-left {
     display: flex;
-    flex-direction: column;
     align-items: center;
+    gap: 8px;
+
+    .session-select {
+      width: 240px;
+    }
   }
-  
-  .logo-area {
+
+  .toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+}
+
+/* 消息区域 */
+.messages-area {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+  }
+  &::-webkit-scrollbar-thumb {
+    background: #c0c4cc;
+    border-radius: 3px;
+  }
+}
+
+/* 欢迎页 */
+.welcome-section {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 100%;
+
+  .welcome-content {
     text-align: center;
-    margin-bottom: 40px;
-    
+
     .logo-circle {
-      width: 80px;
-      height: 80px;
+      width: 60px;
+      height: 60px;
       background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
       border-radius: 50%;
       display: flex;
       align-items: center;
       justify-content: center;
-      margin: 0 auto 20px;
-      box-shadow: 0 10px 20px rgba(102, 126, 234, 0.3);
-      
+      margin: 0 auto 16px;
+
       .el-icon {
-        font-size: 40px;
+        font-size: 30px;
         color: white;
       }
     }
-    
-    h1 {
-      font-size: 28px;
+
+    h2 {
+      font-size: 20px;
       color: #303133;
-      margin: 0 0 10px;
+      margin: 0 0 8px;
     }
-    
+
     p {
       color: #909399;
-      font-size: 16px;
-      margin: 0;
-    }
-  }
-  
-  .center-input-wrapper {
-    width: 100%;
-    position: relative;
-    margin-bottom: 30px;
-    
-    .center-input {
-      :deep(.el-textarea__inner) {
-        border-radius: 16px;
-        padding: 16px 50px 16px 20px;
-        font-size: 16px;
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
-        border: 1px solid #e4e7ed;
-        transition: all 0.3s;
-        
-        &:focus {
-          box-shadow: 0 4px 20px rgba(64, 158, 255, 0.15);
-          border-color: #409eff;
-        }
-      }
-    }
-    
-    .input-actions {
-      position: absolute;
-      right: 10px;
-      bottom: 10px;
-    }
-  }
-  
-  .suggestion-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-    justify-content: center;
-    
-    .chip {
-      padding: 8px 16px;
-      background: #f5f7fa;
-      border-radius: 20px;
       font-size: 14px;
-      color: #606266;
-      cursor: pointer;
-      transition: all 0.2s;
-      
-      &:hover {
-        background: #e6f1fc;
-        color: #409eff;
-      }
+      margin: 0 0 24px;
     }
-  }
-}
 
-/* 场景2：对话页 */
-.chat-screen {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  
-  .chat-header {
-    height: 60px;
-    border-bottom: 1px solid #f0f2f5;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 24px;
-    flex-shrink: 0;
-    
-    .chat-title {
-      font-size: 16px;
-      font-weight: 600;
-      color: #303133;
-    }
-    
-    .chat-time {
-      font-size: 12px;
-      color: #909399;
-    }
-  }
-  
-  .messages-container {
-    flex: 1;
-    overflow-y: auto;
-    padding: 24px;
-    background: #fff;
-    
-    .message-row {
+    .suggestion-chips {
       display: flex;
-      gap: 16px;
-      margin-bottom: 24px;
-      
-      &.user {
-        flex-direction: row-reverse;
-        
-        .message-bubble {
-          background: #409eff;
-          color: white;
-          border-radius: 12px 12px 0 12px;
-          
-          :deep(pre) {
-            background: rgba(0, 0, 0, 0.1);
-          }
-          
-          :deep(code) {
-            background: rgba(0, 0, 0, 0.1);
-            color: #fff;
-          }
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: center;
+
+      .chip {
+        padding: 6px 14px;
+        background: #f5f7fa;
+        border-radius: 16px;
+        font-size: 13px;
+        color: #606266;
+        cursor: pointer;
+        transition: all 0.2s;
+
+        &:hover {
+          background: #e6f1fc;
+          color: #409eff;
         }
       }
-      
-      &.assistant {
-        .message-bubble {
-          background: #f5f7fa;
-          color: #303133;
-          border-radius: 12px 12px 12px 0;
-        }
-      }
-      
-      .avatar {
-        flex-shrink: 0;
-        margin-top: 2px;
-        
-        .user-avatar {
-          background: #c0c4cc;
-        }
-        
-        .ai-avatar {
-          background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        }
-      }
-      
-      .message-bubble {
-        max-width: 70%;
-        padding: 12px 16px;
-        font-size: 15px;
-        line-height: 1.6;
-        position: relative;
-        
-        .message-content {
-          word-wrap: break-word;
-          
-          :deep(p) {
-            margin: 0 0 8px 0;
-            &:last-child { margin: 0; }
-          }
-          
-          :deep(pre) {
-            background: #282c34;
-            color: #abb2bf;
-            padding: 12px;
-            border-radius: 8px;
-            overflow-x: auto;
-            margin: 8px 0;
-          }
-          
-          :deep(code) {
-            font-family: 'Menlo', 'Monaco', 'Courier New', monospace;
-            font-size: 13px;
-          }
-        }
-        
-        .message-status {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          font-size: 13px;
-          color: #909399;
-          
-          .is-loading {
-            animation: rotating 2s linear infinite;
-          }
-        }
-      }
-    }
-  }
-  
-  .chat-footer {
-    padding: 20px 24px;
-    border-top: 1px solid #f0f2f5;
-    background: #fff;
-    
-    .input-box {
-      position: relative;
-      border: 1px solid #e4e7ed;
-      border-radius: 12px;
-      padding: 8px;
-      background: #fff;
-      transition: all 0.3s;
-      
-      &:focus-within {
-        border-color: #409eff;
-        box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.1);
-      }
-      
-      :deep(.el-textarea__inner) {
-        border: none;
-        box-shadow: none;
-        padding: 8px 50px 8px 8px;
-        background: transparent;
-      }
-      
-      .send-btn {
-        position: absolute;
-        right: 8px;
-        bottom: 8px;
-        width: 32px;
-        height: 32px;
-        padding: 0;
-        border-radius: 8px;
-      }
-    }
-    
-    .footer-tip {
-      text-align: center;
-      font-size: 12px;
-      color: #c0c4cc;
-      margin-top: 8px;
     }
   }
 }
 
-@keyframes rotating {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
+/* 消息项 */
+.message-item {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 16px;
+
+  &.user {
+    flex-direction: row-reverse;
+
+    .message-bubble {
+      background: #409eff;
+      color: white;
+      border-radius: 12px 12px 0 12px;
+
+      :deep(.code-block) {
+        background: rgba(0, 0, 0, 0.15);
+      }
+      :deep(.inline-code) {
+        background: rgba(0, 0, 0, 0.15);
+        color: #fff;
+      }
+    }
+  }
+
+  &.assistant {
+    .message-bubble {
+      background: #f5f7fa;
+      color: #303133;
+      border-radius: 12px 12px 12px 0;
+
+      :deep(.code-block) {
+        background: #282c34;
+        color: #abb2bf;
+        padding: 12px;
+        border-radius: 8px;
+        overflow-x: auto;
+        margin: 8px 0;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      :deep(.inline-code) {
+        background: #f0f0f0;
+        color: #c7254e;
+        padding: 2px 6px;
+        border-radius: 4px;
+        font-size: 13px;
+      }
+      :deep(strong) {
+        font-weight: 600;
+      }
+      :deep(em) {
+        font-style: italic;
+      }
+    }
+  }
+
+  .avatar {
+    flex-shrink: 0;
+    margin-top: 2px;
+
+    .user-avatar {
+      background: #c0c4cc;
+    }
+    .ai-avatar {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    }
+  }
+
+  .message-bubble {
+    max-width: 70%;
+    padding: 10px 14px;
+    font-size: 14px;
+    line-height: 1.6;
+    word-wrap: break-word;
+  }
+}
+
+/* 流式指示器 */
+.streaming-indicator {
+  display: inline-flex;
+  gap: 4px;
+  margin-top: 4px;
+
+  .dot-anim {
+    width: 6px;
+    height: 6px;
+    background: #909399;
+    border-radius: 50%;
+    animation: dotBounce 1.4s infinite ease-in-out;
+
+    &:nth-child(1) { animation-delay: -0.32s; }
+    &:nth-child(2) { animation-delay: -0.16s; }
+    &:nth-child(3) { animation-delay: 0s; }
+  }
+}
+
+@keyframes dotBounce {
+  0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+  40% { transform: scale(1); opacity: 1; }
+}
+
+/* 输入区域 */
+.input-area {
+  padding: 12px 16px;
+  border-top: 1px solid #f0f2f5;
+  flex-shrink: 0;
+
+  .input-box {
+    position: relative;
+    border: 1px solid #e4e7ed;
+    border-radius: 12px;
+    padding: 6px;
+    background: #fff;
+    transition: all 0.3s;
+
+    &:focus-within {
+      border-color: #409eff;
+      box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.1);
+    }
+
+    :deep(.el-textarea__inner) {
+      border: none;
+      box-shadow: none;
+      padding: 8px 44px 8px 8px;
+      background: transparent;
+      font-size: 14px;
+    }
+
+    .send-btn {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      width: 32px;
+      height: 32px;
+    }
+  }
+
+  .input-footer {
+    text-align: center;
+    font-size: 12px;
+    color: #c0c4cc;
+    margin-top: 6px;
+  }
 }
 </style>

@@ -67,7 +67,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
@@ -125,6 +125,11 @@ const removeMember = async (member) => {
 }
 
 onMounted(() => {
+  fetchProject()
+})
+
+// 同路由不同记录跳转时重新加载详情
+watch(() => route.params.id, () => {
   fetchProject()
 })
 </script>

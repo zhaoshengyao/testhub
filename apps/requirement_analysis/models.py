@@ -2,6 +2,8 @@ from django.db import models
 from django.utils import timezone
 from apps.users.models import User
 from apps.projects.models import Project
+from apps.core.crypto_fields import EncryptedCharField
+from apps.core.security import validate_ssrf_url
 import json
 import httpx
 import asyncio
@@ -16,12 +18,20 @@ class RequirementDocument(models.Model):
     DOCUMENT_TYPE_CHOICES = [
         ('pdf', 'PDF文档'),
         ('docx', 'Word文档'),
+        ('pptx', 'PPT演示'),
+        ('xlsx', 'Excel表格'),
         ('txt', '文本文档'),
         ('md', 'Markdown文档'),
+        ('csv', 'CSV数据'),
+        ('rtf', 'RTF文档'),
+        ('html', 'HTML文档'),
+        ('image', '图片文档'),
     ]
 
     STATUS_CHOICES = [
         ('uploaded', '已上传'),
+        ('parsing', '解析中'),
+        ('parsed', '已解析'),
         ('analyzing', '分析中'),
         ('analyzed', '分析完成'),
         ('failed', '分析失败'),
@@ -39,6 +49,9 @@ class RequirementDocument(models.Model):
     updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
     file_size = models.PositiveIntegerField(verbose_name='文件大小(bytes)', null=True, blank=True)
     extracted_text = models.TextField(verbose_name='提取的文本内容', blank=True)
+    parse_method = models.CharField(max_length=20, default='', blank=True, verbose_name='解析方法')
+    ocr_used = models.BooleanField(default=False, verbose_name='是否使用OCR')
+    page_count = models.PositiveIntegerField(default=0, verbose_name='页数')
 
     class Meta:
         db_table = 'requirement_documents'
@@ -215,7 +228,7 @@ class AIModelConfig(models.Model):
     name = models.CharField(max_length=100, verbose_name='配置名称')
     model_type = models.CharField(max_length=20, choices=MODEL_CHOICES, verbose_name='模型类型')
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, verbose_name='角色')
-    api_key = models.CharField(max_length=200, verbose_name='API Key', blank=True, null=True)
+    api_key = EncryptedCharField(max_length=200, verbose_name='API Key', blank=True, null=True)
     base_url = models.URLField(verbose_name='API Base URL')
     model_name = models.CharField(max_length=100, verbose_name='模型名称')
     max_tokens = models.IntegerField(default=4096, verbose_name='最大Token数')
@@ -444,6 +457,9 @@ class AIModelService:
         Returns:
             API响应字典
         """
+        # SSRF 防护：校验 base_url（仅挡云元数据，允许自托管 LLM 等私网，review P2-4）
+        validate_ssrf_url(config.base_url, allow_private=True)
+
         headers = {
             'Authorization': f'Bearer {config.api_key}',
             'Content-Type': 'application/json'
@@ -547,6 +563,9 @@ class AIModelService:
         """
         流式调用OpenAI兼容格式的API，支持自动续写
         """
+        # SSRF 防护：校验 base_url（仅挡云元数据，允许自托管 LLM 等私网，review P2-4）
+        validate_ssrf_url(config.base_url, allow_private=True)
+
         headers = {
             'Authorization': f'Bearer {config.api_key}',
             'Content-Type': 'application/json'

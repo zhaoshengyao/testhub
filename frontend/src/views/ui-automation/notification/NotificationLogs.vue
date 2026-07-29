@@ -259,7 +259,7 @@
 import {Search} from '@element-plus/icons-vue'
 import {ref, reactive, onMounted, computed} from 'vue'
 import {ElMessage} from 'element-plus'
-import { getNotificationLogs } from '@/api/ui_automation.js'
+import { getNotificationLogs } from '@/api/ui-automation'
 import { useI18n } from 'vue-i18n'
 
 export default {

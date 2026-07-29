@@ -2,10 +2,14 @@ import axios from 'axios'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { getApiBase } from '@/utils/apiBase'
+import { safeLocalStorage } from '@/utils/storage'
 
 const api = axios.create({
   baseURL: getApiBase(),
   timeout: 30000,
+  withCredentials: true,
+  xsrfCookieName: 'csrftoken',
+  xsrfHeaderName: 'X-CSRFToken',
   headers: {
     'Content-Type': 'application/json',
   },
@@ -13,7 +17,8 @@ const api = axios.create({
 
 // 正在刷新的标志
 let isRefreshing = false
-// 等待刷新的请求队列
+// 等待刷新的请求队列（review P3-13：统一条目结构为 {resolve, reject}，
+// resolve 只接收新 token；各调用方在自己的 .then 中处理后续动作，避免结构不一致）
 let failedQueue = []
 
 // 处理队列中的请求
@@ -107,11 +112,10 @@ api.interceptors.response.use(
           state.refreshToken = ''
           state.user = null
           state.tokenExpiresAt = 0
+          state.loggedIn = false
         })
-        localStorage.removeItem('access_token')
-        localStorage.removeItem('refresh_token')
-        localStorage.removeItem('token_expires_at')
-        localStorage.removeItem('user')
+        safeLocalStorage.removeItem('logged_in')
+        safeLocalStorage.removeItem('user')
         window.location.href = '/login'
         return Promise.reject(error)
       }
@@ -123,8 +127,20 @@ api.interceptors.response.use(
         return Promise.reject(error)
       }
 
-      // 如果有refresh token，尝试刷新
-      if (userStore.refreshToken && !isRefreshing) {
+      // 是否可以刷新（内存 refreshToken 或非敏感 logged_in 标志，支持页面刷新后凭 cookie 续期）
+      const canRefresh = !!(userStore.refreshToken || userStore.loggedIn)
+      if (canRefresh) {
+        // 正在刷新中：把本次重试压入队列，刷新完成后统一重试（避免并发 401 竞态导致异常登出）
+        if (isRefreshing) {
+          console.log('401 刷新进行中，请求加入队列等待重试...')
+          return new Promise((resolve, reject) => {
+            failedQueue.push({ resolve, reject })
+          }).then((token) => {
+            originalRequest.headers.Authorization = `Bearer ${token}`
+            return api(originalRequest)
+          })
+        }
+
         originalRequest._retry = true
         isRefreshing = true
 
@@ -148,23 +164,20 @@ api.interceptors.response.use(
           isRefreshing = false
         }
       } else {
-        // 没有refresh token，直接退出
-        console.error('没有refresh token，跳转登录页')
+        // 没有可刷新的会话，直接退出
+        console.error('没有可刷新的会话，跳转登录页')
         await userStore.logout()
       }
 
       return Promise.reject(error)
     }
 
-    // 其他错误处理
-    if (error.response?.status === 401) {
+    // 其他错误处理 — 仅对网络错误和无响应的情况显示全局提示
+    // HTTP 错误响应（4xx/5xx）由业务代码自行处理，避免重复 Toast
+    if (!error.response) {
+      ElMessage.error('网络连接失败，请检查网络设置')
+    } else if (error.response?.status === 401) {
       ElMessage.error('登录已过期，请重新登录')
-    } else if (error.response?.status >= 500) {
-      ElMessage.error('服务器错误，请稍后重试')
-    } else if (error.response?.data?.error) {
-      ElMessage.error(error.response.data.error)
-    } else if (error.response?.data?.detail) {
-      ElMessage.error(error.response.data.detail)
     }
 
     return Promise.reject(error)

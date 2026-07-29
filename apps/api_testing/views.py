@@ -2,7 +2,6 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from django.contrib.auth import get_user_model
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters
@@ -17,8 +16,10 @@ import time
 import os
 import json
 import logging
-import uuid
 import subprocess
+import traceback
+import shutil
+from pathlib import Path
 from datetime import datetime, timedelta
 
 from .models import (
@@ -31,35 +32,55 @@ from .models import (
 from .serializers import (
     ApiProjectSerializer, ApiCollectionSerializer, ApiRequestSerializer,
     EnvironmentSerializer, RequestHistorySerializer, TestSuiteSerializer,
-    TestSuiteRequestSerializer, TestExecutionSerializer, UserSerializer,
+    TestSuiteRequestSerializer, TestExecutionSerializer,
     ScheduledTaskSerializer, TaskExecutionLogSerializer,
     NotificationLogSerializer, TaskNotificationSettingSerializer,
     NotificationLogDetailSerializer,
-    TaskNotificationSettingDetailSerializer, OperationLogSerializer
+    TaskNotificationSettingDetailSerializer, OperationLogSerializer,
+    AIServiceConfigSerializer
 )
 
 logger = logging.getLogger(__name__)
 
 from .utils import execute_assertions
+from .execution_engine import ApiExecutionEngine, ExecutionContext
 from .operation_logger import log_operation
-from .variable_resolver import VariableResolver
-from .serializers import (
-    ApiProjectSerializer, ApiCollectionSerializer, ApiRequestSerializer,
-    EnvironmentSerializer, RequestHistorySerializer, TestSuiteSerializer,
-    TestSuiteRequestSerializer, TestExecutionSerializer, UserSerializer,
-    ScheduledTaskSerializer, ScheduledTaskSerializer,
-    AIServiceConfigSerializer
-)
+from apps.core.variable_resolver import VariableResolver
+from .importers import get_importer, SwaggerImporter
+from apps.core.notification_service import NotificationService
+from apps.core.message_templates import MessageTemplates
+from apps.core.security import validate_url_scheme, UnsafeUrlScheme
 
-User = get_user_model()
+
+API_DEBUG_RUNTIME_SESSION_KEY = 'api_testing_runtime_variables'
+
+
+def _get_runtime_scope_key(api_request, environment_id=None):
+    project_id = None
+    if getattr(api_request, 'collection_id', None) and getattr(api_request, 'collection', None):
+        project_id = api_request.collection.project_id
+    return f"{project_id or 'global'}:{environment_id or 'none'}"
+
+
+def _accessible_api_requests(user):
+    """返回用户可访问的 ApiRequest 查询集（对象级鉴权，与 ApiRequestViewSet.get_queryset 同口径）。
+
+    规则：接口所属集合的项目为用户所有/参与，或无集合但由用户创建。
+    供按 body 传 id 直查 ApiRequest 的 action 使用，防止 IDOR。
+    """
+    accessible_projects = ApiProject.objects.filter(
+        models.Q(owner=user) | models.Q(members=user)
+    )
+    return ApiRequest.objects.filter(
+        models.Q(collection__project__in=accessible_projects)
+        | models.Q(collection__isnull=True, created_by=user)
+    ).distinct()
 
 
 from rest_framework.pagination import PageNumberPagination
+import copy
 
-class StandardPagination(PageNumberPagination):
-    page_size = 20
-    page_size_query_param = 'page_size'
-    max_page_size = 1000
+from apps.core.pagination import StandardPagination
 
 
 class ApiProjectViewSet(viewsets.ModelViewSet):
@@ -76,7 +97,7 @@ class ApiProjectViewSet(viewsets.ModelViewSet):
         user = self.request.user
         return ApiProject.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
-        ).distinct()
+        ).select_related('owner').prefetch_related('members').distinct()
     
     def perform_create(self, serializer):
         """创建项目时记录日志"""
@@ -132,7 +153,32 @@ class ApiProjectViewSet(viewsets.ModelViewSet):
         
         serializer = self.get_serializer(project)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
-    
+
+    @action(detail=False, methods=['post'], url_path='discover-swagger')
+    def discover_swagger(self, request):
+        """探测站点常见路径下的 Swagger/OpenAPI 规范文档。
+
+        入参 ``base_url``（站点根域名或文档地址均可）；命中返回解析出的
+        ``swagger_url``、标题、版本与接口数量，供前端自动填充导入入口。
+        """
+        base_url = (request.data.get('base_url') or '').strip()
+        if not base_url:
+            return Response({'error': 'base_url 不能为空'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            from apps.api_testing.openapi_fetch import discover_openapi_spec
+            url, spec = discover_openapi_spec(base_url)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('Swagger 探测失败 base_url=%s: %s', base_url, exc)
+            return Response({'error': f'探测失败：{exc}'}, status=status.HTTP_400_BAD_REQUEST)
+
+        info = spec.get('info') if isinstance(spec.get('info'), dict) else {}
+        return Response({
+            'swagger_url': url,
+            'title': info.get('title', ''),
+            'version': info.get('version', ''),
+            'path_count': len(spec.get('paths', {}) or {}),
+        })
+
     def _create_sample_data(self, project, user):
         """创建示例数据"""
         # 用户管理集合
@@ -241,7 +287,7 @@ class ApiCollectionViewSet(viewsets.ModelViewSet):
             project__in=ApiProject.objects.filter(
                 models.Q(owner=user) | models.Q(members=user)
             )
-        ).distinct()
+        ).select_related('project', 'parent').prefetch_related('children').distinct()
 
     def perform_create(self, serializer):
         """创建集合时记录日志"""
@@ -276,6 +322,84 @@ class ApiCollectionViewSet(viewsets.ModelViewSet):
         )
         instance.delete()
 
+    @action(detail=False, methods=['get'])
+    def search(self, request):
+        """按关键字搜索当前用户可见的集合（名称/描述），可选按项目过滤。"""
+        keyword = (request.query_params.get('keyword') or '').strip()
+        project_id = request.query_params.get('project') or None
+
+        qs = self.get_queryset()
+        if project_id:
+            qs = qs.filter(project_id=project_id)
+        if keyword:
+            qs = qs.filter(
+                models.Q(name__icontains=keyword)
+                | models.Q(description__icontains=keyword)
+            )
+
+        total = qs.count()
+        qs = qs[:50]
+        serializer = self.get_serializer(qs, many=True)
+        return Response({'results': serializer.data, 'count': total})
+
+    @action(detail=True, methods=['post'], url_path='execute-and-report')
+    def execute_and_report(self, request, pk=None):
+        """一键执行采集集合下的全部 HTTP 接口并生成 Allure 报告（Phase 2 闭环，异步化）。
+
+        流程：取集合下全部 HTTP 接口 → 复用/创建同名 TestSuite → 同步 TestSuiteRequest
+        → 预创建 TestExecution(PENDING) → 投递 Celery 任务异步执行 + 生成报告。
+        立即返回 execution_id，前端轮询 GET /api-testing/test-executions/{id}/ 获取进度与 report_url，
+        避免大集合同步执行阻塞请求线程。
+        """
+        from .tasks import run_api_collection_execution
+        from .models import TestSuite, TestSuiteRequest, TestExecution
+
+        collection = self.get_object()
+
+        # 仅取 HTTP 接口（WebSocket 等无法用统一引擎执行）
+        requests = collection.requests.filter(request_type='HTTP').order_by('id')
+        if not requests.exists():
+            return Response(
+                {'error': '该集合没有可执行的 HTTP 接口'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # 复用同名 TestSuite（幂等：避免重复累积 / 与采集集合失同步）
+        suite_name = f"采集集合-{collection.id}"
+        suite, _ = TestSuite.objects.get_or_create(
+            project=collection.project,
+            name=suite_name,
+            defaults={'created_by': request.user, 'environment': None, 'continue_on_failure': False},
+        )
+
+        # 重建该 suite 的请求列表，保证与采集集合当前内容一致
+        suite.testsuiterequest_set.all().delete()
+        for i, req in enumerate(requests):
+            TestSuiteRequest.objects.create(
+                test_suite=suite,
+                request=req,
+                order=i,
+                enabled=True,
+                assertions=req.assertions or [],
+                extractors=req.extractors or [],
+            )
+
+        # 预创建执行记录（PENDING），立即返回供前端轮询，避免大集合阻塞请求线程
+        execution = TestExecution.objects.create(
+            test_suite=suite,
+            status='PENDING',
+            executed_by=request.user,
+        )
+
+        # 异步执行：真实 HTTP + 生成 Allure 在 Celery worker 中跑
+        run_api_collection_execution.delay(execution.id, request.user.id)
+
+        return Response({
+            'execution_id': execution.id,
+            'status': execution.status,
+            'report_url': None,
+        })
+
 
 class ApiRequestViewSet(viewsets.ModelViewSet):
     queryset = ApiRequest.objects.all()
@@ -287,14 +411,10 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         user = self.request.user
-        # 获取用户有权限的项目
         accessible_projects = ApiProject.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         )
 
-        # 查询两种接口：
-        # 1. 关联到集合的接口（集合所属项目是用户有权限的）
-        # 2. 或者是用户创建的且没有关联集合的接口
         queryset = ApiRequest.objects.filter(
             models.Q(
                 collection__project__in=accessible_projects
@@ -302,11 +422,10 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
                 collection__isnull=True,
                 created_by=user
             )
-        ).distinct()
+        ).select_related('collection', 'collection__project', 'created_by').distinct()
 
         project_id = self.request.query_params.get('project')
         if project_id:
-            # 如果指定了项目，则只查询该项目下的接口（包括未关联集合但创建者是当前用户的）
             queryset = queryset.filter(
                 models.Q(collection__project_id=project_id) | models.Q(
                     collection__isnull=True,
@@ -348,301 +467,373 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
             user=self.request.user
         )
         instance.delete()
-    
-    @action(detail=False, methods=['post'], url_path='import-batch')
-    def import_batch(self, request):
-        """批量导入接口"""
+
+    @action(detail=True, methods=['post'])
+    def copy(self, request, *args, **kwargs):
+        """复制接口 — 克隆所有字段，JSON 字段深拷贝"""
+        import copy as copy_module
+        original = self.get_object()
+        # 用字段迭代方式创建新对象（排除 id/created_at/updated_at）
+        new = ApiRequest(**{
+            f.name: getattr(original, f.name)
+            for f in ApiRequest._meta.fields
+            if f.name not in ('id', 'created_at', 'updated_at')
+        })
+        new.name = f"{original.name} (副本)"
+        new.order = (original.order or 0) + 1
+        new.created_by = request.user
+        # JSON 字段深拷贝（避免共享引用）
+        for json_field in ['headers', 'params', 'body', 'assertions', 'extractors']:
+            setattr(new, json_field, copy_module.deepcopy(getattr(original, json_field)))
+        if original.auth:
+            new.auth = copy_module.deepcopy(original.auth)
+        if original.response_schema:
+            new.response_schema = copy_module.deepcopy(original.response_schema)
+        new.save()
+        serializer = self.get_serializer(new)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def execute(self, request, pk=None):
+        """执行单个API请求，支持提取器提取变量"""
+        logger.debug(f"ApiRequestViewSet.execute called, pk={pk}")
+        
+        try:
+            # 经 get_object() 复用 get_queryset 归属过滤，防止越权执行他人接口
+            api_request = self.get_object()
+            environment_id = request.data.get('environment_id')
+            extractors = request.data.get('extractors', [])
+            runtime_variables = request.data.get('runtime_variables') or {}
+
+            environment = None
+            if environment_id:
+                environment = Environment.objects.filter(id=environment_id).first()
+                if not environment:
+                    return Response({'error': '指定的环境不存在'}, status=status.HTTP_400_BAD_REQUEST)
+
+            execution_engine = ApiExecutionEngine()
+            context = ExecutionContext.from_environment(environment)
+            scope_key = _get_runtime_scope_key(api_request, environment_id)
+            session_runtime_variables = request.session.get(API_DEBUG_RUNTIME_SESSION_KEY, {}).get(scope_key, {})
+            merged_runtime_variables = {}
+            if isinstance(session_runtime_variables, dict):
+                merged_runtime_variables.update(session_runtime_variables)
+            if isinstance(runtime_variables, dict):
+                merged_runtime_variables.update(runtime_variables)
+            if merged_runtime_variables:
+                context.set_runtime_variables(merged_runtime_variables)
+
+            overrides = {
+                'url': request.data.get('url', api_request.url),
+                'method': request.data.get('method', api_request.method),
+                'params': request.data.get('params', api_request.params),
+                'headers': request.data.get('headers', api_request.headers),
+                'body': request.data.get('body', api_request.body),
+                'assertions': request.data.get('assertions', api_request.assertions),
+                'extractors': extractors,
+            }
+
+            result = execution_engine.execute_api_request(
+                api_request=api_request,
+                environment=environment,
+                executed_by=request.user,
+                runtime_context=context,
+                overrides=overrides,
+            )
+
+            if result.get('extracted_variables'):
+                runtime_store = request.session.get(API_DEBUG_RUNTIME_SESSION_KEY, {})
+                scoped_runtime_variables = runtime_store.get(scope_key, {})
+                if not isinstance(scoped_runtime_variables, dict):
+                    scoped_runtime_variables = {}
+                scoped_runtime_variables.update(result.get('extracted_variables', {}))
+                runtime_store[scope_key] = scoped_runtime_variables
+                request.session[API_DEBUG_RUNTIME_SESSION_KEY] = runtime_store
+                request.session.modified = True
+
+            history = result.get('history')
+            response = result.get('response')
+
+            return Response({
+                'success': result.get('success', True),
+                'history_id': history.id if history else None,
+                'status_code': response.status_code if response else None,
+                'response_time': result.get('response_time'),
+                'assertions_results': result.get('assertions_results'),
+                'extractor_results': result.get('extractor_results', []),
+                'extracted_variables': result.get('extracted_variables', {}),
+                'runtime_variables': context.snapshot().get('runtime', {}),
+                'response_data': result.get('response_data'),
+                'request_info': result.get('rendered'),
+            })
+
+        except Exception as e:
+            logger.error(f'执行接口失败: {str(e)}\n{traceback.format_exc()}')
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=['post'], url_path='import-preview')
+    def import_preview(self, request):
+        """阶段一：解析导入文件，返回预览数据（不写入数据库）"""
         try:
             project_id = request.data.get('project_id')
             collection_id = request.data.get('collection_id')
+            import_type = request.data.get('import_type', 'postman')
             import_mode = request.data.get('import_mode', 'add')
-            requests_data = request.data.get('requests', [])
-            
+            options = request.data.get('options', {})
+            data = request.data.get('data')
+
             if not project_id:
                 return Response({'error': '项目ID不能为空'}, status=status.HTTP_400_BAD_REQUEST)
-            
-            if not requests_data:
-                return Response({'error': '导入数据不能为空'}, status=status.HTTP_400_BAD_REQUEST)
-            
-            # 验证项目是否存在
+
             project = ApiProject.objects.filter(id=project_id).first()
             if not project:
                 return Response({'error': '项目不存在'}, status=status.HTTP_400_BAD_REQUEST)
-            
-            # 验证集合是否存在（如果指定了）
+
+            collection = None
+            if collection_id:
+                collection = ApiCollection.objects.filter(id=collection_id, project=project).first()
+
+            if import_mode not in ('add', 'skip_existing'):
+                return Response({'error': 'import_mode 仅支持 add 或 skip_existing'}, status=status.HTTP_400_BAD_REQUEST)
+
+            # 获取导入器类
+            try:
+                importer_cls = get_importer(import_type)
+            except ValueError as e:
+                return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+            if not data:
+                return Response({'error': f'{import_type} 导入需要提供 data 字段'}, status=status.HTTP_400_BAD_REQUEST)
+
+            importer = importer_cls(
+                project=project,
+                collection=collection,
+                created_by=request.user,
+                import_mode=import_mode,
+                options=options,
+            )
+            result = importer.preview(data)
+
+            # 获取 collection 信息（预览阶段不创建 collection）
+            default_name = options.get("default_collection_name") or f"{import_type}导入"
+            if collection:
+                collection_name = collection.name
+                collection_id_out = collection.id
+            else:
+                collection_name = default_name
+                collection_id_out = None
+
+            return Response({
+                'import_type': import_type,
+                'collection_id': collection_id_out,
+                'collection_name': collection_name,
+                **result.to_preview_dict(),
+            })
+
+        except Exception as e:
+            logger.error(f'导入预览失败: {str(e)}')
+            return Response({'error': f'预览失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    @action(detail=False, methods=['post'], url_path='import-batch')
+    def import_batch(self, request):
+        """批量导入接口：支持 Swagger / Postman / HAR
+
+        两阶段模式：
+        - 阶段一：调用 import-preview 获取预览数据
+        - 阶段二：传入 preview_data 确认导入
+
+        旧版一步到位模式仍兼容（直接传入 data）。
+        """
+        try:
+            project_id = request.data.get('project_id')
+            collection_id = request.data.get('collection_id')
+            import_type = request.data.get('import_type', 'swagger')
+            import_mode = request.data.get('import_mode', 'add')
+            options = request.data.get('options', {})
+            data = request.data.get('data')
+            preview_data = request.data.get('preview_data')
+            requests_data = request.data.get('requests', [])
+
+            if not project_id:
+                return Response({'error': '项目ID不能为空'}, status=status.HTTP_400_BAD_REQUEST)
+
+            project = ApiProject.objects.filter(id=project_id).first()
+            if not project:
+                return Response({'error': '项目不存在'}, status=status.HTTP_400_BAD_REQUEST)
+
             collection = None
             if collection_id:
                 collection = ApiCollection.objects.filter(id=collection_id, project=project).first()
                 if not collection:
                     return Response({'error': '集合不存在或不属于指定项目'}, status=status.HTTP_400_BAD_REQUEST)
-            
-            # 开始导入
-            imported_count = 0
-            for req_data in requests_data:
-                # 构建接口数据
+
+            if import_mode not in ('add', 'skip_existing'):
+                return Response({'error': 'import_mode 仅支持 add 或 skip_existing'}, status=status.HTTP_400_BAD_REQUEST)
+
+            # ===== 两阶段模式：阶段二 — 接收前端确认的预览数据 =====
+            if preview_data and isinstance(preview_data, list):
+                try:
+                    importer_cls = get_importer(import_type)
+                except ValueError as e:
+                    return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+                importer = importer_cls(
+                    project=project,
+                    collection=collection,
+                    created_by=request.user,
+                    import_mode=import_mode,
+                    options=options,
+                )
+                result = importer.save(preview_data)
+                collection_used = importer.collection if importer.collection else importer._get_or_create_collection()
+
+                resp_status = status.HTTP_200_OK if result.failed == 0 else status.HTTP_207_MULTI_STATUS
+                return Response({
+                    **result.to_import_dict(),
+                    'import_type': import_type,
+                    'collection_id': collection_used.id,
+                    'collection_name': collection_used.name,
+                }, status=resp_status)
+
+            # ===== 旧版一步到位模式 =====
+            # Swagger / OpenAPI 导入
+            if import_type in ('swagger', 'openapi'):
+                # 如果提供了完整的 OpenAPI/Swagger 规范文档（data 字段），使用 SwaggerImporter
+                if data and isinstance(data, dict) and ('swagger' in data or 'openapi' in data):
+                    importer = SwaggerImporter(
+                        project=project,
+                        collection=collection,
+                        created_by=request.user,
+                        import_mode=import_mode,
+                        options=options,
+                    )
+                    result = importer.import_data(data)
+                    collection_used = importer.collection if importer.collection else importer._get_or_create_collection()
+                    return Response({
+                        'success': result.failed == 0 or result.created > 0,
+                        'import_type': import_type,
+                        'statistics': result.to_dict(),
+                        'collection_id': collection_used.id,
+                        'collection_name': collection_used.name,
+                    }, status=status.HTTP_200_OK)
+                # 旧版数组格式兼容
+                return self._import_swagger(request, project, collection, requests_data, import_mode)
+
+            # Postman / HAR
+            try:
+                importer_cls = get_importer(import_type)
+            except ValueError as e:
+                return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+            if not data:
+                return Response({'error': f'{import_type} 导入需要提供 data 字段'}, status=status.HTTP_400_BAD_REQUEST)
+
+            importer = importer_cls(
+                project=project,
+                collection=collection,
+                created_by=request.user,
+                import_mode=import_mode,
+                options=options,
+            )
+            result = importer.import_data(data)
+
+            collection_used = importer.collection if importer.collection else importer._get_or_create_collection()
+
+            return Response({
+                'success': result.failed == 0 or result.created > 0,
+                'import_type': import_type,
+                'statistics': result.to_dict(),
+                'collection_id': collection_used.id,
+                'collection_name': collection_used.name,
+            }, status=status.HTTP_200_OK)
+
+        except Exception as e:
+            logger.error(f'批量导入接口失败: {str(e)}')
+            return Response({'error': f'导入失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    def _import_swagger(self, request, project, collection, requests_data, import_mode):
+        """兼容旧版 Swagger / 数组格式导入"""
+        if not requests_data:
+            return Response({'error': '导入数据不能为空'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if collection is None:
+            collection, _ = ApiCollection.objects.get_or_create(
+                project=project,
+                name='默认集合',
+                defaults={'description': '批量导入的接口集合'}
+            )
+
+        total = len(requests_data)
+        created = 0
+        skipped = 0
+        failed = 0
+        errors = []
+        existing_keys = set()
+
+        if import_mode == 'skip_existing':
+            existing = ApiRequest.objects.filter(collection=collection).values('method', 'url')
+            existing_keys = {f"{item['method'].upper()}::{item['url']}" for item in existing}
+
+        for req_data in requests_data:
+            try:
+                method = (req_data.get('method', 'GET') or 'GET').upper()
+                url = req_data.get('url', '')
+
+                if import_mode == 'skip_existing' and f"{method.upper()}::{url}" in existing_keys:
+                    skipped += 1
+                    continue
+
                 request_data = {
                     'name': req_data.get('name', '未命名接口'),
-                    'method': req_data.get('method', 'GET'),
-                    'url': req_data.get('url', ''),
+                    'method': method,
+                    'url': url,
                     'description': req_data.get('description', ''),
                     'headers': {},
                     'params': {},
                     'body': {'type': 'none', 'data': {}},
                     'request_type': 'HTTP',
-                    'created_by': request.user
+                    'created_by': request.user,
                 }
-                
-                # 集合归属将在创建接口时直接传递，不需要添加到request_data
-                
-                # 处理前端传递的标准字段
+
                 if req_data.get('headers'):
                     request_data['headers'] = req_data.get('headers')
-                
                 if req_data.get('params'):
                     request_data['params'] = req_data.get('params')
-                
                 if req_data.get('body'):
                     request_data['body'] = req_data.get('body')
-                
-                # 处理Swagger格式的参数
+
                 if req_data.get('parameters'):
                     params = {}
                     for param in req_data.get('parameters'):
                         if param.get('in') == 'query':
                             params[param.get('name')] = param.get('default', '')
                     request_data['params'] = params
-                
-                # 处理Swagger格式的请求体
+
                 if req_data.get('requestBody'):
-                    request_data['body'] = {
-                        'type': 'json',
-                        'data': {}
-                    }
-                
-                # 创建接口
-                if collection:
-                    api_request = ApiRequest.objects.create(
-                        collection=collection,
-                        **request_data
-                    )
-                else:
-                    # 如果没有指定集合，创建一个默认集合
-                    default_collection, _ = ApiCollection.objects.get_or_create(
-                        project=project,
-                        name='默认集合',
-                        defaults={'description': '批量导入的接口集合'}
-                    )
-                    api_request = ApiRequest.objects.create(
-                        collection=default_collection,
-                        **request_data
-                    )
-                
-                imported_count += 1
-            
-            return Response({
-                'imported_count': imported_count,
-                'message': f'成功导入{imported_count}个接口'
-            }, status=status.HTTP_200_OK)
-            
-        except Exception as e:
-            logger.error(f'批量导入接口失败: {str(e)}')
-            return Response({'error': f'导入失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+                    request_data['body'] = {'type': 'json', 'data': {}}
 
-    @action(detail=True, methods=['post'])
-    def execute(self, request, pk=None):
-        """执行API请求"""
-        api_request = self.get_object()
-        environment_id = request.data.get('environment_id')
-        
-        try:
-            # 创建变量解析器
-            resolver = VariableResolver()
+                ApiRequest.objects.create(collection=collection, **request_data)
+                created += 1
+                existing_keys.add(f"{method.upper()}::{url}")
 
-            # 解析环境变量
-            variables = {}
-            if environment_id:
-                env = Environment.objects.get(id=environment_id)
-                variables.update(env.variables)
-            
-            # 使用前端发送的更新后的数据，如果没有则使用数据库中的数据
-            request_params = request.data.get('params', api_request.params)
-            request_headers = request.data.get('headers', api_request.headers)
-            request_body = request.data.get('body', api_request.body)
-            request_method = request.data.get('method', api_request.method)
-            request_url = request.data.get('url', api_request.url)
+            except Exception as e:
+                failed += 1
+                errors.append(f"[{req_data.get('name', '未命名接口')}] {str(e)}")
 
-            # 替换URL中的变量（先解析动态函数，再替换环境变量）
-            url = self._replace_variables(request_url or '', variables)
-            url = resolver.resolve(url)
-            
-            # 准备请求头
-            headers = {}
-            if isinstance(request_headers, list):
-                for header_item in request_headers:
-                    if header_item.get('enabled', True) and header_item.get('key'):
-                        key = header_item['key']
-                        value = self._replace_variables(str(header_item.get('value', '')), variables)
-                        value = resolver.resolve(value)
-                        headers[key] = value
-            else:
-                headers = request_headers.copy() if request_headers else {}
-                for key, value in headers.items():
-                    headers[key] = self._replace_variables(str(value), variables)
-                    headers[key] = resolver.resolve(headers[key])
-
-            # 准备请求参数
-            params = request_params.copy() if request_params else {}
-            for key, value in params.items():
-                params[key] = self._replace_variables(str(value), variables)
-                params[key] = resolver.resolve(params[key])
-
-            # 准备请求体
-            body_data = None
-            body_type = 'none'
-            if request_body and request_method in ['POST', 'PUT', 'PATCH']:
-                body_type = request_body.get('type', 'none')
-                body_content = request_body.get('data')
-
-                if body_type == 'json':
-                    if isinstance(body_content, dict):
-                        body_data = self._replace_variables_in_dict(body_content, variables)
-                        body_data = self._resolve_variables_in_dict(body_data, resolver)
-                    else:
-                        body_data = body_content
-                elif body_type == 'raw':
-                    if isinstance(body_content, str):
-                        body_data = self._replace_variables(body_content, variables)
-                        body_data = resolver.resolve(body_data)
-                    else:
-                        body_data = body_content
-                elif body_type in ['form-data', 'x-www-form-urlencoded']:
-                    if isinstance(body_content, list):
-                        body_data = self._replace_variables_in_dict(body_content, variables)
-                        body_data = self._resolve_variables_in_dict(body_data, resolver)
-                    else:
-                        body_data = body_content
-                else:
-                    body_data = body_content
-
-            # 执行请求
-            start_time = time.time()
-            request_kwargs = {
-                'method': request_method,
-                'url': url,
-                'headers': headers,
-                'params': params,
-                'timeout': 30,
-                'verify': True
-            }
-            if body_type == 'raw':
-                request_kwargs['data'] = body_data
-            else:
-                request_kwargs['json'] = body_data
-            try:
-                response = requests.request(**request_kwargs)
-            except requests.exceptions.SSLError:
-                request_kwargs['verify'] = False
-                response = requests.request(**request_kwargs)
-            end_time = time.time()
-            
-            response_time = (end_time - start_time) * 1000  # 转换为毫秒
-            
-            # 执行断言验证
-            assertions = request.data.get('assertions', api_request.assertions) or []
-            for assertion in assertions:
-                if assertion.get('type') == 'response_time':
-                    assertion['actual_time'] = response_time
-            assertions_results = execute_assertions(response, assertions)
-            
-            # 保存请求历史
-            history = RequestHistory.objects.create(
-                request=api_request,
-                environment_id=environment_id,
-                request_data={
-                    'url': url,
-                    'method': request_method,
-                    'headers': headers,
-                    'params': params,
-                    'body': body_data
-                },
-                response_data={
-                    'headers': dict(response.headers),
-                    'body': response.text,
-                    'json': response.json() if response.headers.get('content-type', '').startswith('application/json') else None
-                },
-                status_code=response.status_code,
-                response_time=response_time,
-                executed_by=request.user
-            )
-            
-            # 记录执行操作
-            log_operation(
-                operation_type='execute',
-                resource_type='request',
-                resource_id=api_request.id,
-                resource_name=api_request.name,
-                user=request.user
-            )
-            
-            # 返回包含断言结果的数据
-            history_data = RequestHistorySerializer(history).data
-            history_data['assertions_results'] = assertions_results
-            
-            return Response(history_data)
-            
-        except Exception as e:
-            # 保存错误历史
-            history = RequestHistory.objects.create(
-                request=api_request,
-                environment_id=environment_id,
-                request_data={
-                    'url': api_request.url,
-                    'method': api_request.method,
-                    'headers': api_request.headers,
-                    'params': api_request.params,
-                    'body': api_request.body
-                },
-                error_message=str(e),
-                executed_by=request.user
-            )
-            
-            return Response(RequestHistorySerializer(history).data, status=status.HTTP_400_BAD_REQUEST)
-    
-    def _replace_variables(self, text, variables):
-        """替换文本中的变量"""
-        if not isinstance(text, str):
-            return text
-        
-        result = text
-        for key, value in (variables or {}).items():
-            if isinstance(value, dict):
-                replacement = str(value.get('currentValue', '') or value.get('initialValue', ''))
-            else:
-                replacement = str(value) if value is not None else ''
-            result = result.replace(f'{{{{{key}}}}}', replacement)
-        return result
-    
-    def _replace_variables_in_dict(self, data, variables):
-        """递归替换字典中的变量"""
-        if isinstance(data, dict):
-            return {k: self._replace_variables_in_dict(v, variables) for k, v in data.items()}
-        elif isinstance(data, list):
-            return [self._replace_variables_in_dict(item, variables) for item in data]
-        elif isinstance(data, str):
-            return self._replace_variables(data, variables)
-        else:
-            return data
-
-    def _resolve_variables_in_dict(self, data, resolver):
-        """递归解析字典中的动态函数占位符"""
-        if isinstance(data, dict):
-            return {k: self._resolve_variables_in_dict(v, resolver) for k, v in data.items()}
-        elif isinstance(data, list):
-            return [self._resolve_variables_in_dict(item, resolver) for item in data]
-        elif isinstance(data, str):
-            return resolver.resolve(data)
-        else:
-            return data
+        return Response({
+            'success': failed == 0 or created > 0,
+            'import_type': 'swagger',
+            'statistics': {
+                'total': total,
+                'created': created,
+                'skipped': skipped,
+                'updated': 0,
+                'failed': failed,
+                'errors': errors,
+            },
+            'collection_id': collection.id,
+            'collection_name': collection.name,
+        }, status=status.HTTP_200_OK)
 
 
 class EnvironmentViewSet(viewsets.ModelViewSet):
@@ -650,43 +841,181 @@ class EnvironmentViewSet(viewsets.ModelViewSet):
     serializer_class = EnvironmentSerializer
     permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend]
-    filterset_fields = ['scope', 'project', 'is_active']
+    filterset_fields = ['scope', 'project', 'is_active', 'is_healthy']
     ordering = ['-created_at']
-    
+
     def get_queryset(self):
         user = self.request.user
         return Environment.objects.filter(
-            models.Q(scope='GLOBAL') | 
+            models.Q(scope='GLOBAL') |
             models.Q(
                 scope='LOCAL',
                 project__in=ApiProject.objects.filter(
                     models.Q(owner=user) | models.Q(members=user)
                 )
             )
-        ).distinct().order_by('-created_at')
-    
+        ).select_related('project', 'created_by').distinct().order_by('-created_at')
+
     @action(detail=True, methods=['post'])
     def activate(self, request, pk=None):
-        """激活环境"""
         environment = self.get_object()
-        
-        # 如果是局部环境，取消同项目下其他环境的激活状态
+
         if environment.scope == 'LOCAL' and environment.project:
-            Environment.objects.filter(
-                project=environment.project,
-                scope='LOCAL'
-            ).update(is_active=False)
-        # 如果是全局环境，取消其他全局环境的激活状态
+            Environment.objects.filter(project=environment.project, scope='LOCAL').update(is_active=False)
         elif environment.scope == 'GLOBAL':
             Environment.objects.filter(scope='GLOBAL').update(is_active=False)
-        
+
         environment.is_active = True
         environment.save()
-        
         return Response({'message': '环境已激活'})
 
+    @action(detail=True, methods=['post'])
+    def render(self, request, pk=None):
+        """传入模板字符串，返回渲染结果（secret 变量自动解密）。"""
+        environment = self.get_object()
+        template = request.data.get('template', '')
+        if not isinstance(template, str):
+            return Response(
+                {'detail': 'template 必须是字符串'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        engine = ApiExecutionEngine()
+        project_id = environment.project_id if environment.project else None
+        context = ExecutionContext.from_environment(environment, project_id=project_id)
+        try:
+            rendered = engine.resolve_value(template, context)
+        except ValueError as exc:
+            return Response(
+                {'detail': str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response({'template': template, 'rendered': rendered})
+
+    @action(detail=True, methods=['post'])
+    def health_check(self, request, pk=None):
+        """对环境执行 HTTP 健康检查。"""
+        environment = self.get_object()
+        url = environment.health_check_url or environment.variables.get('base_url', '')
+        if isinstance(url, dict):
+            url = url.get('value') or ''
+        url = (url or '').strip()
+        if not url:
+            return Response(
+                {'healthy': False, 'error': '未配置健康检查 URL 或 base_url'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # 默认校验 TLS 证书（仅自签内网场景显式置 ENV_HEALTH_CHECK_VERIFY_SSL=False），review P2-6
+        verify = getattr(settings, 'ENV_HEALTH_CHECK_VERIFY_SSL', True)
+        try:
+            validate_url_scheme(url)  # SSRF 防护：仅放行 http/https
+        except UnsafeUrlScheme as exc:
+            return Response(
+                {'healthy': False, 'error': f'URL 协议不被允许：{exc}'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            resp = requests.get(url, timeout=10, verify=verify)
+            healthy = resp.status_code < 500
+        except requests.RequestException as exc:
+            healthy = False
+            resp = None
+            error = str(exc)
+        else:
+            error = None
+
+        environment.is_healthy = healthy
+        environment.last_health_check = timezone.now()
+        environment.save(update_fields=['is_healthy', 'last_health_check'])
+
+        result = {
+            'healthy': healthy,
+            'last_health_check': environment.last_health_check,
+        }
+        if resp is not None:
+            result['status_code'] = resp.status_code
+        if error:
+            result['error'] = error
+        status_code = status.HTTP_200_OK if healthy else status.HTTP_503_SERVICE_UNAVAILABLE
+        return Response(result, status=status_code)
+
+    @action(detail=False, methods=['post'])
+    def batch_health_check(self, request):
+        """批量健康检查：对当前用户可见的所有（或指定 project 的）环境执行健康检查。
+
+        请求体可选参数::
+            {"project_id": 1}   # 仅检查指定项目下的环境
+        """
+        queryset = self.get_queryset()
+        project_id = request.data.get('project_id')
+        if project_id:
+            queryset = queryset.filter(project_id=project_id)
+
+        results = []
+        for env in queryset:
+            url = env.health_check_url or env.variables.get('base_url', '')
+            if isinstance(url, dict):
+                url = url.get('value') or ''
+            url = (url or '').strip()
+
+            if not url:
+                results.append({
+                    'id': env.id,
+                    'name': env.name,
+                    'healthy': False,
+                    'error': '未配置健康检查 URL 或 base_url',
+                })
+                continue
+
+            # 默认校验 TLS 证书（仅自签内网场景显式置 ENV_HEALTH_CHECK_VERIFY_SSL=False），review P2-6
+            verify = getattr(settings, 'ENV_HEALTH_CHECK_VERIFY_SSL', True)
+            try:
+                validate_url_scheme(url)  # SSRF 防护：仅放行 http/https
+            except UnsafeUrlScheme as exc:
+                results.append({
+                    'id': env.id,
+                    'name': env.name,
+                    'healthy': False,
+                    'error': f'URL 协议不被允许：{exc}',
+                })
+                continue
+            try:
+                resp = requests.get(url, timeout=10, verify=verify)
+                healthy = resp.status_code < 500
+                error = None
+                status_code = resp.status_code
+            except requests.RequestException as exc:
+                healthy = False
+                error = str(exc)
+                status_code = None
+
+            env.is_healthy = healthy
+            env.last_health_check = timezone.now()
+            env.save(update_fields=['is_healthy', 'last_health_check'])
+
+            item = {
+                'id': env.id,
+                'name': env.name,
+                'healthy': healthy,
+                'last_health_check': env.last_health_check,
+            }
+            if status_code is not None:
+                item['status_code'] = status_code
+            if error:
+                item['error'] = error
+            results.append(item)
+
+        total = len(results)
+        healthy_count = sum(1 for r in results if r['healthy'])
+        return Response({
+            'total': total,
+            'healthy': healthy_count,
+            'unhealthy': total - healthy_count,
+            'results': results,
+        })
+
     def perform_create(self, serializer):
-        """创建环境时记录日志"""
         instance = serializer.save()
         log_operation(
             operation_type='create',
@@ -697,7 +1026,6 @@ class EnvironmentViewSet(viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
-        """更新环境时记录日志"""
         instance = serializer.save()
         log_operation(
             operation_type='edit',
@@ -708,7 +1036,6 @@ class EnvironmentViewSet(viewsets.ModelViewSet):
         )
 
     def perform_destroy(self, instance):
-        """删除环境时记录日志"""
         log_operation(
             operation_type='delete',
             resource_type='environment',
@@ -727,7 +1054,7 @@ class RequestHistoryViewSet(viewsets.ModelViewSet):
     filterset_fields = ['request__request_type', 'status_code']
     ordering = ['-executed_at']
     pagination_class = StandardPagination
-    
+
     def get_queryset(self):
         user = self.request.user
         return RequestHistory.objects.filter(
@@ -741,19 +1068,12 @@ class RequestHistoryViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='batch-delete')
     def batch_delete(self, request):
-        """批量删除请求历史"""
         ids = request.data.get('ids', [])
         if not ids:
             return Response({'error': '未提供要删除的记录ID'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # 确保只能删除有权限的记录
-        # 先获取有权限的ID列表，避免在distinct()后调用delete()
-        queryset = self.get_queryset()
-        valid_ids = list(queryset.filter(id__in=ids).values_list('id', flat=True))
-        
-        # 使用有权限的ID列表进行删除
+
+        valid_ids = list(self.get_queryset().filter(id__in=ids).values_list('id', flat=True))
         deleted_count, _ = RequestHistory.objects.filter(id__in=valid_ids).delete()
-        
         return Response({'message': f'成功删除 {deleted_count} 条记录'})
 
 
@@ -763,7 +1083,7 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ['project']
-    
+
     def get_queryset(self):
         user = self.request.user
         return TestSuite.objects.filter(
@@ -774,186 +1094,22 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def execute(self, request, pk=None):
-        """执行测试套件"""
         test_suite = self.get_object()
-        
+        execution = None
+
         try:
-            # 创建执行记录
             execution = TestExecution.objects.create(
                 test_suite=test_suite,
                 status='RUNNING',
                 start_time=timezone.now(),
                 executed_by=request.user
             )
-            
-            # 获取套件中的请求
-            suite_requests = TestSuiteRequest.objects.filter(
+            engine = ApiExecutionEngine()
+            engine.execute_test_suite(
                 test_suite=test_suite,
-                enabled=True
-            ).order_by('order')
-            
-            execution.total_requests = suite_requests.count()
-            execution.save()
-            
-            results = []
-            passed_count = 0
-            failed_count = 0
-            
-            # 创建变量解析器
-            resolver = VariableResolver()
-
-            # 执行每个请求
-            for suite_request in suite_requests:
-                api_request = suite_request.request
-                
-                try:
-                    # 解析环境变量
-                    variables = {}
-                    if test_suite.environment:
-                        variables.update(test_suite.environment.variables)
-                    
-                    # 替换URL中的变量（先解析动态函数，再替换环境变量）
-                    url = self._replace_variables(api_request.url, variables)
-                    url = resolver.resolve(url)
-
-                    # 准备请求头
-                    headers = {}
-                    # 支持新的数组格式和旧的对象格式
-                    if isinstance(api_request.headers, list):
-                        # 新的数组格式 [{"key": "Authorization", "value": "Bearer {{token}}", "enabled": true, "description": "..."}]
-                        for header_item in api_request.headers:
-                            if header_item.get('enabled', True) and header_item.get('key'):
-                                key = header_item['key']
-                                value = self._replace_variables(str(header_item.get('value', '')), variables)
-                                value = resolver.resolve(value)
-                                headers[key] = value
-                    else:
-                        # 旧的对象格式 {"Authorization": "Bearer {{token}}"}
-                        headers = api_request.headers.copy()
-                        for key, value in headers.items():
-                            headers[key] = self._replace_variables(str(value), variables)
-                            headers[key] = resolver.resolve(headers[key])
-
-                    params = api_request.params.copy()
-                    for key, value in params.items():
-                        params[key] = self._replace_variables(str(value), variables)
-                        params[key] = resolver.resolve(params[key])
-
-                    body_data = None
-                    if api_request.body and api_request.method in ['POST', 'PUT', 'PATCH']:
-                        if api_request.body.get('type') == 'json':
-                            body_data = api_request.body.get('data', {})
-                            body_data = self._replace_variables_in_dict(body_data, variables)
-                            body_data = self._resolve_variables_in_dict(body_data, resolver)
-
-                    # 执行请求
-                    start_time = time.time()
-                    request_kwargs = {
-                        'method': api_request.method,
-                        'url': url,
-                        'headers': headers,
-                        'params': params,
-                        'json': body_data,
-                        'timeout': 30,
-                        'verify': True
-                    }
-                    try:
-                        response = requests.request(**request_kwargs)
-                    except requests.exceptions.SSLError:
-                        request_kwargs['verify'] = False
-                        response = requests.request(**request_kwargs)
-                    end_time = time.time()
-                    response_time = (end_time - start_time) * 1000
-                    
-                    # 执行断言验证
-                    assertions = api_request.assertions or []
-                    # 添加响应时间到断言中
-                    for assertion in assertions:
-                        if assertion.get('type') == 'response_time':
-                            assertion['actual_time'] = response_time
-                    
-                    # 使用共享的断言执行方法
-                    assertions_results = execute_assertions(response, assertions)
-                    
-                    # 检查所有断言是否通过
-                    passed = True
-                    error_message = ''
-                    
-                    # 检查套件请求的断言
-                    for assertion in suite_request.assertions:
-                        # 简单的状态码断言
-                        if assertion.get('type') == 'status_code':
-                            expected = assertion.get('value')
-                            if response.status_code != expected:
-                                passed = False
-                                error_message = f'状态码断言失败: 期望 {expected}, 实际 {response.status_code}'
-                                break
-                    
-                    # 检查接口自身的断言
-                    if passed and assertions_results:
-                        for assertion_result in assertions_results:
-                            if not assertion_result.get('passed', True):
-                                passed = False
-                                error_message = f"断言失败: {assertion_result.get('name', '未命名断言')} - {assertion_result.get('error', '断言不通过')}"
-                                break
-                    
-                    if passed:
-                        passed_count += 1
-                    else:
-                        failed_count += 1
-                    
-                    results.append({
-                        'name': api_request.name,
-                        'method': api_request.method,
-                        'url': url,
-                        'status_code': response.status_code,
-                        'response_time': response_time,
-                        'passed': passed,
-                        'error': error_message,
-                        'assertions_results': assertions_results
-                    })
-                    
-                    # 保存请求历史
-                    RequestHistory.objects.create(
-                        request=api_request,
-                        environment=test_suite.environment,
-                        request_data={
-                            'url': url,
-                            'method': api_request.method,
-                            'headers': headers,
-                            'params': params,
-                            'body': body_data
-                        },
-                        response_data={
-                            'headers': dict(response.headers),
-                            'body': response.text,
-                            'json': response.json() if response.headers.get('content-type', '').startswith('application/json') else None
-                        },
-                        status_code=response.status_code,
-                        response_time=response_time,
-                        assertions_results=assertions_results,
-                        executed_by=request.user
-                    )
-                    
-                except Exception as e:
-                    failed_count += 1
-                    results.append({
-                        'name': api_request.name,
-                        'method': api_request.method,
-                        'url': api_request.url,
-                        'passed': False,
-                        'error': str(e)
-                    })
-            
-            # 更新执行结果
-            execution.end_time = timezone.now()
-            execution.passed_requests = passed_count
-            execution.failed_requests = failed_count
-            execution.status = 'COMPLETED' if failed_count == 0 else 'FAILED'
-            execution.results = results
-            execution.save()
-            
-            # 记录执行操作
+                executed_by=request.user,
+                execution=execution,
+            )
             log_operation(
                 operation_type='execute',
                 resource_type='suite',
@@ -961,17 +1117,15 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
                 resource_name=test_suite.name,
                 user=request.user
             )
-            
             return Response(TestExecutionSerializer(execution).data)
-            
         except Exception as e:
-            execution.status = 'FAILED'
-            execution.end_time = timezone.now()
-            execution.save()
+            if execution is not None:
+                execution.status = 'FAILED'
+                execution.end_time = timezone.now()
+                execution.save(update_fields=['status', 'end_time'])
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
     def perform_create(self, serializer):
-        """创建测试套件时记录日志"""
         instance = serializer.save()
         log_operation(
             operation_type='create',
@@ -982,7 +1136,6 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
-        """更新测试套件时记录日志"""
         instance = serializer.save()
         log_operation(
             operation_type='edit',
@@ -993,7 +1146,6 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
         )
 
     def perform_destroy(self, instance):
-        """删除测试套件时记录日志"""
         log_operation(
             operation_type='delete',
             resource_type='suite',
@@ -1005,63 +1157,40 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='add-requests')
     def add_requests(self, request, pk=None):
-        """添加请求到测试套件"""
         test_suite = self.get_object()
         request_ids = request.data.get('request_ids', [])
-        
+
         try:
+            # 仅允许添加用户有权访问的接口，防止越权把他人接口挂入自己套件执行
+            accessible_requests = _accessible_api_requests(request.user)
             for request_id in request_ids:
-                api_request = ApiRequest.objects.get(id=request_id)
+                api_request = accessible_requests.get(id=request_id)
                 TestSuiteRequest.objects.get_or_create(
                     test_suite=test_suite,
                     request=api_request,
                     defaults={
                         'order': TestSuiteRequest.objects.filter(test_suite=test_suite).count(),
                         'enabled': True,
-                        'assertions': []
+                        'assertions': copy.deepcopy(api_request.assertions or []),
+                        'extractors': copy.deepcopy(getattr(api_request, 'extractors', []) or []),
                     }
                 )
-            
             return Response({'message': '添加成功'})
-            
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
-    
-    def _replace_variables(self, text, variables):
-        """替换文本中的变量"""
-        if not isinstance(text, str):
-            return text
-        
-        result = text
-        for key, value in (variables or {}).items():
-            if isinstance(value, dict):
-                replacement = str(value.get('currentValue', '') or value.get('initialValue', ''))
-            else:
-                replacement = str(value) if value is not None else ''
-            result = result.replace(f'{{{{{key}}}}}', replacement)
-        return result
-    
-    def _replace_variables_in_dict(self, data, variables):
-        """递归替换字典中的变量"""
-        if isinstance(data, dict):
-            return {k: self._replace_variables_in_dict(v, variables) for k, v in data.items()}
-        elif isinstance(data, list):
-            return [self._replace_variables_in_dict(item, variables) for item in data]
-        elif isinstance(data, str):
-            return self._replace_variables(data, variables)
-        else:
-            return data
-    
-    def _resolve_variables_in_dict(self, data, resolver):
-        """递归解析字典中的动态函数占位符"""
-        if isinstance(data, dict):
-            return {k: self._resolve_variables_in_dict(v, resolver) for k, v in data.items()}
-        elif isinstance(data, list):
-            return [self._resolve_variables_in_dict(item, resolver) for item in data]
-        elif isinstance(data, str):
-            return resolver.resolve(data)
-        else:
-            return data
+
+    @action(detail=True, methods=['post'], url_path='sync-from-requests')
+    def sync_from_requests(self, request, pk=None):
+        test_suite = self.get_object()
+        suite_requests = test_suite.testsuiterequest_set.select_related('request').all()
+
+        for suite_request in suite_requests:
+            suite_request.assertions = copy.deepcopy(suite_request.request.assertions or [])
+            suite_request.extractors = copy.deepcopy(getattr(suite_request.request, 'extractors', []) or [])
+            suite_request.save(update_fields=['assertions', 'extractors'])
+
+        serializer = self.get_serializer(test_suite)
+        return Response(serializer.data)
 
 
 class TestSuiteRequestViewSet(viewsets.ModelViewSet):
@@ -1077,7 +1206,15 @@ class TestSuiteRequestViewSet(viewsets.ModelViewSet):
             test_suite__project__in=ApiProject.objects.filter(
                 models.Q(owner=user) | models.Q(members=user)
             )
-        ).distinct()
+        ).select_related('test_suite', 'request', 'request__collection').distinct()
+
+    @action(detail=True, methods=['post'], url_path='sync-from-request')
+    def sync_from_request(self, request, pk=None):
+        suite_request = self.get_object()
+        suite_request.assertions = copy.deepcopy(suite_request.request.assertions or [])
+        suite_request.extractors = copy.deepcopy(getattr(suite_request.request, 'extractors', []) or [])
+        suite_request.save(update_fields=['assertions', 'extractors'])
+        return Response(self.get_serializer(suite_request).data)
 
 
 class TestExecutionViewSet(viewsets.ReadOnlyModelViewSet):
@@ -1095,439 +1232,23 @@ class TestExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             test_suite__project__in=ApiProject.objects.filter(
                 models.Q(owner=user) | models.Q(members=user)
             )
-        ).distinct()
+        ).select_related('test_suite', 'test_suite__project', 'executed_by').distinct()
     
     @action(detail=True, methods=['post'], url_path='generate-allure-report')
     def generate_allure_report(self, request, pk=None):
         """生成Allure报告数据"""
         execution = self.get_object()
-        
-        try:
-            # 创建报告目录
-            results_dir = os.path.join(settings.MEDIA_ROOT, 'api-testing', 'allure-results', f'execution_{execution.id}')
-            os.makedirs(results_dir, exist_ok=True)
-            
-            # 生成测试结果文件
-            self._generate_test_result_files(execution, results_dir)
-            
-            # 生成Allure报告
-            report_output_dir = os.path.join(settings.MEDIA_ROOT, 'api-testing', 'allure-reports', f'execution_{execution.id}')
-            os.makedirs(report_output_dir, exist_ok=True)
-            
-            # 使用Allure命令行工具生成完整报告
-            import subprocess
-            import shutil
-            import time
-            from pathlib import Path
-            
-            # 检查 Java 环境
-            java_available = self._check_java_environment()
-            if not java_available:
-                logger.warning("Java 环境未配置，将使用简单报告")
-            
-            # Allure命令行工具路径 - 使用相对路径
-            base_dir = Path(__file__).resolve().parent.parent.parent
-            
-            # 根据操作系统确定可执行文件名
-            if os.name == 'nt':
-                allure_executable = 'allure.bat'
-            else:
-                allure_executable = 'allure'
-                
-            allure_cmd = base_dir / 'allure' / 'bin' / allure_executable
 
-            if not allure_cmd.exists():
-                logger.warning(f"Allure command not found at: {allure_cmd}, trying system paths")
-                # 尝试其他可能的路径
-                possible_paths = [
-                    Path('/usr/local/bin/allure'),  # 系统安装的allure
-                    Path('/usr/bin/allure'),  # 系统安装的allure
-                ]
-                allure_cmd = None
-                for path in possible_paths:
-                    if path.exists():
-                        allure_cmd = path
-                        break
-            
-            # 确保所有目录存在
-            os.makedirs(results_dir, exist_ok=True)
-            
-            if allure_cmd and java_available:
-                try:
-                    for _ in range(3):  # 重试机制
-                        try:
-                            # 如果目录已存在，先清理（处理权限问题）
-                            if os.path.exists(report_output_dir):
-                                try:
-                                    shutil.rmtree(report_output_dir)
-                                except PermissionError as pe:
-                                    logger.warning(f"无法删除目录（权限不足）：{report_output_dir}，尝试清理内容")
-                                    # 尝试只删除内容，保留目录
-                                    for item in os.listdir(report_output_dir):
-                                        item_path = os.path.join(report_output_dir, item)
-                                        try:
-                                            if os.path.isdir(item_path):
-                                                shutil.rmtree(item_path)
-                                            else:
-                                                os.remove(item_path)
-                                        except Exception:
-                                            pass  # 跳过无法删除的文件
-                            
-                            # 构建命令行参数（路径统一使用字符串格式）
-                            if os.name == 'nt':
-                                # Windows 下通过 cmd /c 执行批处理文件
-                                cmd_list = [
-                                    'cmd', '/c',
-                                    str(allure_cmd),
-                                    'generate',
-                                    str(Path(results_dir)),
-                                    '--clean',
-                                    '--output', str(Path(report_output_dir))
-                                ]
-                            else:
-                                # Linux/Mac 直接执行
-                                cmd_list = [
-                                    str(allure_cmd),
-                                    'generate',
-                                    str(Path(results_dir)),
-                                    '--clean',
-                                    '--output', str(Path(report_output_dir))
-                                ]
-                            
-                            # 生成Allure报告
-                            result = subprocess.run(
-                                cmd_list,
-                                check=True,
-                                capture_output=True,
-                                text=True,
-                                timeout=30
-                            )
-                            logger.info(f"Allure 报告生成成功: {result.stdout}")
-                            break
-                        except subprocess.TimeoutExpired:
-                            if _ == 2:  # 最后一次尝试
-                                raise
-                            logger.warning(f"Allure 命令超时，第 {_ + 1} 次重试...")
-                            time.sleep(1)
-                            continue
-                except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired) as e:
-                    # 如果Allure命令失败，记录详细错误信息
-                    error_detail = str(e)
-                    if hasattr(e, 'stderr') and e.stderr:
-                        error_detail = f"{error_detail}\nStderr: {e.stderr}"
-                    logger.error(f"Allure 命令执行失败: {error_detail}")
-                    
-                    # 不再使用回退方案，直接返回错误
-                    return Response({
-                        'error': 'Allure 报告生成失败',
-                        'detail': error_detail,
-                        'suggestion': (
-                            '请检查以下项目：\n'
-                            '1. Java 是否已安装并配置（JAVA_HOME 或 java 命令可用）\n'
-                            '2. Allure 工具是否完整（项目根目录 allure/bin/ 目录）\n'
-                            '3. 目录权限是否正确\n'
-                            '4. 查看后端日志获取详细错误信息'
-                        )
-                    }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-            else:
-                # 如果没有 Allure 工具或 Java 环境，生成简单的 HTML 报告
-                logger.warning("Allure 工具或 Java 环境不可用，生成简单报告")
-                os.makedirs(report_output_dir, exist_ok=True)
-                fallback_html = f"""
-<!DOCTYPE html>
-<html>
-<head>
-    <title>测试报告 - {execution.test_suite.name}</title>
-</head>
-<body>
-    <h1>测试报告</h1>
-    <p>测试套件: {execution.test_suite.name}</p>
-    <p>状态: {execution.get_status_display()}</p>
-    <p>总请求数: {execution.total_requests}</p>
-    <p>通过: {execution.passed_requests}</p>
-    <p>失败: {execution.failed_requests}</p>
-</body>
-</html>
-"""
-                with open(os.path.join(report_output_dir, 'index.html'), 'w', encoding='utf-8') as f:
-                    f.write(fallback_html)
-            
-            # 创建自定义的summary.html页面作为报告概览
-            status_class = "status-passed" if execution.status == "COMPLETED" else "status-failed"
-            index_content = f"""
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <title>测试报告概览 - {execution.test_suite.name}</title>
-    <style>
-        body {{
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            margin: 0;
-            padding: 0;
-            background-color: #f5f7fa;
-            color: #333;
-        }}
-        .header {{
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            padding: 0;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-        }}
-        .header-content {{
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            padding: 2rem;
-            max-width: 1200px;
-            margin: 0 auto;
-            position: relative;
-        }}
-        .header-info {{
-            flex: 1;
-            text-align: center;
-        }}
-        .header-actions {{
-            position: absolute;
-            right: 2rem;
-            bottom: 2rem;
-        }}
-        .allure-report-btn {{
-            display: inline-block;
-            padding: 0.8rem 1.5rem;
-            background: rgba(255, 255, 255, 0.2);
-            color: white;
-            border: 2px solid rgba(255, 255, 255, 0.3);
-            border-radius: 6px;
-            text-decoration: none;
-            font-weight: bold;
-            transition: all 0.3s ease;
-        }}
-        .allure-report-btn:hover {{
-            background: rgba(255, 255, 255, 0.3);
-            border-color: rgba(255, 255, 255, 0.5);
-            transform: translateY(-2px);
-            text-decoration: none;
-        }}
-        .status-row {{
-            display: flex;
-            align-items: center;
-            gap: 1rem;
-            margin-bottom: 1rem;
-        }}
-        .execution-time {{
-            color: #666;
-            font-size: 0.9rem;
-        }}
-        .container {{
-            max-width: 1200px;
-            margin: 0 auto;
-            padding: 2rem;
-        }}
-        .summary-card {{
-            background: white;
-            border-radius: 10px;
-            padding: 2rem;
-            margin-bottom: 2rem;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-        }}
-        .summary-grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 1rem;
-            margin-top: 1rem;
-        }}
-        .summary-item {{
-            text-align: center;
-            padding: 1rem;
-            border-radius: 8px;
-        }}
-        .summary-item.total {{
-            background: #e3f2fd;
-        }}
-        .summary-item.passed {{
-            background: #e8f5e9;
-        }}
-        .summary-item.failed {{
-            background: #ffebee;
-        }}
-        .summary-number {{
-            font-size: 2rem;
-            font-weight: bold;
-            display: block;
-        }}
-        .summary-label {{
-            font-size: 0.9rem;
-            opacity: 0.8;
-        }}
-        .status-badge {{
-            display: inline-block;
-            padding: 0.5rem 1rem;
-            border-radius: 20px;
-            font-weight: bold;
-            margin-bottom: 1rem;
-        }}
-        .status-passed {{
-            background: #4caf50;
-            color: white;
-        }}
-        .status-failed {{
-            background: #f44336;
-            color: white;
-        }}
-        .test-results {{
-            background: white;
-            border-radius: 10px;
-            padding: 2rem;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-        }}
-        .test-result-item {{
-            padding: 1rem;
-            border-left: 4px solid #eee;
-            margin-bottom: 1rem;
-            border-radius: 4px;
-        }}
-        .test-result-item.passed {{
-            border-left-color: #4caf50;
-            background: #f8fff8;
-        }}
-        .test-result-item.failed {{
-            border-left-color: #f44336;
-            background: #fff8f8;
-        }}
-        .test-header {{
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-            margin-bottom: 0.5rem;
-        }}
-        .test-name {{
-            font-weight: bold;
-            font-size: 1.1rem;
-        }}
-        .test-method {{
-            display: inline-block;
-            padding: 0.2rem 0.5rem;
-            border-radius: 4px;
-            font-size: 0.9rem;
-            margin-right: 0.5rem;
-        }}
-        .method-get {{ background: #2196f3; color: white; }}
-        .method-post {{ background: #4caf50; color: white; }}
-        .method-put {{ background: #ff9800; color: white; }}
-        .method-delete {{ background: #f44336; color: white; }}
-        .test-url {{
-            color: #666;
-            font-size: 0.9rem;
-            margin: 0.5rem 0;
-            word-break: break-all;
-        }}
-        .test-error {{
-            color: #f44336;
-            font-size: 0.9rem;
-            margin-top: 0.5rem;
-            padding: 0.5rem;
-            background: #ffebee;
-            border-radius: 4px;
-        }}
-        .footer {{
-            text-align: center;
-            margin-top: 2rem;
-            padding: 1rem;
-            color: #666;
-            font-size: 0.9rem;
-        }}
-        a {{
-            color: #667eea;
-            text-decoration: none;
-        }}
-        a:hover {{
-            text-decoration: underline;
-        }}
-    </style>
-</head>
-<body>
-    <div class="header">
-        <div class="header-content">
-            <div class="header-info">
-                <h1>接口测试报告</h1>
-                <p>测试套件: {execution.test_suite.name}</p>
-                <p>项目: {execution.test_suite.project.name}</p>
-            </div>
-            <div class="header-actions">
-                <a href="index.html" target="_blank" class="allure-report-btn">查看完整Allure报告</a>
-            </div>
-        </div>
-    </div>
-    
-    <div class="container">
-        <div class="summary-card">
-            <div class="status-row">
-                <div class="status-badge {status_class}">
-                    状态: {execution.get_status_display()}
-                </div>
-                <span class="execution-time">
-                    执行时间: {timezone.localtime(execution.created_at).strftime('%Y-%m-%d %H:%M:%S') if execution.created_at else 'N/A'}
-                </span>
-            </div>
-            
-            <div class="summary-grid">
-                <div class="summary-item total">
-                    <span class="summary-number">{execution.total_requests or 0}</span>
-                    <span class="summary-label">总请求数</span>
-                </div>
-                <div class="summary-item passed">
-                    <span class="summary-number">{execution.passed_requests or 0}</span>
-                    <span class="summary-label">通过数</span>
-                </div>
-                <div class="summary-item failed">
-                    <span class="summary-number">{execution.failed_requests or 0}</span>
-                    <span class="summary-label">失败数</span>
-                </div>
-            </div>
-        </div>
-        
-        <div class="test-results">
-            <h2>测试结果详情</h2>
-"""
-            
-            # 添加测试结果列表
-            if execution.results:
-                for i, result in enumerate(execution.results):
-                    result_class = "passed" if result.get('passed', False) else "failed"
-                    method_class = f"method-{result.get('method', 'GET').lower()}"
-                    index_content += f"""
-            <div class="test-result-item {result_class}">
-                <div class="test-header">
-                    <span class="test-method {method_class}">{result.get('method', 'GET')}</span>
-                    <span class="test-name">{result.get('name', f'测试请求 {i+1}')}</span>
-                </div>
-                <div class="test-url">{result.get('url', '')}</div>
-                <div><strong>状态:</strong> {'通过' if result.get('passed', False) else '失败'}</div>
-                {f'<div class="test-error"><strong>错误:</strong> {result.get("error", "")}</div>' if result.get('error') else ""}
-            </div>
-"""
-            
-            index_content += f"""
-        </div>
-        <div class="footer">
-            <p>报告生成时间: {timezone.localtime(execution.created_at).strftime('%Y-%m-%d %H:%M:%S') if execution.created_at else 'N/A'}</p>
-        </div>
-    </div>
-</body>
-</html>
-"""
-            # 保存为summary.html，避免覆盖Allure生成的index.html
-            summary_file = os.path.join(report_output_dir, 'summary.html')
-            with open(summary_file, 'w', encoding='utf-8') as f:
-                f.write(index_content)
-            
+        try:
+            from .allure_builder import build_allure_report
+            build_allure_report(execution)
+            # report_url 经签名 token 生成（报告文件存于 REPORTS_ROOT，不挂静态路由）
+            report_url = self.get_serializer(execution).data.get('report_url')
             return Response({
                 'message': 'Allure报告生成成功',
-                'report_url': f'/media/api-testing/allure-reports/execution_{execution.id}/summary.html'
+                'report_url': report_url,
             })
         except Exception as e:
-            import traceback
             error_detail = str(e)
             error_traceback = traceback.format_exc()
             logger.error(f"生成Allure报告失败: {error_detail}\n{error_traceback}")
@@ -1535,128 +1256,44 @@ class TestExecutionViewSet(viewsets.ReadOnlyModelViewSet):
                 'error': error_detail,
                 'detail': error_traceback
             }, status=status.HTTP_400_BAD_REQUEST)
-    
-    def _check_java_environment(self):
-        """检查 Java 运行环境是否可用"""
-        try:
-            # 首先检查 JAVA_HOME 环境变量
-            java_home = os.environ.get('JAVA_HOME')
-            if java_home:
-                logger.info(f"检测到 JAVA_HOME: {java_home}")
-            
-            # 尝试执行 java -version 命令
-            result = subprocess.run(
-                ['java', '-version'],
-                capture_output=True,
-                text=True,
-                timeout=5
-            )
-            
-            if result.returncode == 0:
-                # Java 可用，记录版本信息
-                java_version = result.stderr.split('\n')[0] if result.stderr else 'Unknown'
-                logger.info(f"Java 环境可用: {java_version}")
-                return True
-            else:
-                logger.warning(f"Java 命令执行失败: {result.stderr}")
-                return False
-                
-        except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired) as e:
-            logger.warning(f"Java 环境检查失败: {str(e)}")
-            return False
-    
-    def _generate_test_result_files(self, execution, report_dir):
-        """生成测试结果文件"""
-        try:
-            # 检查execution.results是否存在
-            if not execution.results:
-                logger.warning(f"执行记录 {execution.id} 没有结果数据")
-                return
-
-            # 生成容器文件，定义测试套件
-            container_data = {
-                "uuid": str(execution.id),
-                "name": execution.test_suite.name,
-                "children": []
-            }
-
-            # 为每个测试请求添加到children列表
-            for i, result in enumerate(execution.results):
-                container_data["children"].append(f"{execution.id}-{i}")
-
-            # 保存容器文件
-            container_file_path = os.path.join(report_dir, f'{execution.id}-container.json')
-            with open(container_file_path, 'w', encoding='utf-8') as f:
-                json.dump(container_data, f, ensure_ascii=False, indent=2)
-
-            # 只生成每个测试请求的结果文件，不生成测试套件的结果文件
-            for i, result in enumerate(execution.results):
-                request_result = {
-                    "uuid": f"{execution.id}-{i}",
-                    "name": result.get('name', f'测试请求 {i+1}'),
-                    "status": "passed" if result.get('passed', False) else "failed",
-                    "stage": "finished",
-                    "start": int(time.time() * 1000) - 1000,  # 模拟开始时间
-                    "stop": int(time.time() * 1000),  # 模拟结束时间
-                    "description": f"Method: {result.get('method', 'GET')}\nURL: {result.get('url', '')}",
-                    "historyId": f"{execution.test_suite.id}-{i}",
-                    "fullName": f"{execution.test_suite.name} / {result.get('name', f'请求 {i+1}')}",
-                    "links": [],
-                    "labels": [
-                        {"name": "suite", "value": execution.test_suite.name},
-                        {"name": "testClass", "value": execution.test_suite.name},
-                        {"name": "package", "value": "api_testing"},
-                        {"name": "project", "value": execution.test_suite.project.name}
-                    ],
-                    "parameters": [
-                        {"name": "method", "value": result.get('method', 'GET')},
-                        {"name": "url", "value": result.get('url', '')}
-                    ],
-                    "steps": [
-                        {
-                            "name": "发送请求",
-                            "status": "passed",
-                            "stage": "finished",
-                            "start": int(time.time() * 1000) - 1000,
-                            "stop": int(time.time() * 1000) - 500,
-                            "steps": []
-                        },
-                        {
-                            "name": "验证响应",
-                            "status": "passed" if result.get('passed', False) else "failed",
-                            "stage": "finished",
-                            "start": int(time.time() * 1000) - 500,
-                            "stop": int(time.time() * 1000),
-                            "steps": []
-                        }
-                    ]
-                }
-                
-                # 添加错误信息（如果有的话）
-                if result.get('error'):
-                    request_result["statusDetails"] = {
-                        "message": result.get('error'),
-                        "trace": ""
-                    }
-                
-                # 保存请求结果
-                request_file_path = os.path.join(report_dir, f'{execution.id}-{i}-result.json')
-                with open(request_file_path, 'w', encoding='utf-8') as f:
-                    json.dump(request_result, f, ensure_ascii=False, indent=2)
-
-        except Exception as e:
-            import traceback
-            logger.error(f"生成测试结果文件失败: {str(e)}\n{traceback.format_exc()}")
-            raise
 
 
-class UserViewSet(viewsets.ReadOnlyModelViewSet):
-    """用户列表接口，用于项目成员选择"""
-    queryset = User.objects.all().order_by('username')
-    serializer_class = UserSerializer
-    permission_classes = [IsAuthenticated]
-    filter_backends = [filters.SearchFilter]
-    search_fields = ['username', 'email', 'first_name', 'last_name']
+def api_test_execution_report(request, pk):
+    """（鉴权）下载 Allure 报告。
+
+    鉴权方式：有效签名 token（``?token=``，由 TestExecutionSerializer 生成，1 小时有效）。
+    报告文件存放于 settings.REPORTS_ROOT，不挂静态路由，避免被公开访问。
+    仅服务报告目录内文件，``?file=`` 经 basename 防目录穿越。
+    token 由对执行记录有访问权限的用户在拉取详情时生成，等价于成员级鉴权，且可限时分享。
+    """
+    from apps.core.security import verify_report_token
+
+    execution = get_object_or_404(TestExecution, pk=pk)
+
+    token = request.GET.get('token')
+    if not (token and verify_report_token(token, pk, scope='api')):
+        return HttpResponse('报告访问被拒绝：缺少或无效 token', status=403)
+
+    base = getattr(settings, 'REPORTS_ROOT', settings.MEDIA_ROOT)
+    report_dir = os.path.join(base, 'api-testing', 'allure-reports', f'execution_{pk}')
+    fname = os.path.basename(request.GET.get('file', 'summary.html'))
+    file_path = os.path.join(report_dir, fname)
+    if not os.path.isfile(file_path):
+        return HttpResponseNotFound('报告文件不存在')
+
+    # summary.html 为自包含页面；将其「查看完整 Allure 报告」按钮链接注入 token，
+    # 使点击后（index.html）也能通过同一鉴权端点打开。
+    if fname == 'summary.html':
+        with open(file_path, 'rb') as fh:
+            content = fh.read().decode('utf-8')
+        if token:
+            content = content.replace('href="index.html"', f'href="index.html?token={token}"')
+        return HttpResponse(content, content_type='text/html; charset=utf-8')
+
+    file_handle = open(file_path, 'rb')
+    # Django 的 FileResponse 在响应发送完毕后会自动调用 close() 关闭底层文件句柄
+    return FileResponse(file_handle, content_type='text/html; charset=utf-8')
+
 
 
 class ScheduledTaskViewSet(viewsets.ModelViewSet):
@@ -1683,8 +1320,6 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def run_now(self, request, pk=None):
         """立即执行定时任务"""
-        import logging
-        logger = logging.getLogger(__name__)
         logger.info("=== run_now 方法被调用 ===")
         
         task = self.get_object()
@@ -1788,11 +1423,8 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
     def _execute_task_async(self, task, execution_log):
         """异步执行任务"""
         import threading
-        from datetime import datetime
-        
+
         # 添加测试日志
-        import logging
-        logger = logging.getLogger(__name__)
         logger.info("=== _execute_task_async 方法被调用 ===")
         
         def execute():
@@ -1834,9 +1466,7 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
                         else:
                             logger.info("没有找到通知设置")
                     except Exception as e:
-                        logger.error(f"获取任务通知设置时出错: {e}")
-                        import traceback
-                        traceback.print_exc()
+                        logger.error(f"获取任务通知设置时出错: {e}", exc_info=True)
                 else:
                     logger.info("任务没有notification_settings属性")
                 
@@ -1876,9 +1506,7 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
                         else:
                             logger.info("没有找到通知设置（失败情况）")
                     except Exception as e:
-                        logger.error(f"获取任务通知设置时出错（失败情况）: {e}")
-                        import traceback
-                        traceback.print_exc()
+                        logger.error(f"获取任务通知设置时出错（失败情况）: {e}", exc_info=True)
                 else:
                     logger.info("任务没有notification_settings属性（失败情况）")
                 
@@ -1923,10 +1551,6 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
     def _send_notification(self, task, execution_log, success=True):
         """发送通知邮件"""
         try:
-            import logging
-            logger = logging.getLogger(__name__)
-            from django.core.mail import send_mail
-            from django.conf import settings
 
             logger.info("=== _send_notification 方法被调用 ===")
             logger.info(f"任务ID: {task.id}, 任务名称: {task.name}, 执行状态: {success}")
@@ -1938,9 +1562,7 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
                     notification_setting = task.notification_settings.first()
                     logger.info(f"获取到通知设置: {notification_setting}")
                 except Exception as e:
-                    logger.error(f"获取任务通知设置时出错: {e}")
-                    import traceback
-                    traceback.print_exc()
+                    logger.error(f"获取任务通知设置时出错: {e}", exc_info=True)
 
             if not notification_setting:
                 logger.warning(f"任务 {task.id} 没有通知设置")
@@ -2047,155 +1669,54 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
     def _send_email_notification(self, task, execution_log, notification_setting, notification_config, success):
         """发送邮件通知"""
         try:
-            import logging
-            logger = logging.getLogger(__name__)
-            from django.core.mail import send_mail
-            from django.conf import settings
-
-            logger.info("=== 开始发送邮件通知 ===")
 
             # 准备邮件内容
             subject = f"定时任务执行{'成功' if success else '失败'}: {task.name}"
-
-            # 构建详细的执行信息
             execution_details = self._build_execution_details(task, execution_log, success)
 
-            # HTML 格式的邮件内容，排版更好看
-            message = f"""
-            <html>
-            <head>
-                <meta charset="utf-8">
-                <style>
-                    body {{ font-family: 'Microsoft YaHei', Arial, sans-serif; line-height: 1.6; color: #333; }}
-                    .container {{ max-width: 800px; margin: 0 auto; padding: 20px; }}
-                    .header {{ background-color: {'#4CAF50' if success else '#f44336'}; color: white; padding: 20px; text-align: center; border-radius: 5px 5px 0 0; }}
-                    .header h1 {{ margin: 0; font-size: 24px; }}
-                    .content {{ background-color: #f9f9f9; padding: 20px; border: 1px solid #ddd; border-radius: 0 0 5px 5px; }}
-                    .section {{ margin-bottom: 20px; padding-bottom: 20px; border-bottom:1px solid #eee; }}
-                    .section:last-child {{ border-bottom: none; }}
-                    .section-title {{ font-size: 18px; font-weight: bold; color: #555; margin-bottom: 10px; }}
-                    .info-row {{ display: flex; margin-bottom: 8px; }}
-                    .info-label {{ width: 120px; font-weight: bold; color: #666; }}
-                    .info-value {{ flex: 1; color: #333; }}
-                    .status-badge {{ display: inline-block; padding: 5px 15px; border-radius: 3px; color: white; font-weight: bold; }}
-                    .status-success {{ background-color: #4CAF50; }}
-                    .status-failed {{ background-color: #f44336; }}
-                    .stats-table {{ width: 100%; border-collapse: collapse; margin-top: 10px; }}
-                    .stats-table th {{ background-color: #f5f5f5; padding: 10px; text-align: left; border-bottom: 2px solid #ddd; }}
-                    .stats-table td {{ padding: 10px; border-bottom:1px solid #eee; }}
-                    .stats-table tr:hover {{ background-color: #f9f9f9; }}
-                    .success {{ color: #4CAF50; font-weight: bold; }}
-                    .failed {{ color: #f44336; font-weight: bold; }}
-                    .error-box {{ background-color: #ffebee; border-left: 4px solid #f44336; padding: 10px; margin-top: 10px; }}
-                    .footer {{ text-align: center; color: #999; font-size: 12px; margin-top: 20px; }}
-                </style>
-            </head>
-            <body>
-                <div class="container">
-                    <div class="header">
-                        <h1>定时任务执行{'成功' if success else '失败'}</h1>
-                    </div>
-                    <div class="content">
-                        <div class="section">
-                            <div class="section-title">基本信息</div>
-                            <div class="info-row">
-                                <div class="info-label">任务名称:</div>
-                                <div class="info-value">{task.name}</div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">执行状态:</div>
-                                <div class="info-value"><span class="status-badge {'status-success' if success else 'status-failed'}">{'成功' if success else '失败'}</span></div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">执行时间:</div>
-                                <div class="info-value">{timezone.localtime(execution_log.created_at).strftime('%Y-%m-%d %H:%M:%S')}</div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">任务类型:</div>
-                                <div class="info-value">{'测试套件执行' if task.task_type == 'TEST_SUITE' else 'API请求执行'}</div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">触发方式:</div>
-                                <div class="info-value">{task.get_trigger_type_display()}</div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">执行时长:</div>
-                                <div class="info-value">{execution_log.duration:.2f} 秒</div>
-                            </div>
-                        </div>
+            # 构建额外信息行
+            info_rows = [
+                {"label": "任务类型:", "value": '测试套件执行' if task.task_type == 'TEST_SUITE' else 'API请求执行'},
+                {"label": "触发方式:", "value": task.get_trigger_type_display()},
+                {"label": "执行时长:", "value": f"{execution_log.duration:.2f} 秒"},
+            ]
 
-                        <div class="section">
-                            <div class="section-title">执行统计</div>
-                            <table class="stats-table">
-                                <tr>
-                                    <th>总用例数</th>
-                                    <th>成功用例</th>
-                                    <th>失败用例</th>
-                                    <th>通过率</th>
-                                </tr>
-                                <tr>
-                                    <td>{execution_details.get('total_count', 0)}</td>
-                                    <td class="success">{execution_details.get('passed_count', 0)}</td>
-                                    <td class="failed">{execution_details.get('failed_count', 0)}</td>
-                                    <td>{execution_details.get('pass_rate', '0%')}</td>
-                                </tr>
-                            </table>
-                        </div>
+            # 构建额外 section
+            extra_sections = []
+            if task.task_type == 'TEST_SUITE':
+                extra_sections.append(NotificationService.build_info_section(
+                    '测试套件信息',
+                    [
+                        {"label": "套件名称:", "value": execution_details.get("suite_name", "N/A")},
+                        {"label": "执行环境:", "value": execution_details.get("environment", "N/A")},
+                    ]
+                ))
+            elif task.task_type == 'API_REQUEST':
+                extra_sections.append(NotificationService.build_info_section(
+                    'API请求信息',
+                    [
+                        {"label": "请求方法:", "value": execution_details.get("method", "N/A")},
+                        {"label": "请求URL:", "value": execution_details.get("url", "N/A")},
+                    ]
+                ))
 
-                        {f'''<div class="section">
-                            <div class="section-title">测试套件信息</div>
-                            <div class="info-row">
-                                <div class="info-label">套件名称:</div>
-                                <div class="info-value">{execution_details.get('suite_name', 'N/A')}</div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">执行环境:</div>
-                                <div class="info-value">{execution_details.get('environment', 'N/A')}</div>
-                            </div>
-                        </div>''' if task.task_type == 'TEST_SUITE' else ''}
-
-                        {f'''<div class="section">
-                            <div class="section-title">API请求信息</div>
-                            <div class="info-row">
-                                <div class="info-label">请求方法:</div>
-                                <div class="info-value">{execution_details.get('method', 'N/A')}</div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">请求URL:</div>
-                                <div class="info-value">{execution_details.get('url', 'N/A')}</div>
-                            </div>
-                        </div>''' if task.task_type == 'API_REQUEST' else ''}
-
-                        {f'''<div class="section">
-                            <div class="section-title">失败用例详情</div>
-                            {execution_details.get('failed_cases_html', '<p>无失败用例</p>')}
-                        </div>''' if execution_details.get('failed_count', 0) > 0 else ''}
-
-                        {f'''<div class="section">
-                            <div class="section-title">错误信息</div>
-                            <div class="error-box">
-                                {execution_log.error_message if execution_log.error_message else '无错误信息'}
-                            </div>
-                        </div>''' if execution_log.error_message else ''}
-
-                        <div class="footer">
-                            <p>此邮件由 TestHub 测试管理平台自动发送，请勿回复。</p>
-                            <p>发送时间: {timezone.localtime(timezone.now()).strftime('%Y-%m-%d %H:%M:%S')}</p>
-                        </div>
-                    </div>
-                </div>
-            </body>
-            </html>
-            """
+            message = NotificationService.build_task_execution_email(
+                header_title=f"定时任务执行{'成功' if success else '失败'}",
+                task_name=task.name,
+                success=success,
+                execution_time=timezone.localtime(execution_log.created_at).strftime('%Y-%m-%d %H:%M:%S'),
+                info_rows=info_rows,
+                stats=execution_details,
+                extra_sections=extra_sections,
+                error_message=execution_log.error_message,
+            )
 
             # 获取收件人列表
             recipients = []
-            # 首先检查自定义收件人
             if notification_setting.custom_recipients.exists():
                 recipients = [user.email for user in notification_setting.custom_recipients.all() if user.email]
                 logger.info(f"使用自定义收件人: {recipients}")
 
-            # 如果定时任务表单中指定了通知邮箱，也添加到收件人列表
             if hasattr(task, 'notify_emails') and task.notify_emails:
                 if isinstance(task.notify_emails, list):
                     recipients.extend(task.notify_emails)
@@ -2203,99 +1724,60 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
                     recipients.append(task.notify_emails)
                 logger.info(f"添加任务表单中的通知邮箱: {task.notify_emails}")
 
-            # 去重收件人
-            recipients = list(set(recipients))
-            logger.info(f"最终收件人列表: {recipients}")
-
-            if not recipients:
-                logger.warning("没有找到任何邮件收件人")
-                return
-
-            # 发送邮件
-            from_email = settings.DEFAULT_FROM_EMAIL
-            logger.info(f"准备发送邮件，发件人: {from_email}, 收件人: {recipients}")
-            
-            # 使用 EmailMessage 支持HTML格式
-            from django.core.mail import EmailMessage
-            email = EmailMessage(
+            from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', None)
+            result = NotificationService.send_task_execution_notification(
                 subject=subject,
-                body=message,
+                html_body=message,
+                recipients=recipients,
                 from_email=from_email,
-                to=recipients
             )
-            email.content_subtype = 'html'
-            email.send()
-            
-            logger.info("邮件发送成功")
 
-            # 记录通知日志
-            from .models import NotificationLog
             NotificationLog.objects.create(
                 task=task,
                 task_name=task.name,
                 task_type=task.task_type,
                 notification_type='task_execution',
                 sender_name='系统邮件通知',
-                sender_email=from_email,
-                recipient_info=[{'email': email} for email in recipients],
-                notification_content=message,
-                status='success',
+                sender_email=result['from_email'] or from_email or '',
+                recipient_info=[{'email': email} for email in result['recipients']],
+                notification_content=message if result['success'] else f"发送邮件通知失败: {result['error']}",
+                status='success' if result['success'] else 'failed',
+                error_message=result['error'] or '',
                 sent_at=timezone.now()
             )
 
         except Exception as e:
             logger.error(f"发送邮件通知失败: {str(e)}", exc_info=True)
-            # 记录通知发送失败的日志
             try:
-                from .models import NotificationLog
                 NotificationLog.objects.create(
                     task=task,
                     task_name=task.name,
                     task_type=task.task_type,
                     notification_type='task_execution',
                     sender_name='系统邮件通知',
-                    sender_email=settings.DEFAULT_FROM_EMAIL,
+                    sender_email=getattr(settings, 'DEFAULT_FROM_EMAIL', ''),
                     recipient_info=[{'email': email} for email in recipients] if 'recipients' in locals() else [],
                     notification_content=f"发送邮件通知失败: {str(e)}",
                     status='failed',
                     error_message=str(e)
                 )
-            except:
-                pass
+            except Exception as e:
+                logger.warning("Failed to log notification failure: %s", str(e), exc_info=True)
 
     def _send_webhook_notification(self, task, execution_log, notification_setting, notification_config, success):
         """发送Webhook通知"""
         try:
-            import logging
-            import requests
-            import json
-            logger = logging.getLogger(__name__)
-
             logger.info("=== 开始发送Webhook通知 ===")
 
             all_webhook_bots = []
 
             # 使用统一的通知配置
             try:
-                from apps.core.models import UnifiedNotificationConfig
-                all_webhook_configs = UnifiedNotificationConfig.objects.filter(
-                    config_type__in=['webhook_wechat', 'webhook_feishu', 'webhook_dingtalk'],
-                    is_active=True
-                )
-                logger.info("使用统一通知配置 (UnifiedNotificationConfig)")
-
-                for config in all_webhook_configs:
-                    bots = config.get_webhook_bots()
-                    for bot in bots:
-                        # 只添加启用了"接口测试"的机器人
-                        if bot.get('enabled', True) and bot.get('enable_api_testing', True):
-                            all_webhook_bots.append(bot)
-                            logger.info(f"从统一配置获取机器人: {bot.get('name')} (接口测试已启用)")
-                        elif bot.get('enabled', True):
-                            logger.info(f"统一配置机器人 {bot.get('name')} 未启用接口测试，跳过")
-
-            except ImportError:
-                logger.warning("无法导入统一配置，尝试使用 API 测试模块配置")
+                unified_bots = NotificationService.get_active_bots(scope='api_testing')
+                all_webhook_bots.extend(unified_bots)
+                logger.info(f"从统一通知配置获取 {len(unified_bots)} 个机器人")
+            except Exception as e:
+                logger.error(f"获取统一配置时出错: {e}")
                 # 回退到旧的逻辑
                 if notification_config:
                     bots = notification_config.get_webhook_bots()
@@ -2303,14 +1785,11 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
                         if bot.get('enabled', True):
                             all_webhook_bots.append(bot)
                             logger.info(f"从 API 测试配置获取机器人: {bot.get('name')}")
-            except Exception as e:
-                logger.error(f"获取统一配置时出错: {e}")
 
             # 获取自定义机器人配置 (覆盖同名/同类型或者是累加，这里选择累加)
             if notification_setting.custom_webhook_bots:
                 logger.info(f"发现自定义Webhook机器人配置: {len(notification_setting.custom_webhook_bots)}个")
                 for bot_type, bot_config in notification_setting.custom_webhook_bots.items():
-                    # 构造统一的bot结构
                     bot_data = {
                         'type': bot_type,
                         'name': bot_config.get('name', f'自定义{bot_type}机器人'),
@@ -2331,311 +1810,95 @@ class ScheduledTaskViewSet(viewsets.ModelViewSet):
 
             # 构建详细的执行信息
             execution_details = self._build_execution_details(task, execution_log, success)
-
-            # 准备通知内容
             status_text = '成功' if success else '失败'
-            status_color = 'green' if success else 'red'
+            task_type_text = '测试套件执行' if task.task_type == 'TEST_SUITE' else 'API请求执行'
 
-            # 为不同的机器人平台准备消息格式
+            content_parts = [
+                f"**定时任务执行{status_text}**",
+                "",
+                f"**任务名称**: {task.name}",
+                f"**执行状态**: {status_text}",
+                f"**执行时间**: {timezone.localtime(execution_log.created_at).strftime('%Y-%m-%d %H:%M:%S')}",
+                f"**任务类型**: {task_type_text}",
+                f"**执行时长**: {execution_log.duration:.2f} 秒",
+                "",
+                "**执行统计**:",
+                f"- 总用例数: {execution_details.get('total_count', 0)}",
+                f"- 成功用例: {execution_details.get('passed_count', 0)}",
+                f"- 失败用例: {execution_details.get('failed_count', 0)}",
+                f"- 通过率: {execution_details.get('pass_rate', '0%')}"
+            ]
+
+            if task.task_type == 'TEST_SUITE' and execution_details.get('suite_name'):
+                content_parts.extend([
+                    "",
+                    "**测试套件信息**:",
+                    f"- 套件名称: {execution_details.get('suite_name')}",
+                    f"- 执行环境: {execution_details.get('environment', 'N/A')}"
+                ])
+            elif task.task_type == 'API_REQUEST' and execution_details.get('method'):
+                content_parts.extend([
+                    "",
+                    "**API请求信息**:",
+                    f"- 请求方法: {execution_details.get('method')}",
+                    f"- 请求URL: {execution_details.get('url', 'N/A')[:60]}..."
+                ])
+
+            if execution_details.get('failed_count', 0) > 0 and execution_log.result and 'results' in execution_log.result:
+                failed_cases = [r for r in execution_log.result['results'] if not r.get('passed', True)]
+                if failed_cases:
+                    content_parts.extend(["", f"**失败用例（前3个）**:"])
+                    for i, case in enumerate(failed_cases[:3], 1):
+                        content_parts.append(f"{i}. {case.get('name', 'N/A')}: {case.get('error', 'N/A')[:50]}")
+                    if len(failed_cases) > 3:
+                        content_parts.append(f"...还有 {len(failed_cases) - 3} 个失败用例")
+
+            if execution_log.error_message:
+                content_parts.extend(["", f"**错误信息**: {execution_log.error_message[:100]}..."])
+
+            content = "\n".join(content_parts)
+            title = f"定时任务执行{status_text}"
+
             for bot in all_webhook_bots:
                 if not bot.get('enabled', True) or not bot.get('webhook_url'):
                     logger.info(f"跳过未启用或无URL的机器人: {bot.get('name', 'Unknown')}")
                     continue
 
                 bot_type = bot.get('type', 'unknown')
-                webhook_url = bot['webhook_url']
                 logger.info(f"发送通知到 {bot_type} 机器人: {bot.get('name', 'Unknown')}")
 
-                # 根据机器人类型构造消息格式
-                if bot_type == 'wechat':  # 企业微信
-                    # 企业微信消息格式（注意长度限制）
-                    content_parts = [
-                        f"**定时任务执行{status_text}**",
-                        f"",
-                        f"**任务名称**: {task.name}",
-                        f"**执行状态**: {status_text}",
-                        f"**执行时间**: {timezone.localtime(execution_log.created_at).strftime('%Y-%m-%d %H:%M:%S')}",
-                        f"**任务类型**: {'测试套件执行' if task.task_type == 'TEST_SUITE' else 'API请求执行'}",
-                        f"**执行时长**: {execution_log.duration:.2f} 秒",
-                        f"",
-                        f"**执行统计**:",
-                        f"- 总用例数: {execution_details.get('total_count', 0)}",
-                        f"- 成功用例: {execution_details.get('passed_count', 0)}",
-                        f"- 失败用例: {execution_details.get('failed_count', 0)}",
-                        f"- 通过率: {execution_details.get('pass_rate', '0%')}"
-                    ]
+                result = NotificationService.send_webhook(
+                    bot,
+                    content=content,
+                    title=title,
+                    is_success=success
+                )
 
-                    # 添加测试套件或API请求信息
-                    if task.task_type == 'TEST_SUITE' and execution_details.get('suite_name'):
-                        content_parts.extend([
-                            f"",
-                            f"**测试套件信息**:",
-                            f"- 套件名称: {execution_details.get('suite_name')}",
-                            f"- 执行环境: {execution_details.get('environment', 'N/A')}"
-                        ])
-                    elif task.task_type == 'API_REQUEST' and execution_details.get('method'):
-                        content_parts.extend([
-                            f"",
-                            f"**API请求信息**:",
-                            f"- 请求方法: {execution_details.get('method')}",
-                            f"- 请求URL: {execution_details.get('url', 'N/A')[:60]}..."
-                        ])
+                webhook_url = result['signed_url'] or result['webhook_url']
+                display_url = webhook_url[:50] + '...' if len(webhook_url) > 50 else webhook_url
 
-                    # 如果有失败用例，显示部分失败用例（最多3个，避免超过长度限制）
-                    if execution_details.get('failed_count', 0) > 0 and execution_log.result and 'results' in execution_log.result:
-                        failed_cases = [r for r in execution_log.result['results'] if not r.get('passed', True)]
-                        if failed_cases:
-                            content_parts.extend([
-                                f"",
-                                f"**失败用例（前3个）**:",
-                            ])
-                            for i, case in enumerate(failed_cases[:3], 1):
-                                content_parts.append(f"{i}. {case.get('name', 'N/A')}: {case.get('error', 'N/A')[:50]}")
-                            if len(failed_cases) > 3:
-                                content_parts.append(f"...还有 {len(failed_cases) - 3} 个失败用例")
-
-                    # 如果有错误信息，添加错误信息
-                    if execution_log.error_message:
-                        content_parts.extend([
-                            f"",
-                            f"**错误信息**: {execution_log.error_message[:100]}..."
-                        ])
-
-                    message_data = {
-                        "msgtype": "markdown",
-                        "markdown": {
-                            "content": "\n".join(content_parts)
-                        }
+                NotificationLog.objects.create(
+                    task=task,
+                    task_name=task.name,
+                    task_type=task.task_type,
+                    notification_type='task_execution',
+                    sender_name=f'系统Webhook通知-{bot_type}',
+                    sender_email='',
+                    recipient_info=[],
+                    webhook_bot_info={
+                        'bot_type': bot_type,
+                        'bot_name': bot.get('name', 'Unknown'),
+                        'webhook_url': display_url
+                    },
+                    notification_content=json.dumps(result['message_data'], ensure_ascii=False),
+                    status='success' if result['success'] else 'failed',
+                    error_message=result['error'] or '',
+                    sent_at=timezone.now(),
+                    response_info={
+                        'status_code': result['status_code'],
+                        'response_text': result['response_text'][:500]
                     }
-                elif bot_type == 'feishu':  # 飞书
-                    # 飞书消息格式
-                    content_parts = [
-                        f"## 定时任务执行{status_text}",
-                        f"",
-                        f"**任务名称**: {task.name}",
-                        f"**执行状态**: {status_text}",
-                        f"**执行时间**: {timezone.localtime(execution_log.created_at).strftime('%Y-%m-%d %H:%M:%S')}",
-                        f"**任务类型**: {'测试套件执行' if task.task_type == 'TEST_SUITE' else 'API请求执行'}",
-                        f"**执行时长**: {execution_log.duration:.2f} 秒",
-                        f"",
-                        f"**执行统计**:",
-                        f"- 总用例数: {execution_details.get('total_count', 0)}",
-                        f"- 成功用例: {execution_details.get('passed_count', 0)}",
-                        f"- 失败用例: {execution_details.get('failed_count', 0)}",
-                        f"- 通过率: {execution_details.get('pass_rate', '0%')}"
-                    ]
-
-                    # 添加测试套件或API请求信息
-                    if task.task_type == 'TEST_SUITE' and execution_details.get('suite_name'):
-                        content_parts.extend([
-                            f"",
-                            f"**测试套件信息**:",
-                            f"- 套件名称: {execution_details.get('suite_name')}",
-                            f"- 执行环境: {execution_details.get('environment', 'N/A')}"
-                        ])
-                    elif task.task_type == 'API_REQUEST' and execution_details.get('method'):
-                        content_parts.extend([
-                            f"",
-                            f"**API请求信息**:",
-                            f"- 请求方法: {execution_details.get('method')}",
-                            f"- 请求URL: {execution_details.get('url', 'N/A')[:60]}..."
-                        ])
-
-                    # 如果有失败用例，显示部分失败用例
-                    if execution_details.get('failed_count', 0) > 0 and execution_log.result and 'results' in execution_log.result:
-                        failed_cases = [r for r in execution_log.result['results'] if not r.get('passed', True)]
-                        if failed_cases:
-                            content_parts.extend([
-                                f"",
-                                f"**失败用例（前3个）**:",
-                            ])
-                            for i, case in enumerate(failed_cases[:3], 1):
-                                content_parts.append(f"{i}. {case.get('name', 'N/A')}: {case.get('error', 'N/A')[:50]}")
-                            if len(failed_cases) > 3:
-                                content_parts.append(f"...还有 {len(failed_cases) - 3} 个失败用例")
-
-                    # 如果有错误信息，添加错误信息
-                    if execution_log.error_message:
-                        content_parts.extend([
-                            f"",
-                            f"**错误信息**: {execution_log.error_message[:100]}..."
-                        ])
-
-                    message_data = {
-                        "msg_type": "interactive",
-                        "card": {
-                            "elements": [{
-                                "tag": "div",
-                                "text": {
-                                    "content": "\n".join(content_parts),
-                                    "tag": "lark_md"
-                                }
-                            }],
-                            "header": {
-                                "title": {
-                                    "content": f"定时任务执行{status_text}",
-                                    "tag": "plain_text"
-                                },
-                                "template": "green" if success else "red"
-                            }
-                        }
-                    }
-                elif bot_type == 'dingtalk':  # 钉钉
-                    # 钉钉消息格式
-                    content_parts = [
-                        f"# API定时任务执行{status_text}",
-                        f"",
-                        f"> **任务名称: {task.name}**",
-                        f"> - 执行状态: {status_text}",
-                        f"> - 执行时间: {timezone.localtime(execution_log.created_at).strftime('%Y-%m-%d %H:%M:%S')}",
-                        f"> - 任务类型: {'测试套件执行' if task.task_type == 'TEST_SUITE' else 'API请求执行'}",
-                        f"> - 执行时长: {execution_log.duration:.2f} 秒",
-                        f"",
-                        f"> **执行统计**:",
-                        f"> - 总用例数: {execution_details.get('total_count', 0)}",
-                        f"> - 成功用例: {execution_details.get('passed_count', 0)}",
-                        f"> - 失败用例: {execution_details.get('failed_count', 0)}",
-                        f"> - 通过率: {execution_details.get('pass_rate', '0%')}"
-                    ]
-
-                    # 添加测试套件或API请求信息
-                    if task.task_type == 'TEST_SUITE' and execution_details.get('suite_name'):
-                        content_parts.extend([
-                            f"",
-                            f"> **测试套件信息**:",
-                            f"> - 套件名称: {execution_details.get('suite_name')}",
-                            f"> - 执行环境: {execution_details.get('environment', 'N/A')}"
-                        ])
-                    elif task.task_type == 'API_REQUEST' and execution_details.get('method'):
-                        content_parts.extend([
-                            f"",
-                            f"> **API请求信息**:",
-                            f"> - 请求方法: {execution_details.get('method')}",
-                            f"> - 请求URL: {execution_details.get('url', 'N/A')[:60]}..."
-                        ])
-
-                    # 如果有失败用例，显示部分失败用例
-                    if execution_details.get('failed_count', 0) > 0 and execution_log.result and 'results' in execution_log.result:
-                        failed_cases = [r for r in execution_log.result['results'] if not r.get('passed', True)]
-                        if failed_cases:
-                            content_parts.extend([
-                                f"",
-                                f"> **失败用例（前3个）**:",
-                            ])
-                            for i, case in enumerate(failed_cases[:3], 1):
-                                content_parts.append(f"> {i}. {case.get('name', 'N/A')}: {case.get('error', 'N/A')[:50]}")
-                            if len(failed_cases) > 3:
-                                content_parts.append(f"> ...还有 {len(failed_cases) - 3} 个失败用例")
-
-                    # 如果有错误信息，添加错误信息
-                    if execution_log.error_message:
-                        content_parts.extend([
-                            f"",
-                            f"> **错误信息**: {execution_log.error_message[:100]}..."
-                        ])
-
-                    message_data = {
-                        "msgtype": "markdown",
-                        "markdown": {
-                            "title": f"定时任务执行{status_text}",
-                            "text": "\n".join(content_parts)
-                        }
-                    }
-
-                    # 钉钉机器人签名验证
-                    secret = bot.get('secret')
-                    if secret:
-                        import time
-                        import hmac
-                        import hashlib
-                        import base64
-                        import urllib.parse
-
-                        timestamp = str(round(time.time() * 1000))
-                        string_to_sign = f'{timestamp}\n{secret}'
-                        string_to_sign_enc = string_to_sign.encode('utf-8')
-                        secret_enc = secret.encode('utf-8')
-                        hmac_code = hmac.new(secret_enc, string_to_sign_enc, digestmod=hashlib.sha256).digest()
-                        sign = urllib.parse.quote_plus(base64.b64encode(hmac_code))
-
-                        # 在URL中添加签名参数
-                        if '?' in webhook_url:
-                            webhook_url += f'&timestamp={timestamp}&sign={sign}'
-                        else:
-                            webhook_url += f'?timestamp={timestamp}&sign={sign}'
-
-                        logger.info(f"钉钉机器人签名验证 - 时间戳: {timestamp}")
-                        logger.info(f"签名字符串: {string_to_sign}")
-                        logger.info(f"生成的签名: {sign}")
-                        logger.info(f"最终URL: {webhook_url}")
-                    else:
-                        logger.info("钉钉机器人未配置签名密钥，使用无签名模式")
-                else:  # 通用格式
-                    message_data = {
-                        "text": f"定时任务执行{status_text}\n任务名称: {task.name}\n执行状态: {status_text}\n执行时间: {timezone.localtime(execution_log.created_at).strftime('%Y-%m-%d %H:%M:%S')}\n任务类型: {'测试套件执行' if task.task_type == 'TEST_SUITE' else 'API请求执行'}"
-                    }
-
-                # 发送webhook请求
-                try:
-                    response = requests.post(
-                        webhook_url,
-                        json=message_data,
-                        headers={'Content-Type': 'application/json'},
-                        timeout=10
-                    )
-                    response.raise_for_status()
-                    logger.info(f"Webhook通知发送成功 - {bot_type}: {response.status_code}")
-
-                    # 记录成功的通知日志
-                    from .models import NotificationLog
-                    NotificationLog.objects.create(
-                        task=task,
-                        task_name=task.name,
-                        task_type=task.task_type,
-                        notification_type='task_execution',
-                        sender_name=f'系统Webhook通知-{bot_type}',
-                        sender_email='',
-                        recipient_info=[],
-                        webhook_bot_info={
-                            'bot_type': bot_type,
-                            'bot_name': bot.get('name', 'Unknown'),
-                            'webhook_url': webhook_url[:50] + '...' if len(webhook_url) > 50 else webhook_url
-                        },
-                        notification_content=json.dumps(message_data, ensure_ascii=False),
-                        status='success',
-                        sent_at=timezone.now(),
-                        response_info={
-                            'status_code': response.status_code,
-                            'response_text': response.text[:500]
-                        }
-                    )
-
-                except requests.exceptions.RequestException as e:
-                    logger.error(f"Webhook通知发送失败 - {bot_type}: {str(e)}")
-
-                    # 记录失败的通知日志
-                    try:
-                        from .models import NotificationLog
-                        NotificationLog.objects.create(
-                            task=task,
-                            task_name=task.name,
-                            task_type=task.task_type,
-                            notification_type='task_execution',
-                            sender_name=f'系统Webhook通知-{bot_type}',
-                            sender_email='',
-                            recipient_info=[],
-                            webhook_bot_info={
-                                'bot_type': bot_type,
-                                'bot_name': bot.get('name', 'Unknown'),
-                                'webhook_url': webhook_url[:50] + '...' if len(webhook_url) > 50 else webhook_url
-                            },
-                            notification_content=json.dumps(message_data, ensure_ascii=False),
-                            status='failed',
-                            error_message=str(e),
-                            sent_at=timezone.now()
-                        )
-                    except:
-                        pass
+                )
 
             logger.info("=== 结束发送Webhook通知 ===")
 
@@ -2865,7 +2128,8 @@ class AIServiceConfigViewSet(viewsets.ModelViewSet):
             return Response({'error': '请提供请求ID'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            api_request = ApiRequest.objects.get(id=request_id)
+            # 对象级鉴权：仅可补全自己有权访问的接口
+            api_request = _accessible_api_requests(request.user).get(id=request_id)
         except ApiRequest.DoesNotExist:
             return Response({'error': '请求不存在'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -3120,7 +2384,8 @@ URL参数:
             return Response({'error': '请提供请求ID'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            api_request = ApiRequest.objects.get(id=request_id)
+            # 对象级鉴权：仅可提取自己有权访问的接口
+            api_request = _accessible_api_requests(request.user).get(id=request_id)
         except ApiRequest.DoesNotExist:
             return Response({'error': '请求不存在'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -3194,3 +2459,195 @@ URL参数: {json.dumps(request_data['params'], ensure_ascii=False)}
             return Response({'error': f'AI服务调用失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         except Exception as e:
             return Response({'error': f'未知错误: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+class PerformanceStatsViewSet(viewsets.ViewSet):
+    """接口性能监控统计 API"""
+    permission_classes = [IsAuthenticated]
+
+    @action(detail=False, methods=['get'], url_path='overview')
+    def overview(self, request):
+        """性能概览：全局统计"""
+        from django.db.models import Avg, Count
+        from .models import RequestHistory
+        import math
+
+        project_id = request.query_params.get('project_id')
+        time_range = request.query_params.get('time_range', '7d')
+        now = timezone.now()
+
+        range_map = {
+            '1h': timedelta(hours=1),
+            '6h': timedelta(hours=6),
+            '24h': timedelta(hours=24),
+            '7d': timedelta(days=7),
+            '30d': timedelta(days=30),
+            '90d': timedelta(days=90),
+        }
+        start_time = now - range_map.get(time_range, timedelta(days=7))
+
+        queryset = RequestHistory.objects.filter(
+            executed_at__gte=start_time,
+            response_time__isnull=False,
+        )
+        if project_id:
+            queryset = queryset.filter(request__collection__project_id=project_id)
+
+        total_requests = queryset.count()
+        avg_response_time = queryset.aggregate(avg=Avg('response_time'))['avg'] or 0
+        error_count = queryset.filter(
+            status_code__isnull=False
+        ).exclude(status_code__range=(200, 299)).count()
+        error_rate = (error_count / total_requests * 100) if total_requests > 0 else 0
+
+        response_times = list(queryset.order_by('response_time').values_list('response_time', flat=True))
+        p50 = _percentile(response_times, 50)
+        p90 = _percentile(response_times, 90)
+        p95 = _percentile(response_times, 95)
+        p99 = _percentile(response_times, 99)
+
+        return Response({
+            'total_requests': total_requests,
+            'avg_response_time': round(avg_response_time, 2),
+            'p50': round(p50, 2),
+            'p90': round(p90, 2),
+            'p95': round(p95, 2),
+            'p99': round(p99, 2),
+            'error_rate': round(error_rate, 2),
+            'error_count': error_count,
+            'time_range': time_range,
+        })
+
+    @action(detail=False, methods=['get'], url_path='trend')
+    def trend(self, request):
+        """响应时间趋势数据（按时间维度聚合）"""
+        from django.db.models import Avg, Count, Q
+        from django.db.models.functions import TruncHour, TruncDay
+        from .models import RequestHistory
+
+        project_id = request.query_params.get('project_id')
+        time_range = request.query_params.get('time_range', '7d')
+        now = timezone.now()
+
+        range_map = {
+            '1h': timedelta(hours=1),
+            '6h': timedelta(hours=6),
+            '24h': timedelta(hours=24),
+            '7d': timedelta(days=7),
+            '30d': timedelta(days=30),
+        }
+        start_time = now - range_map.get(time_range, timedelta(days=7))
+
+        queryset = RequestHistory.objects.filter(
+            executed_at__gte=start_time,
+            response_time__isnull=False,
+        )
+        if project_id:
+            queryset = queryset.filter(request__collection__project_id=project_id)
+
+        if time_range in ('1h', '6h', '24h'):
+            trunc_func = TruncHour
+            bucket_delta = timedelta(hours=1)
+        else:
+            trunc_func = TruncDay
+            bucket_delta = timedelta(days=1)
+
+        trends = queryset.annotate(
+            time_bucket=trunc_func('executed_at')
+        ).values('time_bucket').annotate(
+            avg_time=Avg('response_time'),
+            count=Count('id'),
+            error_count=Count('id', filter=Q(
+                status_code__isnull=False
+            ) & ~Q(status_code__range=(200, 299))),
+        ).order_by('time_bucket')
+
+        result = []
+        for t in trends:
+            bucket_qs = queryset.filter(
+                executed_at__gte=t['time_bucket'],
+                executed_at__lt=t['time_bucket'] + bucket_delta,
+            )
+            times = list(bucket_qs.order_by('response_time').values_list('response_time', flat=True))
+            result.append({
+                'time': t['time_bucket'].isoformat() if t['time_bucket'] else None,
+                'avg': round(t['avg_time'] or 0, 2),
+                'p50': round(_percentile(times, 50), 2),
+                'p90': round(_percentile(times, 90), 2),
+                'p95': round(_percentile(times, 95), 2),
+                'count': t['count'],
+                'error_count': t['error_count'],
+            })
+
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='by-endpoint')
+    def by_endpoint(self, request):
+        """按接口维度聚合统计"""
+        from django.db.models import Avg, Count, Max, Min, Q
+        from .models import RequestHistory
+
+        project_id = request.query_params.get('project_id')
+        time_range = request.query_params.get('time_range', '7d')
+        now = timezone.now()
+
+        range_map = {
+            '1h': timedelta(hours=1),
+            '6h': timedelta(hours=6),
+            '24h': timedelta(hours=24),
+            '7d': timedelta(days=7),
+            '30d': timedelta(days=30),
+        }
+        start_time = now - range_map.get(time_range, timedelta(days=7))
+
+        queryset = RequestHistory.objects.filter(
+            executed_at__gte=start_time,
+            response_time__isnull=False,
+        )
+        if project_id:
+            queryset = queryset.filter(request__collection__project_id=project_id)
+
+        endpoints = queryset.values(
+            'request__id', 'request__name', 'request__method', 'request__url'
+        ).annotate(
+            avg_time=Avg('response_time'),
+            count=Count('id'),
+            error_count=Count('id', filter=Q(
+                status_code__isnull=False
+            ) & ~Q(status_code__range=(200, 299))),
+            max_time=Max('response_time'),
+            min_time=Min('response_time'),
+        ).order_by('-avg_time')[:50]
+
+        result = []
+        for ep in endpoints:
+            error_rate = (ep['error_count'] / ep['count'] * 100) if ep['count'] > 0 else 0
+            result.append({
+                'id': ep['request__id'],
+                'name': ep['request__name'],
+                'method': ep['request__method'],
+                'url': ep['request__url'],
+                'avg_time': round(ep['avg_time'] or 0, 2),
+                'max_time': round(ep['max_time'] or 0, 2),
+                'min_time': round(ep['min_time'] or 0, 2),
+                'count': ep['count'],
+                'error_count': ep['error_count'],
+                'error_rate': round(error_rate, 2),
+            })
+
+        return Response(result)
+
+
+def _percentile(sorted_values: list, percent: float) -> float:
+    """计算百分位数"""
+    import math
+    if not sorted_values:
+        return 0.0
+    k = (len(sorted_values) - 1) * percent / 100
+    f = math.floor(k)
+    c = math.ceil(k)
+    if f == c:
+        return sorted_values[int(k)]
+    d0 = sorted_values[int(f)] * (c - k)
+    d1 = sorted_values[int(c)] * (k - f)
+    return d0 + d1

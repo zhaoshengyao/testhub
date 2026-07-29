@@ -281,7 +281,7 @@ import {
   getLocatorStrategies,
   validateElementLocator,
   generateElementSuggestions
-} from '@/api/ui_automation'
+} from '@/api/ui-automation'
 
 // 国际化
 const { t } = useI18n()

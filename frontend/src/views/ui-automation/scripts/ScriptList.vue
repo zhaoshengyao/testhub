@@ -155,7 +155,7 @@ import {
   getTestScripts,
   updateTestScript,
   deleteTestScript
-} from '@/api/ui_automation'
+} from '@/api/ui-automation'
 
 const router = useRouter()
 const { t } = useI18n()

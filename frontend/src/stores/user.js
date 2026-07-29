@@ -1,17 +1,22 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import api from '@/utils/api'
+import { safeLocalStorage } from '@/utils/storage'
 
 export const useUserStore = defineStore('user', () => {
   const user = ref(null)
-  const accessToken = ref(localStorage.getItem('access_token') || '')
-  const refreshToken = ref(localStorage.getItem('refresh_token') || '')
-  const tokenExpiresAt = ref(parseInt(localStorage.getItem('token_expires_at') || '0'))
+  // 令牌仅存于内存，持久化交由后端写入的 httpOnly Cookie 承担（避免明文落 localStorage 被 XSS 窃取）
+  const accessToken = ref('')
+  const refreshToken = ref('')
+  const tokenExpiresAt = ref(0)
+  // 非敏感登录标志：用于页面刷新后判断是否仍持有会话（令牌本身不落 localStorage）
+  const loggedIn = ref(safeLocalStorage.getItem('logged_in') === 'true')
 
   // token刷新定时器
   let refreshTimer = null
 
-  const isAuthenticated = computed(() => !!accessToken.value && !!user.value)
+  // 已登录 = 内存中持有 access token，或（持有登录标志且已加载用户）
+  const isAuthenticated = computed(() => !!accessToken.value || (loggedIn.value && !!user.value))
 
   // 检查token是否即将过期（5分钟内）
   const isTokenExpiringSoon = computed(() => {
@@ -70,11 +75,9 @@ export const useUserStore = defineStore('user', () => {
       const expiresAt = Date.now() + 30 * 60 * 1000
       tokenExpiresAt.value = expiresAt
 
-      // 持久化存储
-      localStorage.setItem('access_token', accessToken.value)
-      localStorage.setItem('refresh_token', refreshToken.value)
-      localStorage.setItem('token_expires_at', expiresAt.toString())
-      localStorage.setItem('user', JSON.stringify(user.value))
+      // 持久化非敏感登录标志与用户展示信息；令牌本身不写 localStorage（存于内存 + httpOnly Cookie）
+      safeLocalStorage.setItem('logged_in', 'true')
+      safeLocalStorage.setItem('user', JSON.stringify(user.value))
 
       // 启动自动刷新
       startAutoRefresh()
@@ -129,10 +132,8 @@ export const useUserStore = defineStore('user', () => {
       user.value = null
       tokenExpiresAt.value = 0
 
-      localStorage.removeItem('access_token')
-      localStorage.removeItem('refresh_token')
-      localStorage.removeItem('token_expires_at')
-      localStorage.removeItem('user')
+      safeLocalStorage.removeItem('logged_in')
+      safeLocalStorage.removeItem('user')
 
       // 重置标记
       isLoggingOut = false
@@ -144,9 +145,10 @@ export const useUserStore = defineStore('user', () => {
   // 刷新access token
   const refreshAccessToken = async () => {
     try {
-      const response = await api.post('/auth/token/refresh/', {
-        refresh: refreshToken.value
-      })
+      // 完全依赖后端写入的 httpOnly refresh_token Cookie（axios withCredentials 自动携带），
+      // 不再在请求体附带内存 refreshToken —— 避免「混合模型」在页面刷新后内存清空而失效
+      // （review P2-7）。后端 CookieTokenRefreshView 优先读 Cookie，回退请求体以兼容 API 客户端。
+      const response = await api.post('/auth/token/refresh/')
 
       // 更新access token和过期时间
       accessToken.value = response.data.access
@@ -156,12 +158,8 @@ export const useUserStore = defineStore('user', () => {
       // 如果返回了新的refresh token（启用了ROTATE_REFRESH_TOKENS）
       if (response.data.refresh) {
         refreshToken.value = response.data.refresh
-        localStorage.setItem('refresh_token', refreshToken.value)
       }
-
-      // 持久化存储
-      localStorage.setItem('access_token', accessToken.value)
-      localStorage.setItem('token_expires_at', expiresAt.toString())
+      // 令牌仅存于内存与 httpOnly Cookie，不写 localStorage（降低 XSS 窃取风险）
 
       return response.data.access
     } catch (error) {
@@ -176,7 +174,7 @@ export const useUserStore = defineStore('user', () => {
     try {
       const response = await api.get('/users/me/')
       user.value = response.data
-      localStorage.setItem('user', JSON.stringify(user.value))
+      safeLocalStorage.setItem('user', JSON.stringify(user.value))
     } catch (error) {
       await logout()
       throw error
@@ -185,9 +183,9 @@ export const useUserStore = defineStore('user', () => {
 
   const fetchProfile = async () => {
     try {
-      const response = await api.get('/auth/profile/')
+      const response = await api.get('/users/me/')
       user.value = response.data
-      localStorage.setItem('user', JSON.stringify(user.value))
+      safeLocalStorage.setItem('user', JSON.stringify(user.value))
       return response.data
     } catch (error) {
       if (error.response?.status === 401) {
@@ -207,7 +205,7 @@ export const useUserStore = defineStore('user', () => {
 
     // 从localStorage恢复用户信息
     if (!user.value) {
-      const savedUser = localStorage.getItem('user')
+      const savedUser = safeLocalStorage.getItem('user')
       if (savedUser) {
         try {
           user.value = JSON.parse(savedUser)
@@ -217,7 +215,7 @@ export const useUserStore = defineStore('user', () => {
       }
     }
 
-    if (accessToken.value) {
+    if (loggedIn.value) {
       // 检查token是否过期
       if (isTokenExpired.value && refreshToken.value) {
         console.log('Token已过期，尝试刷新...')
@@ -247,7 +245,7 @@ export const useUserStore = defineStore('user', () => {
       // 启动自动刷新定时器
       startAutoRefresh()
     } else {
-      console.log('没有access token，跳过认证初始化')
+      console.log('未登录，跳过认证初始化')
     }
   }
 
@@ -256,6 +254,7 @@ export const useUserStore = defineStore('user', () => {
     accessToken,
     refreshToken,
     tokenExpiresAt,
+    loggedIn,
     isAuthenticated,
     isTokenExpiringSoon,
     isTokenExpired,

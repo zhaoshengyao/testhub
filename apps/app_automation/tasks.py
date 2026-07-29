@@ -9,6 +9,9 @@ import os
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 
+from apps.core.notification_service import NotificationService
+from apps.core.message_templates import MessageTemplates
+
 logger = logging.getLogger(__name__)
 
 
@@ -32,19 +35,19 @@ def send_scheduled_task_notification(task_id, success):
         local_run_time = timezone.localtime(task.last_run_time).strftime('%Y-%m-%d %H:%M:%S') if task.last_run_time else '未知'
         device_name = (task.device.name or task.device.device_id) if task.device else '未指定'
 
-        detail_content = (
-            f"任务名称: {task.name}\n\n"
-            f"执行状态: {status_text}\n\n"
-            f"执行时间: {local_run_time}\n\n"
-            f"任务类型: {task.get_task_type_display()}\n\n"
-            f"执行设备: {device_name}"
-        )
-        if result_message:
-            detail_content += f"\n\n执行结果: {result_message}"
+        template_name = 'APP_EXECUTION_SUCCESS' if success else 'APP_EXECUTION_FAILURE'
+        detail_content = MessageTemplates.render(template_name, {
+            'task_name': task.name,
+            'task_type': task.get_task_type_display(),
+            'run_time': local_run_time,
+            'device': device_name,
+            'error_message': last_result.get('error_message', result_message) if not success else '',
+            'extra': f"执行结果: {result_message}" if result_message else '',
+        })
 
         # Webhook 通知
         if task.notification_type in ['webhook', 'both']:
-            _send_app_webhook_notification(task, detail_content, status_text)
+            _send_app_webhook_notification(task, detail_content, status_text, success)
 
         # 邮件通知
         if task.notification_type in ['email', 'both']:
@@ -54,80 +57,44 @@ def send_scheduled_task_notification(task_id, success):
         logger.error(f"发送APP定时任务通知失败: {e}", exc_info=True)
 
 
-def _send_app_webhook_notification(task, detail_content, status_text):
+def _send_app_webhook_notification(task, detail_content, status_text, success):
     """发送 Webhook 通知"""
-    import requests
     import json
     from .models import AppNotificationLog
 
-    try:
-        from apps.core.models import UnifiedNotificationConfig
-        configs = UnifiedNotificationConfig.objects.filter(
-            config_type__in=['webhook_wechat', 'webhook_feishu', 'webhook_dingtalk'],
-            is_active=True
-        )
-    except Exception as e:
-        logger.error(f"获取通知配置失败: {e}")
-        return
-
-    all_bots = []
-    for config in configs:
-        for bot in config.get_webhook_bots():
-            if bot.get('enabled', True):
-                all_bots.append(bot)
-
+    all_bots = NotificationService.get_active_bots(scope='app_automation')
     if not all_bots:
         return
 
+    title = f"APP自动化定时任务执行{status_text}"
     for bot in all_bots:
-        webhook_url = bot.get('webhook_url')
-        if not webhook_url:
-            continue
+        result = NotificationService.send_webhook(
+            bot,
+            content=f"**{title}**\n\n{detail_content}",
+            title=title,
+            is_success=success
+        )
 
-        bot_type = bot.get('type', 'unknown')
-        success = status_text == '成功'
-
-        if bot_type == 'wechat':
-            message_data = {"msgtype": "markdown", "markdown": {"content": f"**APP自动化定时任务执行{status_text}**\n\n{detail_content}"}}
-        elif bot_type == 'feishu':
-            message_data = {"msg_type": "interactive", "card": {"elements": [{"tag": "div", "text": {"content": f"**APP自动化定时任务执行{status_text}**\n\n{detail_content}", "tag": "lark_md"}}], "header": {"title": {"content": f"APP自动化定时任务执行{status_text}", "tag": "plain_text"}, "template": "green" if success else "red"}}}
-        elif bot_type == 'dingtalk':
-            message_data = {"msgtype": "markdown", "markdown": {"title": f"APP自动化定时任务执行{status_text}", "text": f"**APP自动化定时任务执行{status_text}**\n\n{detail_content}"}}
-            secret = bot.get('secret')
-            if secret:
-                import time as _time, hmac, hashlib, base64, urllib.parse
-                timestamp = str(round(_time.time() * 1000))
-                sign = urllib.parse.quote_plus(base64.b64encode(hmac.new(secret.encode('utf-8'), f'{timestamp}\n{secret}'.encode('utf-8'), digestmod=hashlib.sha256).digest()))
-                webhook_url += f'{"&" if "?" in webhook_url else "?"}timestamp={timestamp}&sign={sign}'
+        log_kwargs = {
+            'task': task,
+            'task_name': task.name,
+            'task_type': task.task_type,
+            'notification_type': 'task_execution',
+            'sender_name': '系统Webhook通知',
+            'sender_email': 'system@notification.com',
+            'recipient_info': [{'name': bot.get('name', 'Unknown'), 'webhook_url': result['webhook_url']}],
+            'webhook_bot_info': bot,
+            'notification_content': json.dumps(result['message_data'], ensure_ascii=False),
+            'status': 'success' if result['success'] else 'failed',
+            'sent_at': timezone.now()
+        }
+        if not result['success']:
+            log_kwargs['error_message'] = result['error'] or f"HTTP {result['status_code']}: {result['response_text']}"
+            log_kwargs['response_info'] = {'status_code': result['status_code'], 'response': result['response_text'][:500]}
         else:
-            continue
+            log_kwargs['response_info'] = {'status_code': result['status_code'], 'response': result['response_text'][:500]}
 
-        try:
-            resp = requests.post(webhook_url, json=message_data, headers={'Content-Type': 'application/json'}, timeout=10)
-            log_status = 'success' if resp.status_code == 200 else 'failed'
-            AppNotificationLog.objects.create(
-                task=task, task_name=task.name, task_type=task.task_type,
-                notification_type='task_execution', sender_name='系统Webhook通知',
-                sender_email='system@notification.com',
-                recipient_info=[{'name': bot.get('name', 'Unknown'), 'webhook_url': webhook_url}],
-                webhook_bot_info=bot,
-                notification_content=json.dumps(message_data, ensure_ascii=False),
-                status=log_status,
-                error_message='' if log_status == 'success' else f'HTTP {resp.status_code}: {resp.text}',
-                response_info={'status_code': resp.status_code, 'response': resp.text[:500]},
-                sent_at=timezone.now()
-            )
-        except Exception as e:
-            logger.error(f"发送Webhook失败: {e}")
-            AppNotificationLog.objects.create(
-                task=task, task_name=task.name, task_type=task.task_type,
-                notification_type='task_execution', sender_name='系统Webhook通知',
-                sender_email='system@notification.com',
-                recipient_info=[{'name': bot.get('name', 'Unknown')}],
-                webhook_bot_info=bot,
-                notification_content=json.dumps(message_data, ensure_ascii=False),
-                status='failed', error_message=str(e)
-            )
+        AppNotificationLog.objects.create(**log_kwargs)
 
 
 def _send_app_email_notification(task, detail_content, status_text):
@@ -138,31 +105,19 @@ def _send_app_email_notification(task, detail_content, status_text):
     if not recipients:
         return
 
-    try:
-        from django.core.mail import send_mail
-        from django.conf import settings
+    subject = f"APP自动化定时任务执行{status_text}: {task.name}"
+    result = NotificationService.send_email(subject, detail_content, recipients)
 
-        subject = f"APP自动化定时任务执行{status_text}: {task.name}"
-        from_email = settings.DEFAULT_FROM_EMAIL
-
-        send_mail(subject=subject, message=detail_content, from_email=from_email, recipient_list=recipients, fail_silently=False)
-
-        AppNotificationLog.objects.create(
-            task=task, task_name=task.name, task_type=task.task_type,
-            notification_type='task_execution', sender_name='系统邮件通知',
-            sender_email=from_email,
-            recipient_info=[{'email': e} for e in recipients],
-            notification_content=detail_content, status='success', sent_at=timezone.now()
-        )
-    except Exception as e:
-        logger.error(f"发送邮件失败: {e}", exc_info=True)
-        AppNotificationLog.objects.create(
-            task=task, task_name=task.name, task_type=task.task_type,
-            notification_type='task_execution', sender_name='系统邮件通知',
-            sender_email='',
-            recipient_info=[{'email': e} for e in recipients],
-            notification_content=f"发送失败: {e}", status='failed', error_message=str(e)
-        )
+    AppNotificationLog.objects.create(
+        task=task, task_name=task.name, task_type=task.task_type,
+        notification_type='task_execution', sender_name='系统邮件通知',
+        sender_email=result['from_email'] or '',
+        recipient_info=[{'email': e} for e in recipients],
+        notification_content=detail_content if result['success'] else f"发送失败: {result['error']}",
+        status='success' if result['success'] else 'failed',
+        error_message=result['error'] or '',
+        sent_at=timezone.now()
+    )
 
 
 def send_execution_update(execution_id, status=None, progress=None, message=None, report_path=None, finished_at=None, result=None):
@@ -201,7 +156,7 @@ def execute_app_test_task(execution_id, package_name: str = None, scheduled_task
     """
     from django.conf import settings
     from .models import AppTestExecution, AppDevice
-    from .executors.test_executor import AppTestExecutor
+    from .executors.app_executor import AppTestExecutor
     
     execution = None
     device = None
@@ -341,7 +296,7 @@ def execute_app_test_task(execution_id, package_name: str = None, scheduled_task
                 executor = AppTestExecutor()
                 executor._generate_allure_report(execution_id=execution_id)
             except Exception:
-                pass
+                logger.exception("Allure 报告生成失败, execution_id=%s", execution_id)
     finally:
         # 7. 清理：释放设备
         try:
@@ -364,7 +319,7 @@ def execute_app_suite_task(suite_id, execution_ids, package_name=None, scheduled
         scheduled_task_id: 可选的定时任务 ID
     """
     from .models import AppTestSuite, AppTestExecution, AppDevice
-    from .executors.test_executor import AppTestExecutor
+    from .executors.app_executor import AppTestExecutor
 
     suite = None
     device = None

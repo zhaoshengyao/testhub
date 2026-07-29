@@ -94,7 +94,7 @@ import {
   updateAICase,
   deleteAICase,
   runAICase
-} from '@/api/ui_automation'
+} from '@/api/ui-automation'
 
 const { t } = useI18n()
 const router = useRouter()

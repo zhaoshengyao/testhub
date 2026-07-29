@@ -143,6 +143,7 @@
 <script setup>
 import { ref, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { buildApiTestingLocalVariableCategories } from '@/composables/useVariableCategories'
 import { Plus, Delete, MagicStick } from '@element-plus/icons-vue'
 import DataFactorySelector from '@/components/DataFactorySelector.vue'
 import { ElMessage } from 'element-plus'
@@ -296,43 +297,19 @@ const loadVariableFunctions = async () => {
       console.error('响应数据格式错误，无法找到函数数据')
       console.error('完整响应:', apiResponse)
       // 加载失败时使用本地变量分类数据
-      useLocalVariableCategories()
+      variableCategories.value = buildApiTestingLocalVariableCategories(t)
     }
   } catch (error) {
     console.error('加载变量函数失败:', error)
     ElMessage.error('加载变量函数失败，使用本地数据')
     // 加载失败时使用本地变量分类数据
-    useLocalVariableCategories()
+    variableCategories.value = buildApiTestingLocalVariableCategories(t)
   } finally {
     loading.value = false
   }
 }
 
-// 使用本地变量分类数据
-const useLocalVariableCategories = () => {
-  variableCategories.value = [
-    {
-      label: t('apiTesting.component.keyValueEditor.categories.randomNumber'),
-      variables: [
-        { name: 'random_int', syntax: '${random_int(min, max, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomInt'), example: '${random_int(100, 999, 1)}' },
-        { name: 'random_float', syntax: '${random_float(min, max, precision, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomFloat'), example: '${random_float(0, 1, 2, 1)}' },
-        { name: 'random_boolean', syntax: '${random_boolean(count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomBoolean'), example: '${random_boolean(1)}' },
-        { name: 'random_date', syntax: '${random_date(start_date, end_date, count, date_format)}', desc: t('apiTesting.component.keyValueEditor.variables.randomDate'), example: '${random_date(2024-01-01, 2024-12-31, 1, %Y-%m-%d)}' }
-      ]
-    },
-    {
-      label: t('apiTesting.component.keyValueEditor.categories.randomString'),
-      variables: [
-        { name: 'random_string', syntax: '${random_string(length, char_type, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomString'), example: '${random_string(8, all, 1)}' },
-        { name: 'random_uuid', syntax: '${random_uuid(version, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomUuid'), example: '${random_uuid(4, 1)}' },
-        { name: 'random_mac_address', syntax: '${random_mac_address(separator, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomMacAddress'), example: '${random_mac_address(:, 1)}' },
-        { name: 'random_ip_address', syntax: '${random_ip_address(ip_version, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomIpAddress'), example: '${random_ip_address(4, 1)}' },
-        { name: 'random_sequence', syntax: '${random_sequence(sequence, count, unique)}', desc: t('apiTesting.component.keyValueEditor.variables.randomSequence'), example: '${random_sequence([a,b,c], 1, false)}' }
-      ]
-    }
-  ]
-  console.log('使用本地变量分类数据:', variableCategories.value)
-}
+// 本地变量分类数据已抽至 @/composables/useVariableCategories
 
 const initializeRows = () => {
   const data = props.modelValue || {}

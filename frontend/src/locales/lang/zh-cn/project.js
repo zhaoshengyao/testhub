@@ -86,6 +86,10 @@ export default {
     // Cards
     aiCaseGeneration: 'AI用例生成',
     aiCaseGenerationDesc: '智能分析需求，自动生成测试用例',
+    testCaseManagement: '用例与缺陷管理',
+    testCaseManagementDesc: '测试用例与缺陷的全生命周期管理',
+    testCaseAndDefectManagement: '用例与缺陷管理',
+    testCaseAndDefectManagementDesc: '测试用例与缺陷的全生命周期管理',
     apiTesting: '接口测试',
     apiTestingDesc: '高效的接口自动化测试与管理',
     uiAutomation: 'UI自动化测试',
@@ -94,10 +98,14 @@ export default {
     dataFactoryDesc: '灵活的测试数据构造与管理',
     aiIntelligentMode: 'AI 智能模式',
     aiIntelligentModeDesc: '基于自然语言的智能化测试执行',
-    aiEvaluator: 'AI评测师',
-    aiEvaluatorDesc: '基于评测师知识库，提供专业软件测试问答',
+    aiEvaluator: 'AI智能助手',
+    aiEvaluatorDesc: '多 Provider 智能对话，支持 OpenAI/Anthropic/Dify/DeepSeek/Ollama 等',
     configCenter: '配置中心',
     configCenterDesc: '系统环境、AI模型及通知配置',
+    mockServer: 'Mock服务器',
+    mockServerDesc: '模拟接口响应，支持路径参数、模板变量与代理转发',
+    pipeline: 'AI测试流水线',
+    pipelineDesc: '需求→用例→评审全链路自动化，一键执行',
 
     // Messages
     featureInDevelopment: '功能正在开发中......'

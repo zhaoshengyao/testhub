@@ -15,7 +15,11 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="request_data.url" :label="$t('apiTesting.component.historyTable.url')" min-width="300" show-overflow-tooltip />
+      <el-table-column prop="request_data.url" :label="$t('apiTesting.component.historyTable.url')" min-width="300" show-overflow-tooltip>
+        <template #default="scope">
+          {{ formatUrl(scope.row.request_data?.url) }}
+        </template>
+      </el-table-column>
       <el-table-column prop="status_code" :label="$t('apiTesting.component.historyTable.statusCode')" width="100">
         <template #default="scope">
           <el-tag
@@ -63,6 +67,7 @@
 
 <script setup>
 import dayjs from 'dayjs'
+import { formatSensitiveUrl } from '@/utils/apiTestingSecurity'
 
 defineProps({
   data: {
@@ -94,6 +99,8 @@ const getStatusType = (status) => {
   if (status >= 400) return 'danger'
   return 'info'
 }
+
+const formatUrl = (url) => formatSensitiveUrl(url)
 
 const formatDate = (dateString) => {
   return dayjs(dateString).format('MM-DD HH:mm')

@@ -1,3 +1,4 @@
+import os
 from rest_framework import serializers
 from .models import (
     RequirementDocument, RequirementAnalysis, BusinessRequirement,
@@ -17,8 +18,9 @@ class RequirementDocumentSerializer(serializers.ModelSerializer):
         model = RequirementDocument
         fields = ['id', 'title', 'file', 'file_url', 'document_type', 'document_type_display', 
                  'status', 'status_display', 'uploaded_by', 'uploaded_by_name', 'project', 
-                 'project_name', 'created_at', 'updated_at', 'file_size', 'extracted_text']
-        read_only_fields = ['uploaded_by', 'file_size', 'extracted_text']
+                 'project_name', 'created_at', 'updated_at', 'file_size', 'extracted_text',
+                 'parse_method', 'ocr_used', 'page_count']
+        read_only_fields = ['uploaded_by', 'file_size', 'extracted_text', 'parse_method', 'ocr_used', 'page_count']
     
     def get_file_url(self, obj):
         if obj.file:
@@ -102,16 +104,12 @@ class DocumentUploadSerializer(serializers.ModelSerializer):
                 default_user = User.objects.first()
             validated_data['uploaded_by'] = default_user
         
-        # 根据文件扩展名设置文档类型
+        # 根据文件扩展名设置文档类型（扩展支持更多格式）
+        from .document_parser import EXTENSION_TO_DOC_TYPE
         file = validated_data['file']
-        if file.name.lower().endswith('.pdf'):
-            validated_data['document_type'] = 'pdf'
-        elif file.name.lower().endswith(('.doc', '.docx')):
-            validated_data['document_type'] = 'docx'
-        elif file.name.lower().endswith('.txt'):
-            validated_data['document_type'] = 'txt'
-        elif file.name.lower().endswith('.md'):
-            validated_data['document_type'] = 'md'
+        ext = os.path.splitext(file.name.lower())[1]
+        doc_type = EXTENSION_TO_DOC_TYPE.get(ext, 'txt')
+        validated_data['document_type'] = doc_type
         
         # 设置文件大小
         validated_data['file_size'] = file.size
@@ -174,14 +172,8 @@ class AIModelConfigSerializer(serializers.ModelSerializer):
         }
     
     def get_api_key_masked(self, obj):
-        """返回掩码版本的API Key"""
-        if obj.api_key:
-            # 显示前3个字符和后4个字符，中间用*替代
-            if len(obj.api_key) > 7:
-                return f"{obj.api_key[:3]}{'*' * (len(obj.api_key) - 7)}{obj.api_key[-4:]}"
-            else:
-                return '*' * len(obj.api_key)
-        return ''
+        """返回掩码版本的API Key（仅告知是否已配置，绝不回显明文或其片段）"""
+        return '********' if obj.api_key else ''
     
     def create(self, validated_data):
         # 自动设置创建者

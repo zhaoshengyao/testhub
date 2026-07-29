@@ -1,0 +1,60 @@
+export default {
+  variables: {
+    // Variable Groups
+    groupList: 'Variable Groups',
+    createGroup: 'Create Group',
+    editGroup: 'Edit Group',
+    groupName: 'Group Name',
+    groupScope: 'Scope',
+    groupDescription: 'Description',
+    groupProject: 'Project',
+    variableCount: 'Variable Count',
+    scopeGlobal: 'Global',
+    scopeProject: 'Project',
+    scopeEnvironment: 'Environment',
+    noProject: 'None (Global)',
+
+    // Variables
+    variableList: 'Variable List',
+    createVariable: 'Create Variable',
+    editVariable: 'Edit Variable',
+    variableKey: 'Key',
+    variableValue: 'Value',
+    variableType: 'Type',
+    variableDescription: 'Description',
+    variableGroup: 'Group',
+    variableActive: 'Active',
+    typeString: 'String',
+    typeSecret: 'Secret',
+    typeNumber: 'Number',
+    typeBoolean: 'Boolean',
+    secretMask: 'Secret value is masked',
+    secretPlaceholder: 'Enter new secret value, leave empty to keep original',
+    keepOriginal: 'Keep original value',
+    toggleActive: 'Toggle Active',
+    bulkUpdate: 'Bulk Update',
+    bulkUpdateSuccess: 'Bulk update successful',
+    resolveVariables: 'Resolve Variables',
+
+    // Actions
+    deleteConfirm: 'Are you sure to delete this group? All variables in it will also be deleted.',
+    deleteVariableConfirm: 'Are you sure to delete this variable?',
+    deleteSuccess: 'Deleted successfully',
+    createSuccess: 'Created successfully',
+    updateSuccess: 'Updated successfully',
+    keyRequired: 'Key is required',
+    valueRequired: 'Value is required',
+    groupRequired: 'Please select a group',
+    keyDuplicate: 'Key already exists in this group',
+
+    // Search/Filter
+    searchPlaceholder: 'Search key or description',
+    filterByType: 'Filter by type',
+    filterByGroup: 'Filter by group',
+    filterByActive: 'Filter by active status',
+    allTypes: 'All types',
+    allGroups: 'All groups',
+    activeOnly: 'Active only',
+    inactiveOnly: 'Inactive only',
+  }
+}

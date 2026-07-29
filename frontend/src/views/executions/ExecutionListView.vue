@@ -78,20 +78,35 @@
           {{ formatDate(scope.row.created_at) }}
         </template>
       </el-table-column>
-      <el-table-column :label="$t('execution.actions')" width="200" fixed="right">
+      <el-table-column :label="$t('execution.actions')" width="160" fixed="right">
         <template #default="scope">
-          <el-button size="small" type="primary" @click="viewPlan(scope.row.id)">
-            {{ $t('execution.viewExecution') }}
-          </el-button>
-          <el-button size="small" type="warning" @click="editPlan(scope.row)">
-            {{ $t('common.edit') }}
-          </el-button>
-          <el-button
-            size="small"
-            :type="scope.row.is_active ? 'danger' : 'success'"
-            @click="togglePlanStatus(scope.row)">
-            {{ scope.row.is_active ? $t('execution.closePlan') : $t('execution.activatePlan') }}
-          </el-button>
+          <div class="action-bar">
+            <el-button size="small" type="primary" link @click="viewPlan(scope.row.id)">
+              {{ $t('execution.viewExecution') }}
+            </el-button>
+            <el-dropdown trigger="click" @command="(cmd) => handleAction(cmd, scope.row)">
+              <el-button size="small" link>
+                {{ $t('execution.more') }}
+                <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="edit" :icon="EditPen">
+                    {{ $t('common.edit') }}
+                  </el-dropdown-item>
+                  <el-dropdown-item
+                    :command="scope.row.is_active ? 'close' : 'activate'"
+                    :icon="scope.row.is_active ? CircleClose : CircleCheck"
+                    divided>
+                    {{ scope.row.is_active ? $t('execution.closePlan') : $t('execution.activatePlan') }}
+                  </el-dropdown-item>
+                  <el-dropdown-item command="delete" :icon="Delete" divided>
+                    <span style="color: var(--el-color-danger)">{{ $t('common.delete') }}</span>
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -219,7 +234,7 @@ import { ref, reactive, onMounted, watch, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Delete } from '@element-plus/icons-vue'
+import { Plus, Delete, ArrowDown, EditPen, CircleClose, CircleCheck } from '@element-plus/icons-vue'
 import api from '@/utils/api'
 
 const { t } = useI18n()
@@ -329,7 +344,7 @@ const fetchBasicData = async () => {
     const [projectsRes, versionsRes, usersRes] = await Promise.all([
       api.get('/projects/'), // 只显示用户参与的项目
       api.get('/versions/'),
-      api.get('/users/users/') // 修正用户API路径
+      api.get('/users/') // baseURL 已是 /api，避免双前缀 /api/users/users/
     ])
     
     projects.value = (projectsRes.data.results || projectsRes.data || []).filter(item => item !== null && item !== undefined)
@@ -511,6 +526,42 @@ const togglePlanStatus = async (plan) => {
   }
 }
 
+const handleAction = (command, plan) => {
+  switch (command) {
+    case 'edit':
+      editPlan(plan)
+      break
+    case 'close':
+    case 'activate':
+      togglePlanStatus(plan)
+      break
+    case 'delete':
+      deletePlan(plan)
+      break
+  }
+}
+
+const deletePlan = async (plan) => {
+  try {
+    await ElMessageBox.confirm(
+      t('execution.deleteConfirm', { name: plan.name }),
+      t('common.warning'),
+      {
+        confirmButtonText: t('common.confirm'),
+        cancelButtonText: t('common.cancel'),
+        type: 'warning'
+      }
+    )
+    await api.delete(`/executions/plans/${plan.id}/`)
+    ElMessage.success(t('execution.deleteSuccess'))
+    fetchTestPlans()
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(t('execution.deleteFailed'))
+    }
+  }
+}
+
 const openCreatePlanDialog = () => {
   resetPlanForm()
   isCreatePlanDialogOpen.value = true
@@ -682,5 +733,11 @@ onMounted(() => {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+}
+
+.action-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 </style>

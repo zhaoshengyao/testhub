@@ -25,11 +25,38 @@ logger = logging.getLogger(__name__)
 
 
 class DocumentProcessor:
-    """文档处理服务"""
+    """文档处理服务 - 使用 DocumentParserEngine 智能解析"""
+    
+    @classmethod
+    def extract_text(cls, document: RequirementDocument) -> str:
+        """根据文档类型提取文本（使用智能解析引擎）"""
+        from .document_parser import DocumentParserEngine
+        
+        try:
+            file_path = document.file.path
+            result = DocumentParserEngine.parse(file_path, document.document_type)
+            
+            # 更新文档解析元数据
+            document.extracted_text = result['text']
+            document.parse_method = result['method']
+            document.ocr_used = result['ocr_used']
+            document.page_count = result['page_count']
+            
+            if result['warnings']:
+                logger.warning(f"文档解析警告 ({document.title}): {result['warnings']}")
+            
+            document.save(update_fields=['extracted_text', 'parse_method', 'ocr_used', 'page_count'])
+            return result['text']
+        except Exception as e:
+            logger.error(f"文档解析失败: {e}")
+            # 降级到原始解析方法
+            return cls._extract_text_legacy(document)
+    
+    # ===== 保留原始方法作为降级方案 =====
     
     @staticmethod
     def extract_text_from_pdf(file_path: str) -> str:
-        """从PDF文件提取文本"""
+        """从PDF文件提取文本（降级方法）"""
         try:
             text = ""
             with open(file_path, 'rb') as file:
@@ -38,12 +65,12 @@ class DocumentProcessor:
                     text += page.extract_text() + "\n"
             return text.strip()
         except Exception as e:
-            logger.error(f"PDF文本提取失败: {e}")
-            return f"PDF文本提取失败: {str(e)}"
+            logger.error(f'PDF文本提取失败: {e}')
+            return f'PDF文本提取失败: {str(e)}'
     
     @staticmethod
     def extract_text_from_docx(file_path: str) -> str:
-        """从Word文档提取文本"""
+        """从Word文档提取文本（降级方法）"""
         try:
             doc = docx.Document(file_path)
             text = ""
@@ -51,8 +78,8 @@ class DocumentProcessor:
                 text += paragraph.text + "\n"
             return text.strip()
         except Exception as e:
-            logger.error(f"Word文档文本提取失败: {e}")
-            return f"Word文档文本提取失败: {str(e)}"
+            logger.error(f'Word文档文本提取失败: {e}')
+            return f'Word文档文本提取失败: {str(e)}'
     
     @staticmethod
     def extract_text_from_txt(file_path: str) -> str:
@@ -65,24 +92,22 @@ class DocumentProcessor:
                 with open(file_path, 'r', encoding='gbk') as file:
                     return file.read().strip()
             except Exception as e:
-                logger.error(f"文本文件读取失败: {e}")
-                return f"文本文件读取失败: {str(e)}"
+                logger.error(f'文本文件读取失败: {e}')
+                return f'文本文件读取失败: {str(e)}'
         except Exception as e:
-            logger.error(f"文本文件读取失败: {e}")
-            return f"文本文件读取失败: {str(e)}"
+            logger.error(f'文本文件读取失败: {e}')
+            return f'文本文件读取失败: {str(e)}'
     
     @classmethod
-    def extract_text(cls, document: RequirementDocument) -> str:
-        """根据文档类型提取文本"""
+    def _extract_text_legacy(cls, document: RequirementDocument) -> str:
+        """降级解析方法（原始逻辑）"""
         file_path = document.file.path
         
         if document.document_type == 'pdf':
             return cls.extract_text_from_pdf(file_path)
         elif document.document_type == 'docx':
             return cls.extract_text_from_docx(file_path)
-        elif document.document_type == 'txt':
-            return cls.extract_text_from_txt(file_path)
-        elif document.document_type == 'md':
+        elif document.document_type in ('txt', 'md', 'csv', 'html', 'rtf'):
             return cls.extract_text_from_txt(file_path)
         else:
             return "不支持的文档类型"

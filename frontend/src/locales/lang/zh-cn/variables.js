@@ -1,0 +1,60 @@
+export default {
+  variables: {
+    // 变量组
+    groupList: '变量组管理',
+    createGroup: '创建变量组',
+    editGroup: '编辑变量组',
+    groupName: '组名称',
+    groupScope: '作用范围',
+    groupDescription: '描述',
+    groupProject: '所属项目',
+    variableCount: '变量数量',
+    scopeGlobal: '全局',
+    scopeProject: '项目级',
+    scopeEnvironment: '环境级',
+    noProject: '无（全局）',
+
+    // 变量
+    variableList: '变量列表',
+    createVariable: '创建变量',
+    editVariable: '编辑变量',
+    variableKey: '变量名',
+    variableValue: '变量值',
+    variableType: '类型',
+    variableDescription: '描述',
+    variableGroup: '所属组',
+    variableActive: '是否启用',
+    typeString: '字符串',
+    typeSecret: '密钥',
+    typeNumber: '数字',
+    typeBoolean: '布尔',
+    secretMask: '密钥值已脱敏',
+    secretPlaceholder: '输入新的密钥值，留空保持原值',
+    keepOriginal: '保持原值不变',
+    toggleActive: '启用/禁用切换',
+    bulkUpdate: '批量更新',
+    bulkUpdateSuccess: '批量更新成功',
+    resolveVariables: '变量解析',
+
+    // 操作
+    deleteConfirm: '确定删除该变量组？组内所有变量也将被删除。',
+    deleteVariableConfirm: '确定删除该变量？',
+    deleteSuccess: '删除成功',
+    createSuccess: '创建成功',
+    updateSuccess: '更新成功',
+    keyRequired: '变量名不能为空',
+    valueRequired: '变量值不能为空',
+    groupRequired: '请选择变量组',
+    keyDuplicate: '该组内已存在相同变量名',
+
+    // 搜索/筛选
+    searchPlaceholder: '搜索变量名或描述',
+    filterByType: '按类型筛选',
+    filterByGroup: '按组筛选',
+    filterByActive: '按启用状态筛选',
+    allTypes: '全部类型',
+    allGroups: '全部组',
+    activeOnly: '仅启用',
+    inactiveOnly: '仅禁用',
+  }
+}

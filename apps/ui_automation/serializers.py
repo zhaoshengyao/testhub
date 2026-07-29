@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from django.utils import timezone
+from django.conf import settings
 from .models import (
     UiProject, LocatorStrategy, Element, TestScript, TestSuite,
     TestSuiteScript, TestSuiteTestCase, TestExecution, TestEnvironment, Screenshot,
@@ -8,15 +9,9 @@ from .models import (
     UiScheduledTask, UiNotificationLog, UiTaskNotificationSetting,
     AICase, AIExecutionRecord
 )
-from django.contrib.auth import get_user_model
 
-User = get_user_model()
-
-
-class UserSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = User
-        fields = ('id', 'username', 'email')
+# 统一从 users 导入，避免重复定义
+from apps.users.serializers import UserNestedSerializer as UserSerializer
 
 
 class UiProjectSerializer(serializers.ModelSerializer):
@@ -230,6 +225,9 @@ class TestExecutionSerializer(serializers.ModelSerializer):
     test_script_id = serializers.IntegerField(write_only=True, required=False, allow_null=True)
     executed_by_id = serializers.IntegerField(write_only=True, required=False, allow_null=True)
 
+    # 报告 URL 改为签名 URL（报告文件存于 REPORTS_ROOT，不挂静态路由）
+    report_url = serializers.SerializerMethodField()
+
     # 添加计算字段
     test_suite_name = serializers.SerializerMethodField()
     executed_by_name = serializers.SerializerMethodField()
@@ -254,6 +252,24 @@ class TestExecutionSerializer(serializers.ModelSerializer):
     def get_pass_rate(self, obj):
         """获取通过率"""
         return obj.pass_rate
+
+    def get_report_url(self, instance):
+        """报告位于 REPORTS_ROOT（不挂静态路由），仅经签名端点访问。"""
+        import os
+        from apps.core.security import sign_report_token
+        base = getattr(settings, 'REPORTS_ROOT', settings.MEDIA_ROOT)
+        index_path = os.path.join(
+            base,
+            'ui-automation',
+            'allure-reports',
+            f'execution_{instance.id}',
+            'report',
+            'index.html',
+        )
+        if os.path.exists(index_path):
+            token = sign_report_token(instance.id, scope='ui')
+            return f'/api/ui-automation/test-executions/{instance.id}/report/?token={token}'
+        return None
 
 
 class TestExecutionCreateSerializer(serializers.ModelSerializer):

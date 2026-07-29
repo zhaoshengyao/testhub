@@ -1,7 +1,7 @@
 <template>
   <div class="interface-management">
     <div class="interface-layout">
-      <!-- 左侧集合树 -->
+      <!-- 左侧集合�?-->
       <div class="sidebar">
         <div class="sidebar-header">
           <el-select v-model="selectedProject" :placeholder="$t('apiTesting.common.selectProject')" @change="onProjectChange" style="width: 100%;">
@@ -72,7 +72,7 @@
                   />
                 </div>
 
-                <!-- 普通显示模式 -->
+                <!-- 普通显示模�?-->
                 <span v-else class="node-label">{{ node.label }}</span>
 
                 <span v-if="data.type === 'request' && data.request_type !== 'WEBSOCKET'" class="method-tag" :class="(data.method || 'GET').toLowerCase()">
@@ -82,7 +82,7 @@
             </template>
           </el-tree>
 
-          <!-- 搜索结果 -->
+          <!-- 鎼滅储缁撴灉 -->
           <div v-if="filteredCollections.length > 0" class="search-results">
             <div class="search-results-header">
               <span>{{ $t('apiTesting.interface.searchResults', { count: filteredCollections.length }) }}</span>
@@ -123,7 +123,7 @@
           <!-- 请求基本信息 -->
           <div class="request-header">
             <div class="request-line">
-              <!-- HTTP接口显示方法选择器 -->
+              <!-- HTTP接口显示方法选择�?-->
               <el-select
                 v-model="requestMethod"
                 class="method-select"
@@ -146,19 +146,18 @@
                 class="url-input"
               >
                 <template #prepend>
-                  <el-select v-model="selectedEnvironment" :placeholder="$t('apiTesting.interface.environment')" class="env-select">
-                    <el-option :label="$t('apiTesting.common.noEnvironment')" :value="null" />
-                    <el-option
-                      v-for="env in environments"
-                      :key="env.id"
-                      :label="env.name"
-                      :value="env.id"
-                    />
-                  </el-select>
+                  <EnvironmentSelector
+                    :project-id="currentProjectId"
+                    :placeholder="$t('apiTesting.interface.environment')"
+                    :no-environment-label="$t('apiTesting.common.noEnvironment')"
+                    :global-group-label="$t('apiTesting.interface.globalEnvironments')"
+                    :project-group-label="$t('apiTesting.interface.projectEnvironments')"
+                    @change="onEnvironmentChange"
+                  />
                 </template>
               </el-input>
 
-              <!-- WebSocket连接按钮 -->
+              <!-- WebSocket杩炴帴鎸夐挳 -->
               <el-button
                 v-if="selectedRequest && selectedRequest.request_type === 'WEBSOCKET'"
                 :type="websocketConnectionStatus === 'disconnected' ? 'primary' : 'info'"
@@ -171,7 +170,7 @@
                 <span v-else>{{ $t('apiTesting.interface.disconnect') }}</span>
               </el-button>
 
-              <!-- HTTP发送按钮 -->
+              <!-- HTTP发送按�?-->
               <el-button
                 v-if="!selectedRequest || !selectedRequest.request_type || selectedRequest.request_type !== 'WEBSOCKET'"
                 type="primary"
@@ -236,6 +235,48 @@
                 :placeholder-value="$t('apiTesting.interface.headerValue')"
                 @update:modelValue="onHeadersUpdate"
               />
+            </el-tab-pane>
+
+            <el-tab-pane label="提取器" name="extractors">
+              <div class="extractors-config">
+                <div class="extractors-header">
+                  <el-button size="small" type="primary" @click="addExtractor">
+                    添加提取器
+                  </el-button>
+                </div>
+                <div v-if="requestExtractors.length === 0" class="extractors-empty">
+                  <el-empty description="暂无提取器配置" :image-size="60" />
+                </div>
+                <div v-else class="extractors-list">
+                  <el-card v-for="(extractor, index) in requestExtractors" :key="index" class="extractor-card" size="small">
+                    <template #header>
+                      <div class="extractor-header">
+                        <el-input v-model="extractor.name" placeholder="提取器名称" size="small" style="width: 150px" />
+                        <el-switch v-model="extractor.enabled" />
+                        <el-button link type="danger" size="small" @click="removeExtractor(index)">删除</el-button>
+                      </div>
+                    </template>
+                    <el-row :gutter="10">
+                      <el-col :span="6">
+                        <el-select v-model="extractor.type" placeholder="类型" size="small" style="width: 100%">
+                          <el-option v-for="opt in extractorTypeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+                        </el-select>
+                      </el-col>
+                      <el-col :span="6">
+                        <el-select v-model="extractor.source" placeholder="来源" size="small" style="width: 100%">
+                          <el-option v-for="opt in extractorSourceOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+                        </el-select>
+                      </el-col>
+                      <el-col :span="6">
+                        <el-input v-model="extractor.expression" placeholder="表达式" size="small" />
+                      </el-col>
+                      <el-col :span="6">
+                        <el-input v-model="extractor.target" placeholder="变量名" size="small" />
+                      </el-col>
+                    </el-row>
+                  </el-card>
+                </div>
+              </div>
             </el-tab-pane>
 
             <el-tab-pane label="Body" name="body" v-if="hasBody">
@@ -305,7 +346,7 @@
               </div>
             </el-tab-pane>
 
-            <!-- HTTP接口专用标签页 -->
+            <!-- HTTP接口专用标签�?-->
             <template v-if="!selectedRequest || selectedRequest.request_type !== 'WEBSOCKET'">
               <el-tab-pane label="Pre-request Script" name="pre-script">
                 <div class="script-editor-container">
@@ -414,6 +455,7 @@
                           <el-option :label="$t('apiTesting.interface.assertionTypes.jsonPath')" value="json_path" />
                           <el-option :label="$t('apiTesting.interface.assertionTypes.header')" value="header" />
                           <el-option :label="$t('apiTesting.interface.assertionTypes.equals')" value="equals" />
+                          <el-option :label="$t('apiTesting.interface.assertionTypes.jsonSchema')" value="json_schema" />
                         </el-select>
 
                         <div class="assertion-params" v-if="assertion.type">
@@ -557,6 +599,27 @@
                               </el-tooltip>
                             </div>
                           </div>
+
+                          <!-- JSON Schema 断言 -->
+                          <div v-else-if="assertion.type === 'json_schema'" class="json-schema-editor">
+                            <el-input
+                              v-model="assertion.expected"
+                              type="textarea"
+                              :rows="8"
+                              :placeholder="$t('apiTesting.interface.jsonSchemaPlaceholder')"
+                              size="small"
+                              class="schema-input"
+                            />
+                            <el-button
+                              size="small"
+                              type="primary"
+                              @click="inferSchemaFromResponse(index)"
+                              :loading="inferSchemaLoading"
+                              class="infer-schema-btn"
+                            >
+                              {{ $t('apiTesting.interface.inferSchema') }}
+                            </el-button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -573,7 +636,7 @@
               </el-tab-pane>
             </template>
 
-            <!-- WebSocket接口专用标签页 -->
+            <!-- WebSocket接口专用标签�?-->
             <template v-else-if="selectedRequest && selectedRequest.request_type === 'WEBSOCKET'">
               <el-tab-pane label="Message" name="message">
                 <div class="message-container">
@@ -660,7 +723,7 @@
             </template>
           </el-tabs>
 
-          <!-- 响应区域 -->
+          <!-- 鍝嶅簲鍖哄煙 -->
           <div v-if="response" class="response-section">
             <div class="response-header">
               <h3>{{ $t('apiTesting.interface.response') }}</h3>
@@ -673,6 +736,31 @@
             </div>
 
             <el-tabs v-model="responseActiveTab">
+              <el-tab-pane v-if="response.request_info" :label="$t('apiTesting.interface.requestInfo')" name="requestInfo">
+                <div class="request-info-section">
+                  <div class="request-info-line">
+                    <el-tag size="small" type="info">{{ response.request_info.method }}</el-tag>
+                    <span class="request-info-url">{{ response.request_info.url }}</span>
+                  </div>
+                  <div v-if="response.request_info.headers && Object.keys(response.request_info.headers).length" class="request-info-block">
+                    <strong>{{ $t('apiTesting.interface.requestHeaders') }}</strong>
+                    <div v-for="(value, key) in response.request_info.headers" :key="key" class="header-row">
+                      <strong>{{ key }}:</strong> {{ value }}
+                    </div>
+                  </div>
+                  <div v-if="response.request_info.params && Object.keys(response.request_info.params).length" class="request-info-block">
+                    <strong>{{ $t('apiTesting.interface.requestParams') }}</strong>
+                    <div v-for="(value, key) in response.request_info.params" :key="key" class="header-row">
+                      <strong>{{ key }}:</strong> {{ value }}
+                    </div>
+                  </div>
+                  <div v-if="response.request_info.body" class="request-info-block">
+                    <strong>{{ $t('apiTesting.interface.requestBody') }}</strong>
+                    <pre class="request-info-body">{{ formatRequestBody(response.request_info.body) }}</pre>
+                  </div>
+                </div>
+              </el-tab-pane>
+
               <el-tab-pane label="Body" name="body">
                 <div class="response-body">
                   <div class="response-actions">
@@ -709,7 +797,7 @@
               <el-tab-pane label="Headers" name="headers">
                 <div class="response-headers">
                   <div v-for="(value, key) in (response.response_data?.headers || {})" :key="key" class="header-row">
-                    <strong>{{ key }}:</strong> {{ value }}
+                    <strong>{{ key }}:</strong> {{ formatHeaderValue(key, value) }}
                   </div>
                 </div>
               </el-tab-pane>
@@ -745,13 +833,37 @@
                   </div>
                 </div>
               </el-tab-pane>
+
+              <el-tab-pane label="提取结果" name="extractors" v-if="response.extractor_results && response.extractor_results.length > 0">
+                <div class="extractor-results">
+                  <el-table :data="response.extractor_results" size="small">
+                    <el-table-column prop="name" label="名称" width="120" />
+                    <el-table-column prop="type" label="类型" width="100" />
+                    <el-table-column prop="source" label="来源" width="100" />
+                    <el-table-column prop="expression" label="表达式" width="150" />
+                    <el-table-column prop="target" label="变量名" width="120" />
+                    <el-table-column prop="value" label="提取值">
+                      <template #default="scope">
+                        <el-tag v-if="scope.row.success" type="success" size="small">{{ scope.row.value }}</el-tag>
+                        <el-tag v-else type="danger" size="small">{{ scope.row.error || '失败' }}</el-tag>
+                      </template>
+                    </el-table-column>
+                  </el-table>
+                  <div v-if="response.extracted_variables && Object.keys(response.extracted_variables).length > 0" class="extracted-variables">
+                    <h4>提取的变量:</h4>
+                    <el-tag v-for="(value, key) in response.extracted_variables" :key="key" class="variable-tag">
+                      {{ key }}: {{ value }}
+                    </el-tag>
+                  </div>
+                </div>
+              </el-tab-pane>
             </el-tabs>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- 创建集合对话框 -->
+    <!-- 创建集合对话�?-->
     <el-dialog v-model="showCreateCollectionDialog" :title="$t('apiTesting.interface.createCollection')" :close-on-click-modal="false" :close-on-press-escape="false" :modal="true" :destroy-on-close="false" width="500px">
       <el-form ref="collectionFormRef" :model="collectionForm" :rules="collectionRules" label-width="100px">
         <el-form-item :label="$t('apiTesting.interface.collectionName')" prop="name">
@@ -778,7 +890,7 @@
       </template>
     </el-dialog>
 
-    <!-- 编辑集合对话框 -->
+    <!-- 编辑集合对话�?-->
     <el-dialog v-model="showEditCollectionDialog" :title="$t('apiTesting.interface.editCollection')" :close-on-click-modal="false" width="500px">
       <el-form ref="editCollectionFormRef" :model="editCollectionForm" :rules="collectionRules" label-width="100px">
         <el-form-item :label="$t('apiTesting.interface.collectionName')" prop="name">
@@ -810,29 +922,53 @@
       <li @click="addRequest">{{ $t('apiTesting.interface.contextMenu.addRequest') }}</li>
       <li @click="addCollection">{{ $t('apiTesting.interface.contextMenu.addSubCollection') }}</li>
       <li @click="editNode">{{ $t('apiTesting.interface.contextMenu.edit') }}</li>
+      <li v-if="rightClickedNode && rightClickedNode.type === 'request'" @click="copyNode">{{ $t('apiTesting.interface.contextMenu.copy') }}</li>
       <li @click="deleteNode">{{ $t('apiTesting.interface.contextMenu.delete') }}</li>
     </ul>
 
-    <!-- 数据工厂选择器 -->
+    <!-- 数据工厂选择�?-->
     <DataFactorySelector
       v-model="showDataFactorySelector"
       @select="handleDataFactorySelect"
     />
 
-    <!-- 批量导入对话框 -->
-    <el-dialog v-model="showBatchImportDialog" :title="$t('apiTesting.interface.batchImport')" :close-on-click-modal="false" :close-on-press-escape="false" :modal="true" :destroy-on-close="false" width="600px">
-      <div class="batch-import-container">
-        <div class="import-instructions">
-          <h4>{{ $t('apiTesting.interface.importInstructions') }}</h4>
-          <ul>
-            <li>{{ $t('apiTesting.interface.importInstruction1') }}</li>
-            <li>{{ $t('apiTesting.interface.importInstruction2') }}</li>
-            <li>{{ $t('apiTesting.interface.importInstruction3') }}</li>
-          </ul>
-        </div>
+    <!-- 批量导入对话�?-->
+    <el-dialog v-model="showBatchImportDialog" :title="$t('apiTesting.interface.batchImport')" :close-on-click-modal="false" :close-on-press-escape="false" width="800px" destroy-on-close>
+      <!-- Step indicator -->
+      <el-steps :active="importStep" simple finish-status="success" style="margin-bottom: 20px;">
+        <el-step :title="$t('apiTesting.interface.importStep1')" />
+        <el-step :title="$t('apiTesting.interface.importStep2')" />
+      </el-steps>
+
+      <!-- Phase 1: Upload & Preview -->
+      <div v-if="importStep === 0">
+        <el-form :model="importOptions" label-width="120px">
+          <el-form-item :label="$t('apiTesting.interface.importFormat')">
+            <el-radio-group v-model="importOptions.importType">
+              <el-radio-button value="postman">{{ $t('apiTesting.interface.importFormatPostman') }}</el-radio-button>
+              <el-radio-button value="har">{{ $t('apiTesting.interface.importFormatHAR') }}</el-radio-button>
+              <el-radio-button value="swagger">{{ $t('apiTesting.interface.importFormatSwagger') }}</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item :label="$t('apiTesting.interface.targetCollection')">
+            <el-select v-model="importOptions.targetCollection" :placeholder="$t('apiTesting.interface.selectCollection')" clearable>
+              <el-option
+                v-for="collection in flatCollections"
+                :key="collection.id"
+                :label="collection.name"
+                :value="collection.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="$t('apiTesting.interface.importMode')">
+            <el-select v-model="importOptions.importMode">
+              <el-option :label="$t('apiTesting.interface.importModeAdd')" value="add" />
+              <el-option :label="$t('apiTesting.interface.importModeSkipExisting')" value="skip_existing" />
+            </el-select>
+          </el-form-item>
+        </el-form>
 
         <div class="file-upload-section">
-          <h4>{{ $t('apiTesting.interface.uploadFile') }}</h4>
           <el-upload
             drag
             action="#"
@@ -848,51 +984,77 @@
             </div>
             <template #tip>
               <div class="el-upload__tip">
-                {{ $t('apiTesting.interface.supportedFormats') }}: JSON
+                {{ $t('apiTesting.interface.supportedFormats') }}: JSON (Postman Collection / HAR / Swagger/OpenAPI)
               </div>
             </template>
           </el-upload>
         </div>
+      </div>
 
-        <div class="import-options" v-if="uploadedFile">
-          <h4>{{ $t('apiTesting.interface.importOptions') }}</h4>
-          <el-form :model="importOptions" label-width="120px">
-            <el-form-item :label="$t('apiTesting.interface.targetCollection')">
-              <el-select v-model="importOptions.targetCollection" :placeholder="$t('apiTesting.interface.selectCollection')" clearable>
-                <el-option
-                  v-for="collection in flatCollections"
-                  :key="collection.id"
-                  :label="collection.name"
-                  :value="collection.id"
-                />
-              </el-select>
-            </el-form-item>
-            <el-form-item :label="$t('apiTesting.interface.importMode')">
-              <el-select v-model="importOptions.importMode" :placeholder="$t('apiTesting.interface.selectImportMode')">
-                <el-option :label="$t('apiTesting.interface.importModeAdd')" value="add" />
-                <el-option :label="$t('apiTesting.interface.importModeReplace')" value="replace" />
-              </el-select>
-            </el-form-item>
-          </el-form>
+      <!-- Phase 2: Preview & Confirm -->
+      <div v-if="importStep === 1">
+        <!-- Stats -->
+        <div class="import-stats" style="margin-bottom: 16px;">
+          <el-descriptions :column="3" border size="small">
+            <el-descriptions-item :label="$t('apiTesting.interface.importTotal')">{{ importPreviewStats.total }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('apiTesting.interface.importValid')">
+              <el-tag type="success" size="small">{{ importPreviewStats.valid }}</el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item :label="$t('apiTesting.interface.importInvalid')">
+              <el-tag type="danger" size="small">{{ importPreviewStats.invalid }}</el-tag>
+            </el-descriptions-item>
+          </el-descriptions>
         </div>
 
-        <div class="import-preview" v-if="importPreviewData.length > 0">
-          <h4>{{ $t('apiTesting.interface.importPreview') }}</h4>
-          <el-table :data="importPreviewData" style="width: 100%">
-            <el-table-column prop="name" :label="$t('apiTesting.interface.interfaceName')" width="200" />
-            <el-table-column prop="method" :label="$t('apiTesting.interface.method')" width="100" />
-            <el-table-column prop="url" :label="$t('apiTesting.interface.url')" show-overflow-tooltip />
-          </el-table>
+        <!-- Errors -->
+        <div v-if="importPreviewStats.errors && importPreviewStats.errors.length > 0" style="margin-bottom: 16px;">
+          <el-alert type="error" :closable="false" :title="$t('apiTesting.interface.importInvalid') + ': ' + importPreviewStats.errors.length">
+            <div v-for="(err, idx) in importPreviewStats.errors" :key="idx" style="font-size: 12px;">{{ err }}</div>
+          </el-alert>
         </div>
+
+        <!-- Preview Table -->
+        <el-table :data="importPreviewData" style="width: 100%" max-height="400">
+          <el-table-column type="selection" width="40" />
+          <el-table-column prop="name" :label="$t('apiTesting.interface.interfaceName')" width="180" show-overflow-tooltip />
+          <el-table-column prop="method" :label="$t('apiTesting.interface.method')" width="80">
+            <template #default="{ row }">
+              <el-tag size="small" :class="row.method?.toLowerCase()">{{ row.method }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="url" :label="$t('apiTesting.interface.url')" show-overflow-tooltip />
+          <el-table-column prop="duplicate" :label="$t('apiTesting.interface.importDuplicate')" width="80">
+            <template #default="{ row }">
+              <el-tag v-if="row.duplicate" type="warning" size="small">{{ $t('apiTesting.interface.importWillSkip') }}</el-tag>
+              <el-tag v-else type="success" size="small">✓</el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+
+      <!-- Import result -->
+      <div v-if="importStep === 2">
+        <el-result :icon="importResult.success ? 'success' : 'error'" :title="importResult.success ? $t('apiTesting.interface.importConfirmSuccess') : $t('apiTesting.interface.importConfirmFailed')">
+          <template #extra>
+            <el-descriptions :column="3" border size="small">
+              <el-descriptions-item :label="$t('apiTesting.interface.importCreated')">{{ importResult.created }}</el-descriptions-item>
+              <el-descriptions-item :label="$t('apiTesting.interface.importSkipped')">{{ importResult.skipped }}</el-descriptions-item>
+              <el-descriptions-item :label="$t('apiTesting.interface.importInvalid')">{{ importResult.failed }}</el-descriptions-item>
+            </el-descriptions>
+          </template>
+        </el-result>
       </div>
 
       <template #footer>
         <el-button @click="closeBatchImportDialog">{{ $t('apiTesting.common.cancel') }}</el-button>
-        <el-button type="primary" @click="startBatchImport" :loading="importing">{{ $t('apiTesting.interface.startImport') }}</el-button>
+        <el-button v-if="importStep === 0" type="primary" @click="doImportPreview" :loading="importing" :disabled="!uploadedFile">{{ $t('apiTesting.interface.importUploadAndPreview') }}</el-button>
+        <el-button v-if="importStep === 1" @click="importStep = 0">{{ $t('apiTesting.common.cancel') }}</el-button>
+        <el-button v-if="importStep === 1" type="primary" @click="doImportConfirm" :loading="importing">{{ $t('apiTesting.interface.importConfirmImport') }}</el-button>
+        <el-button v-if="importStep === 2" type="primary" @click="closeBatchImportDialog">{{ $t('apiTesting.common.close') }}</el-button>
       </template>
     </el-dialog>
 
-    <!-- 变量助手对话框 -->
+    <!-- 变量助手对话�?-->
     <el-dialog
       :close-on-press-escape="false"
       :modal="true"
@@ -933,7 +1095,7 @@
       </el-tabs>
     </el-dialog>
 
-    <!-- CURL导入对话框 -->
+    <!-- CURL导入对话�?-->
     <el-dialog
       v-model="showCurlImportDialog"
       :title="$t('apiTesting.interface.importCurlCommand')"
@@ -952,7 +1114,7 @@
       </template>
     </el-dialog>
 
-    <!-- 代码生成对话框 -->
+    <!-- 代码生成对话�?-->
     <el-dialog
       v-model="showCodeGenerateDialog"
       :title="$t('apiTesting.interface.generateCode')"
@@ -1006,10 +1168,11 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Folder, Document, MagicStick, Search, Close } from '@element-plus/icons-vue'
 import api from '@/utils/api'
+import { formatSensitiveJson, maskSensitiveData } from '@/utils/apiTestingSecurity'
 import KeyValueEditor from './components/KeyValueEditor.vue'
 import DataFactorySelector from '@/components/DataFactorySelector.vue'
 import { RequestModelParser } from '@/utils/requestModel'
@@ -1017,6 +1180,10 @@ import { getVariableFunctions } from '@/api/data-factory'
 import { CodeGenerator } from '@/utils/codeGenerator'
 import { debounce } from 'lodash-es'
 import { useI18n } from 'vue-i18n'
+import { buildApiTestingLocalVariableCategories } from '@/composables/useVariableCategories'
+import EnvironmentSelector from '@/components/EnvironmentSelector.vue'
+import { useAppStore } from '@/stores/app'
+import { useRoute } from 'vue-router'
 
 const { t } = useI18n()
 
@@ -1027,8 +1194,11 @@ const selectedProject = ref(null)
 const collections = ref([])
 const flatCollections = ref([])
 const environments = ref([])
-const selectedEnvironment = ref(null)
+const appStore = useAppStore()
+const selectedEnvironment = computed(() => appStore.globalEnvironmentId)
+const currentProjectId = computed(() => selectedProject.value)
 const selectedRequest = ref(null)
+const selectedCollectionId = ref(null)
 const response = ref(null)
 const sending = ref(false)
 const saving = ref(false)
@@ -1055,7 +1225,7 @@ const treeProps = {
   label: 'name'
 }
 
-// 数据工厂选择器相关
+// 数据工厂选择器相�?
 const showDataFactorySelector = ref(false)
 const showVariableHelper = ref(false)
 const currentEditingField = ref('')
@@ -1076,7 +1246,7 @@ const showCodeGenerateDialog = ref(false)
 const codeLanguage = ref('javascript')
 const generatedCode = ref('')
 
-// WebSocket相关
+// WebSocket鐩稿叧
 const websocketConnectionStatus = ref('disconnected') // disconnected, connecting, connected
 const websocketConnection = ref(null)
 const websocketMessages = ref([]) // WebSocket消息历史记录
@@ -1089,7 +1259,77 @@ const showJsonPathExtractor = ref(false)
 const jsonPathExpression = ref('')
 const jsonPathResult = ref(null)
 
-// Body相关
+// 提取器配置相关
+const showExtractorsPanel = ref(false)
+const requestExtractors = ref([])
+const extractedVariables = ref({})
+const runtimeVariables = ref({})
+
+const runtimeVariablesStorageKey = computed(() => {
+  const projectId = selectedProject.value ?? 'global'
+  const environmentId = selectedEnvironment.value ?? 'none'
+  return `api-testing-runtime-vars:${projectId}:${environmentId}`
+})
+
+const loadRuntimeVariables = () => {
+  try {
+    const stored = sessionStorage.getItem(runtimeVariablesStorageKey.value)
+    runtimeVariables.value = stored ? JSON.parse(stored) : {}
+  } catch (error) {
+    runtimeVariables.value = {}
+  }
+}
+
+const persistRuntimeVariables = () => {
+  try {
+    sessionStorage.setItem(runtimeVariablesStorageKey.value, JSON.stringify(runtimeVariables.value || {}))
+  } catch (error) {
+    console.error('保存运行时变量失败:', error)
+  }
+}
+
+const mergeRuntimeVariables = (variables) => {
+  if (!variables || typeof variables !== 'object' || Array.isArray(variables)) {
+    return
+  }
+  runtimeVariables.value = {
+    ...runtimeVariables.value,
+    ...variables
+  }
+  persistRuntimeVariables()
+}
+
+const extractorTypeOptions = [
+  { value: 'json_path', label: 'JSON Path' },
+  { value: 'header', label: '响应头' },
+  { value: 'status_code', label: '状态码' },
+  { value: 'regex', label: '正则表达式' }
+]
+
+const extractorSourceOptions = [
+  { value: 'body_json', label: '响应JSON' },
+  { value: 'body_text', label: '响应文本' },
+  { value: 'header', label: '响应头' },
+  { value: 'status_code', label: '状态码' }
+]
+
+const addExtractor = () => {
+  requestExtractors.value.push({
+    name: '',
+    type: 'json_path',
+    source: 'body_json',
+    expression: '',
+    target: '',
+    enabled: true,
+    required: false
+  })
+}
+
+const removeExtractor = (index) => {
+  requestExtractors.value.splice(index, 1)
+}
+
+// Body鐩稿叧
 const bodyType = ref('none')
 const rawType = ref('text')
 const formData = ref([])
@@ -1101,11 +1341,16 @@ const availableMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTI
 // 批量导入相关
 const showBatchImportDialog = ref(false)
 const uploadedFile = ref(null)
+const uploadedFileData = ref(null)  // parsed JSON data from file
 const importOptions = ref({
   targetCollection: null,
-  importMode: 'add' // add: 追加, replace: 替换
+  importMode: 'add',
+  importType: 'postman'  // NEW: format selector
 })
+const importStep = ref(0)  // NEW: 0=upload, 1=preview, 2=result
 const importPreviewData = ref([])
+const importPreviewStats = ref({ total: 0, valid: 0, invalid: 0, errors: [] })
+const importResult = ref({ success: false, created: 0, skipped: 0, failed: 0 })
 const importing = ref(false)
 
 const onSearchDebounced = debounce((value) => {
@@ -1125,7 +1370,7 @@ const onSearch = async (value) => {
         keyword: value
       }
     })
-    // 后端可能返回分页格式 { results: [...] } 或直接返回数组
+    // 后端可能返回分页格式 { results: [...] } 或直接返回数�?
     filteredCollections.value = response.data.results || response.data || []
   } catch (error) {
     ElMessage.error('搜索失败')
@@ -1145,6 +1390,7 @@ const onProjectChange = async (projectId) => {
   try {
     await loadCollections(projectId)
     await loadEnvironments(projectId)
+    loadRuntimeVariables()
   } catch (error) {
     ElMessage.error('切换项目失败')
     console.error('切换项目失败:', error)
@@ -1154,12 +1400,13 @@ const onProjectChange = async (projectId) => {
 const loadProjects = async () => {
   try {
     const response = await api.get('/api-testing/projects/')
-    // 后端可能返回分页格式 { results: [...] } 或直接返回数组
+    // 后端可能返回分页格式 { results: [...] } 或直接返回数�?
     projects.value = response.data.results || response.data || []
     if (projects.value.length > 0) {
       selectedProject.value = projects.value[0].id
       await loadCollections(selectedProject.value)
       await loadEnvironments(selectedProject.value)
+      loadRuntimeVariables()
     }
   } catch (error) {
     ElMessage.error('加载项目失败')
@@ -1174,7 +1421,7 @@ const loadCollections = async (projectId) => {
         project: projectId
       }
     })
-    // 后端可能返回分页格式 { results: [...] } 或直接返回数组
+    // 后端可能返回分页格式 { results: [...] } 或直接返回数�?
     const collectionsData = response.data.results || response.data || []
 
     // 构建树形结构
@@ -1196,11 +1443,18 @@ const loadEnvironments = async (projectId) => {
         project: projectId
       }
     })
-    // 后端可能返回分页格式 { results: [...] } 或直接返回数组
+    // 后端可能返回分页格式 { results: [...] } 或直接返回数�?
     environments.value = response.data.results || response.data || []
   } catch (error) {
     ElMessage.error('加载环境失败')
     console.error('加载环境失败:', error)
+  }
+}
+
+const onEnvironmentChange = (envId) => {
+  // 环境变更后刷新运行时变量
+  if (envId && selectedRequest.value) {
+    loadRuntimeVariables(selectedRequest.value, envId)
   }
 }
 
@@ -1254,18 +1508,18 @@ const loadRequests = async () => {
     const response = await api.get('/api-testing/requests/')
     const requests = response.data.results || response.data || []
 
-    // 清空所有集合的子节点（请求）
+    // 清空所有集合的子节点（请求�?
     collections.value.forEach(collection => {
       clearCollectionChildren(collection)
     })
 
-    // 过滤掉之前的未分类接口（type 为 request 且 id 为 null 的项）
+    // 过滤掉之前的未分类接口（type �?request �?id �?null 的项�?
     collections.value = collections.value.filter(item => item.type === 'collection')
 
     // 将请求添加到对应集合中或直接添加到根级别
     requests.forEach(request => {
       if (request.collection) {
-        // 有关联集合的请求，添加到对应集合下
+        // 有关联集合的请求，添加到对应集合�?
         const collection = findCollectionById(collections.value, request.collection)
         if (collection) {
           if (!collection.children) collection.children = []
@@ -1304,6 +1558,11 @@ const flattenCollections = (items, parent = null) => {
 }
 
 const onNodeClick = async (data) => {
+  if (data.type === 'collection') {
+    selectedCollectionId.value = data.id
+    return
+  }
+
   if (data.type === 'request') {
     try {
       const apiResponse = await api.get(`/api-testing/requests/${data.id}/`)
@@ -1312,7 +1571,7 @@ const onNodeClick = async (data) => {
       // 初始化currentHeaders
       currentHeaders.value = requestData.headers || {}
 
-      // 将 params 从字典格式转换为数组格式
+      // �?params 从字典格式转换为数组格式
       if (requestData.params && typeof requestData.params === 'object' && !Array.isArray(requestData.params)) {
         const paramsArray = []
         Object.keys(requestData.params).forEach(key => {
@@ -1329,7 +1588,7 @@ const onNodeClick = async (data) => {
         requestData.params = paramsArray
       }
 
-      // 将 headers 从字典格式转换为数组格式
+      // �?headers 从字典格式转换为数组格式
       if (requestData.headers && typeof requestData.headers === 'object' && !Array.isArray(requestData.headers)) {
         const headersArray = []
         Object.keys(requestData.headers).forEach(key => {
@@ -1346,7 +1605,7 @@ const onNodeClick = async (data) => {
         requestData.headers = headersArray
       }
 
-      // 解析body数据
+      // 瑙ｆ瀽body鏁版嵁
       if (requestData.body && requestData.body.type) {
         if (requestData.body.type === 'json' && requestData.body.data) {
           bodyType.value = 'raw'
@@ -1374,6 +1633,7 @@ const onNodeClick = async (data) => {
       }
 
       response.value = null
+      requestExtractors.value = requestData.extractors || []
       selectedRequest.value = requestData
     } catch (error) {
       ElMessage.error('加载请求失败')
@@ -1400,14 +1660,19 @@ const onNodeCollapse = (node) => {
 
 const createEmptyRequest = () => {
   if (!selectedProject.value) {
-    ElMessage.warning('请先选择项目')
+    ElMessage.warning('Please select a project first')
+    return
+  }
+
+  if (!selectedCollectionId.value) {
+    ElMessage.warning('Please select a collection first')
     return
   }
 
   const newRequest = {
     id: null,
-    collection: null,
-    name: '未命名接口',
+    collection: selectedCollectionId.value,
+    name: 'New API',
     url: '',
     method: 'GET',
     params: {},
@@ -1415,9 +1680,11 @@ const createEmptyRequest = () => {
     pre_request_script: '',
     post_request_script: '',
     assertions: [],
+    extractors: [],
     request_type: 'HTTP'
   }
 
+  requestExtractors.value = []
   selectedRequest.value = newRequest
 }
 
@@ -1455,14 +1722,16 @@ const addRequest = () => {
 
   const parentNode = rightClickedNode.value
   if (!parentNode || parentNode.type !== 'collection') {
-    ElMessage.warning('只能在集合下添加接口')
+    ElMessage.warning('Please choose a collection first')
     return
   }
+
+  selectedCollectionId.value = parentNode.id
 
   const newRequest = {
     id: null,
     collection: parentNode.id,
-    name: '未命名接口',
+    name: 'New API',
     url: '',
     method: 'GET',
     params: {},
@@ -1470,9 +1739,11 @@ const addRequest = () => {
     pre_request_script: '',
     post_request_script: '',
     assertions: [],
+    extractors: [],
     request_type: 'HTTP'
   }
 
+  requestExtractors.value = []
   selectedRequest.value = newRequest
   showContextMenu.value = false
 }
@@ -1482,7 +1753,7 @@ const addCollection = () => {
 
   const parentNode = rightClickedNode.value
   if (!parentNode || parentNode.type !== 'collection') {
-    ElMessage.warning('只能在集合下添加子集合')
+    ElMessage.warning('Please add child collections under a collection')
     return
   }
 
@@ -1496,7 +1767,7 @@ const editNode = () => {
 
   const node = rightClickedNode.value
   if (!node) {
-    ElMessage.warning('无法编辑此节点')
+    ElMessage.warning('Unable to edit this node')
     return
   }
 
@@ -1518,17 +1789,17 @@ const deleteNode = () => {
 
   const node = rightClickedNode.value
   if (!node) {
-    ElMessage.warning('无法删除此节点')
+    ElMessage.warning('Unable to delete this node')
     return
   }
 
   const nodeName = node.name
 
   ElMessageBox.confirm(
-    `确定要删除${node.type === 'collection' ? '集合' : '接口'}「${nodeName}」吗？`,
+    `确定要删�?{node.type === 'collection' ? '集合' : '接口'}�?{nodeName}」吗？`,
     '确认删除',
     {
-      confirmButtonText: '确定',
+      confirmButtonText: '纭畾',
       cancelButtonText: '取消',
       type: 'warning'
     }
@@ -1552,6 +1823,24 @@ const deleteNode = () => {
   })
 }
 
+const copyNode = async () => {
+  if (!rightClickedNode.value || rightClickedNode.value.type !== 'request') {
+    showContextMenu.value = false
+    return
+  }
+  const node = rightClickedNode.value
+  try {
+    await api.post(`/api-testing/requests/${node.id}/copy/`)
+    ElMessage.success(t('apiTesting.interface.copySuccess'))
+    await loadCollections(selectedProject.value)
+    showContextMenu.value = false
+  } catch (error) {
+    ElMessage.error(t('apiTesting.interface.copyFailed'))
+    console.error('Copy failed:', error)
+    showContextMenu.value = false
+  }
+}
+
 const saveCollectionName = async () => {
   if (!editingNodeId.value || !editingNodeName.value.trim()) {
     cancelEdit()
@@ -1560,7 +1849,8 @@ const saveCollectionName = async () => {
 
   try {
     await api.put(`/api-testing/collections/${editingNodeId.value}/`, {
-      name: editingNodeName.value.trim()
+      name: editingNodeName.value.trim(),
+      project: rightClickedNode.value?.project || selectedProject.value
     })
     ElMessage.success('保存成功')
     await loadCollections(selectedProject.value)
@@ -1587,11 +1877,12 @@ const editCollectionForm = reactive({
   id: null,
   name: '',
   description: '',
-  parent: null
+  parent: null,
+  project: null
 })
 
 const collectionRules = {
-  name: [{ required: true, message: '请输入集合名称', trigger: 'blur' }]
+  name: [{ required: true, message: 'Please enter a collection name', trigger: 'blur' }]
 }
 
 const methodClass = computed(() => {
@@ -1622,7 +1913,7 @@ const requestMethod = computed({
   get: () => selectedRequest.value?.method || 'GET',
   set: (value) => {
     if (!selectedRequest.value) {
-      // 如果selectedRequest为null，创建一个新的请求对象
+      // 如果selectedRequest为null，创建一个新的请求对�?
       const newRequest = {
         method: value,
         url: '',
@@ -1660,12 +1951,11 @@ const responseBody = computed(() => {
 
   try {
     if (response.value.response_data.json) {
-      return JSON.stringify(response.value.response_data.json, null, 2)
-    } else {
-      return response.value.response_data.body || ''
+      return formatSensitiveJson(response.value.response_data.json)
     }
+    return formatSensitiveJson(response.value.response_data.body)
   } catch (e) {
-    return response.value.response_data?.body || ''
+    return formatSensitiveJson(response.value.response_data?.body)
   }
 })
 
@@ -1685,18 +1975,26 @@ const convertKeyValueArrayToObject = (input) => {
   return obj
 }
 
+// HTML 转义：先转义再高亮，避免响应体（可能被测接口控制）注入脚本造成反射型 XSS
+const escapeHtml = (str) =>
+  String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+
 const highlightedResponseBody = computed(() => {
   if (!responseBody.value) return ''
 
   try {
-    // 简单的 JSON 语法高亮
-    return responseBody.value
+    // 先转义 HTML，再做 JSON 语法高亮（高亮仅插入受控的 <span> 标签）
+    const escaped = escapeHtml(responseBody.value)
+    return escaped
       .replace(/"([^"]+)"\s*:/g, '<span style="color: #268bd2;">"$1"</span>:')
       .replace(/:\s*"([^"]+)"/g, ': <span style="color: #2aa198;">"$1"</span>')
       .replace(/:\s*(true|false|null)/g, ': <span style="color: #cb4b16;">$1</span>')
       .replace(/:\s*([0-9]+(\.[0-9]+)?)/g, ': <span style="color: #d33682;">$1</span>')
   } catch (e) {
-    return responseBody.value
+    return escapeHtml(responseBody.value || '')
   }
 })
 
@@ -1719,7 +2017,7 @@ const sendRequest = async () => {
     // 发送请求前先自动保存当前的修改
     // await saveRequest()
 
-    // 准备请求体数据
+    // 准备请求体数�?
     let bodyData = {}
     if (hasBody.value) {
       if (bodyType.value === 'none') {
@@ -1766,7 +2064,9 @@ const sendRequest = async () => {
       method: selectedRequest.value.method,
       params: convertKeyValueArrayToObject(selectedRequest.value.params || []),
       headers: selectedRequest.value.headers,
-      environment_id: selectedEnvironment.value
+      environment_id: selectedEnvironment.value,
+      extractors: requestExtractors.value.filter(e => e.enabled && e.target && e.expression),
+      runtime_variables: runtimeVariables.value
     }
     
     // 对于GET请求，不发送body字段
@@ -1776,7 +2076,12 @@ const sendRequest = async () => {
 
     const apiResponse = await api.post(`/api-testing/requests/${selectedRequest.value.id}/execute/`, requestData)
     response.value = apiResponse.data
-
+    
+    if (apiResponse.data.extracted_variables) {
+      extractedVariables.value = apiResponse.data.extracted_variables
+      mergeRuntimeVariables(apiResponse.data.extracted_variables)
+    }
+    
     ElMessage.success('请求成功')
   } catch (error) {
     ElMessage.error('请求失败')
@@ -1802,7 +2107,7 @@ const saveRequest = async () => {
   try {
     saving.value = true
 
-    // 准备保存的数据
+    // 准备保存的数�?
     let bodyData = {}
 
     if (hasBody.value) {
@@ -1845,7 +2150,7 @@ const saveRequest = async () => {
       }
     }
 
-    // 直接从KeyValueEditor组件获取当前headers（完整数组格式）
+    // 鐩存帴浠嶬eyValueEditor缁勪欢鑾峰彇褰撳墠headers锛堝畬鏁存暟缁勬牸寮忥級
     let finalHeaders = []
     if (headersEditorRef.value) {
       const rows = headersEditorRef.value.rows || []
@@ -1866,7 +2171,8 @@ const saveRequest = async () => {
     const requestData = {
       ...selectedRequest.value,
       params: Array.isArray(selectedRequest.value.params) ? convertKeyValueArrayToObject(selectedRequest.value.params || []) : selectedRequest.value.params,
-      headers: finalHeaders
+      headers: finalHeaders,
+      extractors: requestExtractors.value
     }
     
     // 对于GET请求，不包含body字段
@@ -1882,6 +2188,7 @@ const saveRequest = async () => {
     }
 
     selectedRequest.value = response.data
+    requestExtractors.value = response.data.extractors || []
     await loadCollections(selectedProject.value)
     ElMessage.success('保存成功')
   } catch (error) {
@@ -1952,8 +2259,36 @@ const addAssertion = () => {
   })
 }
 
+const inferSchemaLoading = ref(false)
+
+const inferSchemaFromResponse = async (assertionIndex) => {
+  if (!response.value || !response.value.response_data) {
+    ElMessage.warning(t('apiTesting.interface.inferSchemaNoResponse'))
+    return
+  }
+  inferSchemaLoading.value = true
+  try {
+    const bodyData = response.value.response_data.json || response.value.response_data.body
+    if (!bodyData) {
+      ElMessage.warning(t('apiTesting.interface.inferSchemaNoResponse'))
+      return
+    }
+    const res = await api.post('/api-testing/requests/infer-schema/', { response_data: bodyData })
+    const schema = res.data.schema
+    if (schema) {
+      selectedRequest.value.assertions[assertionIndex].expected = JSON.stringify(schema, null, 2)
+      ElMessage.success(t('apiTesting.interface.inferSchemaSuccess'))
+    }
+  } catch (error) {
+    ElMessage.error(t('apiTesting.interface.inferSchemaFailed'))
+  } finally {
+    inferSchemaLoading.value = false
+  }
+}
+
 const removeAssertion = (index) => {
   if (!selectedRequest.value || !selectedRequest.value.assertions) return
+
 
   selectedRequest.value.assertions.splice(index, 1)
 }
@@ -1984,16 +2319,16 @@ const formatResponse = () => {
     if (response.value.response_data.json) {
       response.value.response_data.json = JSON.parse(JSON.stringify(response.value.response_data.json))
     }
-    ElMessage.success('格式化成功')
+    ElMessage.success('Formatted successfully')
   } catch (e) {
-    ElMessage.error('格式化失败')
+    ElMessage.error('Format failed')
   }
 }
 
 const copyResponse = () => {
   if (responseBody.value) {
     navigator.clipboard.writeText(responseBody.value)
-    ElMessage.success('已复制到剪贴板')
+    ElMessage.success('Copied to clipboard')
   }
 }
 
@@ -2008,7 +2343,7 @@ const evaluateJsonPath = () => {
     const json = response.value.response_data.json
     let result = json
 
-    // 解析JSONPath表达式
+    // 瑙ｆ瀽JSONPath琛ㄨ揪寮?
     const parts = jsonPathExpression.value.split('.').filter(p => p)
 
     for (const part of parts) {
@@ -2024,29 +2359,33 @@ const evaluateJsonPath = () => {
       }
     }
 
-    jsonPathResult.value = JSON.stringify(result, null, 2)
+    jsonPathResult.value = formatSensitiveJson(result)
   } catch (e) {
-    jsonPathResult.value = 'JSONPath表达式错误'
+    jsonPathResult.value = 'Invalid JSONPath expression'
   }
 }
 
 const copyJsonPathResult = () => {
   if (jsonPathResult.value) {
     navigator.clipboard.writeText(jsonPathResult.value)
-    ElMessage.success('已复制到剪贴板')
+    ElMessage.success('Copied to clipboard')
   }
+}
+
+const formatHeaderValue = (key, value) => {
+  return formatAssertionValue(maskSensitiveData(value, key))
 }
 
 const formatAssertionValue = (value) => {
   if (typeof value === 'object' && value !== null) {
-    return JSON.stringify(value, null, 2)
+    return formatSensitiveJson(value)
   }
   return value
 }
 
 const createCollection = async () => {
   if (!collectionForm.name.trim()) {
-    ElMessage.warning('请输入集合名称')
+    ElMessage.warning('Please enter a collection name')
     return
   }
 
@@ -2069,7 +2408,7 @@ const createCollection = async () => {
 
 const updateCollection = async () => {
   if (!editCollectionForm.name.trim()) {
-    ElMessage.warning('请输入集合名称')
+    ElMessage.warning('Please enter a collection name')
     return
   }
 
@@ -2085,7 +2424,7 @@ const updateCollection = async () => {
 }
 
 const importCurl = () => {
-  // 清空上次的 curl 命令
+  // 娓呯┖涓婃鐨?curl 鍛戒护
   curlCommand.value = ''
   showCurlImportDialog.value = true
 }
@@ -2098,18 +2437,22 @@ const parseAndImportCurl = async () => {
 
   try {
     const requestModel = await RequestModelParser.parseCurl(curlCommand.value)
+    if (!requestModel) {
+      ElMessage.error('CURL 解析失败，请检查命令格式')
+      return
+    }
 
     if (!selectedRequest.value) {
       createEmptyRequest()
     }
 
-    // 回填基本字段
+    // 鍥炲～鍩烘湰瀛楁
     selectedRequest.value.method = requestModel.method
     selectedRequest.value.url = requestModel.baseURL + requestModel.path
     selectedRequest.value.headers = requestModel.headers
     selectedRequest.value.params = requestModel.query
 
-    // 回填 body 相关字段
+    // 鍥炲～ body 鐩稿叧瀛楁
     if (requestModel.body.mode !== 'none') {
       if (requestModel.body.mode === 'json') {
         bodyType.value = 'raw'
@@ -2136,12 +2479,12 @@ const parseAndImportCurl = async () => {
   }
 }
 
-// 辅助函数：将对象格式转换为数组格式
+// 辅助函数：将对象格式转换为数组格�?
 const convertToArrayFormat = (data) => {
   if (!data) return []
   // 如果已经是数组格式，直接返回
   if (Array.isArray(data)) return data
-  // 如果是对象格式，转换为数组格式
+  // 如果是对象格式，转换为数组格�?
   if (typeof data === 'object') {
     return Object.entries(data).map(([key, value]) => ({
       key,
@@ -2185,7 +2528,7 @@ const exportRequest = () => {
 
     const curlCommand = RequestModelParser.toCurl(requestModel)
     navigator.clipboard.writeText(curlCommand)
-    ElMessage.success('已复制到剪贴板')
+    ElMessage.success('Copied to clipboard')
   } catch (error) {
     ElMessage.error('导出失败')
     console.error('导出失败:', error)
@@ -2201,10 +2544,10 @@ const generateCode = async (language) => {
   }
 
   try {
-    // 更新语言选择器的值
+    // 更新语言选择器的�?
     codeLanguage.value = language
 
-    // 构建完整的 requestModel 对象
+    // 鏋勫缓瀹屾暣鐨?requestModel 瀵硅薄
     let bodyMode = 'none'
 
     if (bodyType.value === 'raw') {
@@ -2217,7 +2560,7 @@ const generateCode = async (language) => {
       bodyMode = 'binary'
     }
 
-    // 解析 URL 获取 baseURL 和 path
+    // 瑙ｆ瀽 URL 鑾峰彇 baseURL 鍜?path
     let baseURL = ''
     let path = ''
     try {
@@ -2225,11 +2568,11 @@ const generateCode = async (language) => {
       baseURL = `${url.protocol}//${url.host}`
       path = url.pathname
     } catch (error) {
-      // 如果 URL 解析失败，使用整个 URL 作为 path
+      // 如果 URL 解析失败，使用整�?URL 作为 path
       path = selectedRequest.value.url
     }
 
-    // 构建完整的 requestModel 对象
+    // 鏋勫缓瀹屾暣鐨?requestModel 瀵硅薄
     const requestModel = {
       method: selectedRequest.value.method || 'GET',
       baseURL: baseURL,
@@ -2258,7 +2601,7 @@ const generateCode = async (language) => {
 const copyGeneratedCode = () => {
   if (generatedCode.value) {
     navigator.clipboard.writeText(generatedCode.value)
-    ElMessage.success('已复制到剪贴板')
+    ElMessage.success('Copied to clipboard')
   }
 }
 
@@ -2275,9 +2618,9 @@ const toggleWebSocketConnection = async () => {
       websocketConnection.value = null
     }
     websocketConnectionStatus.value = 'disconnected'
-    ElMessage.success('WebSocket连接已关闭')
+    ElMessage.success('WebSocket connection closed')
   } else {
-    // 建立连接
+    // 寤虹珛杩炴帴
     try {
       websocketConnectionStatus.value = 'connecting'
       const wsUrl = selectedRequest.value.url.replace('http://', 'ws://').replace('https://', 'wss://')
@@ -2307,7 +2650,7 @@ const toggleWebSocketConnection = async () => {
         websocketConnection.value = null
         websocketMessages.value.push({
           type: 'info',
-          content: 'WebSocket连接已关闭',
+          content: 'WebSocket connection closed',
           timestamp: new Date().toLocaleString()
         })
       }
@@ -2337,7 +2680,7 @@ const sendWebSocketMessage = () => {
   }
 
   if (websocketMessageType.value === 'binary' && !websocketBinaryFile.value) {
-    ElMessage.warning('请选择要发送的二进制文件')
+    ElMessage.warning('Please select a binary file to send')
     return
   }
 
@@ -2359,8 +2702,8 @@ const sendWebSocketMessage = () => {
       websocketMessageContent.value = ''
     }
   } catch (error) {
-    ElMessage.error('发送消息失败')
-    console.error('发送消息失败:', error)
+    ElMessage.error('Failed to send message')
+    console.error('发送消息失�?', error)
   }
 }
 
@@ -2397,6 +2740,13 @@ const formatJson = (str) => {
   } catch (e) {
     return str
   }
+}
+
+const formatRequestBody = (body) => {
+  if (typeof body === 'object' && body !== null) {
+    return JSON.stringify(body, null, 2)
+  }
+  return formatJson(body)
 }
 
 const openDataFactorySelectorForBody = (field) => {
@@ -2447,11 +2797,11 @@ const insertVariable = (variable) => {
       const example = variable.example
 
       if (currentEditingField.value === 'rawBody') {
-        // 在光标位置插入变量
+        // 在光标位置插入变�?
         insertTextAtCursor(rawBodyInputRef, example)
       } else if (currentEditingField.value === 'pre_request_script') {
-        // 对于脚本字段，暂时保持追加到末尾的行为
-        // （如果需要光标插入，需要为脚本编辑器添加ref并实现类似逻辑）
+        // 对于脚本字段，暂时保持追加到末尾的行�?
+        // （如果需要光标插入，需要为脚本编辑器添加ref并实现类似逻辑�?
         const currentValue = selectedRequest.value.pre_request_script || ''
         selectedRequest.value.pre_request_script = currentValue + example
       } else if (currentEditingField.value === 'post_request_script') {
@@ -2459,7 +2809,7 @@ const insertVariable = (variable) => {
         selectedRequest.value.post_request_script = currentValue + example
       }
 
-      ElMessage.success(`已插入变量: ${variable.name}`)
+      ElMessage.success(`已插入变�? ${variable.name}`)
       showVariableHelper.value = false
     } else if (currentAssertion.value && currentAssertionField.value) {
       const example = variable.example
@@ -2472,7 +2822,7 @@ const insertVariable = (variable) => {
         currentAssertion.value[field] = currentValue + example
       }
 
-      ElMessage.success(`已插入变量: ${variable.name}`)
+      ElMessage.success(`已插入变�? ${variable.name}`)
       showVariableHelper.value = false
     }
   }
@@ -2500,7 +2850,7 @@ const handleDataFactorySelect = (record) => {
         break
       }
     }
-    // 如果没有找到可能的结果字段，将整个对象转为JSON字符串
+    // 如果没有找到可能的结果字段，将整个对象转为JSON字符�?
     if (!foundResult) {
       valueToSet = JSON.stringify(record.output_data)
     }
@@ -2521,14 +2871,14 @@ const handleDataFactorySelect = (record) => {
   // 如果是Body字段
   else if (currentBodyField.value) {
     if (currentBodyField.value === 'rawBody') {
-      // 在光标位置插入文本
+      // 在光标位置插入文�?
       insertTextAtCursor(rawBodyInputRef, valueToSet)
     }
     ElMessage.success(`已引用数据工厂数据到Body: ${record.tool_name}`)
   }
-  // 如果是脚本字段
+  // 如果是脚本字�?
   else if (currentScriptField.value && selectedRequest.value) {
-    // 将值插入到脚本中
+    // 将值插入到脚本�?
     const insertText = `\n// 来自数据工厂: ${record.tool_name}\nconst ${record.tool_name.replace(/\s+/g, '_')} = ${JSON.stringify(valueToSet)}\n`
     const currentValue = selectedRequest.value[currentScriptField.value] || ''
     selectedRequest.value[currentScriptField.value] = currentValue + insertText
@@ -2578,7 +2928,7 @@ const insertTextAtCursor = (inputRef, textToInsert) => {
 const loadVariableFunctions = async () => {
   try {
     loading.value = true
-    console.log('开始加载变量函数...')
+    console.log('开始加载变量函�?..')
     const apiResponse = await getVariableFunctions()
     console.log('变量函数响应:', apiResponse)
     console.log('变量函数响应.data:', apiResponse.data)
@@ -2589,13 +2939,13 @@ const loadVariableFunctions = async () => {
     // 检查不同可能的数据结构
     if (apiResponse && apiResponse.data) {
       if (Array.isArray(apiResponse.data)) {
-        // 后端返回的是数组，直接使用
+        // 后端返回的是数组，直接使�?
         functionsData = apiResponse.data
       } else if (apiResponse.data.functions) {
         // 如果data中有functions字段，使用它
         functionsData = apiResponse.data.functions
       } else if (typeof apiResponse.data === 'object') {
-        // 如果data是对象但没有functions字段，假设整个对象就是按分类组织的函数
+        // 如果data是对象但没有functions字段，假设整个对象就是按分类组织的函�?
         functionsData = apiResponse.data
       }
     }
@@ -2604,30 +2954,30 @@ const loadVariableFunctions = async () => {
       const groupedFunctions = functionsData
       console.log('处理后的 groupedFunctions:', groupedFunctions)
 
-      // 后端已经按分类分组了，直接转换为标签页所需的格式
+      // 后端已经按分类分组了，直接转换为标签页所需的格�?
       if (typeof groupedFunctions === 'object' && !Array.isArray(groupedFunctions)) {
         variableCategories.value = Object.entries(groupedFunctions).map(([label, variables]) => ({
           label,
           variables
         }))
       } else if (Array.isArray(groupedFunctions)) {
-        // 如果是数组，按分类分组
+        // 如果是数组，按分类分�?
         const grouped = {}
         
-        // 创建分类名称映射表
+        // 创建分类名称映射�?
         const categoryMapping = {
-          '随机数': t('apiTesting.component.keyValueEditor.categories.randomNumber'),
+          'Random Number': t('apiTesting.component.keyValueEditor.categories.randomNumber'),
           '测试数据': t('apiTesting.component.keyValueEditor.categories.testData'),
-          '字符串': t('apiTesting.component.keyValueEditor.categories.string'),
+          'String': t('apiTesting.component.keyValueEditor.categories.string'),
           '编码转换': t('apiTesting.component.keyValueEditor.categories.encodingConversion'),
           '加密': t('apiTesting.component.keyValueEditor.categories.encryption'),
-          '时间日期': t('apiTesting.component.keyValueEditor.categories.datetime'),
+          '鏃堕棿鏃ユ湡': t('apiTesting.component.keyValueEditor.categories.datetime'),
           'Crontab': t('apiTesting.component.keyValueEditor.categories.crontab'),
-          '未分类': t('apiTesting.component.keyValueEditor.categories.uncategorized')
+          'Uncategorized': t('apiTesting.component.keyValueEditor.categories.uncategorized')
         }
         
         groupedFunctions.forEach(func => {
-          const rawCategory = func.category || '未分类'
+          const rawCategory = func.category || 'Uncategorized'
           // 使用映射表获取正确的分类名称
           const category = categoryMapping[rawCategory] || rawCategory
           if (!grouped[category]) {
@@ -2636,7 +2986,7 @@ const loadVariableFunctions = async () => {
           grouped[category].push(func)
         })
         
-        // 定义固定的分类顺序 ['随机数', '测试数据', '字符串', '编码转换', '加密', '时间日期', 'Crontab', '未分类']
+        // Fixed category order: Random Number, Test Data, String, Encoding Conversion, Encryption, Datetime, Crontab, Uncategorized
         const categoryOrder = [
           t('apiTesting.component.keyValueEditor.categories.randomNumber'),
           t('apiTesting.component.keyValueEditor.categories.testData'),
@@ -2648,7 +2998,7 @@ const loadVariableFunctions = async () => {
           t('apiTesting.component.keyValueEditor.categories.uncategorized')
         ]
         
-        // 按固定顺序构建分类列表
+        // 按固定顺序构建分类列�?
         const orderedCategories = []
         categoryOrder.forEach(category => {
           if (grouped[category]) {
@@ -2660,7 +3010,7 @@ const loadVariableFunctions = async () => {
           }
         })
         
-        // 添加剩余的分类（如果有）
+        // 娣诲姞鍓╀綑鐨勫垎绫伙紙濡傛灉鏈夛級
         Object.entries(grouped).forEach(([label, variables]) => {
           orderedCategories.push({
             label,
@@ -2671,25 +3021,52 @@ const loadVariableFunctions = async () => {
         variableCategories.value = orderedCategories
       }
 
-      console.log('最终变量分类:', variableCategories.value)
+      console.log('最终变量分�?', variableCategories.value)
     } else {
-      console.error('响应数据格式错误，无法找到函数数据')
-      console.error('完整响应:', apiResponse)
+      console.error('Invalid response format, failed to find variable functions')
+      console.error('瀹屾暣鍝嶅簲:', apiResponse)
     }
   } catch (error) {
     console.error('加载变量函数失败:', error)
-    ElMessage.error('加载变量函数失败，使用本地数据')
-    // 加载失败时使用本地变量分类数据
-    useLocalVariableCategories()
+    ElMessage.error('Failed to load variable functions, using local fallback')
+    // 加载失败时使用本地变量分类数�?
+    variableCategories.value = buildApiTestingLocalVariableCategories(t)
   } finally {
     loading.value = false
   }
 }
 
 // 生命周期钩子
+watch([selectedProject, selectedEnvironment], () => {
+  loadRuntimeVariables()
+}, { immediate: true })
+
 onMounted(async () => {
   await loadProjects()
   await loadVariableFunctions()
+
+  // 深链支持（Phase 2）：流水线详情「在接口自动化中查看」跳转时，
+  // 自动选中目标项目与集合，无需手动切换即可看到数据。
+  const route = useRoute()
+  const pid = route?.query?.projectId
+  if (pid) {
+    try {
+      const pidNum = Number(pid)
+      if (projects.value.some(p => p.id === pidNum)) {
+        selectedProject.value = pidNum
+        await onProjectChange(pidNum)
+        const cid = route?.query?.collectionId
+        if (cid) {
+          selectedCollectionId.value = Number(cid)
+          expandedKeys.value = [Number(cid)]
+          await nextTick()
+          treeRef.value?.setCurrentKey?.(Number(cid))
+        }
+      }
+    } catch (e) {
+      // 深链失败不影响正常使用
+    }
+  }
 
   // 添加全局点击事件监听器，用于隐藏右键菜单
   document.addEventListener('click', handleGlobalClick)
@@ -2697,12 +3074,18 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  // 移除全局点击事件监听器
+  // 移除全局点击事件监听
   document.removeEventListener('click', handleGlobalClick)
   document.removeEventListener('contextmenu', handleGlobalClick)
+  // 关闭未释放的 WebSocket 连接，避免路由切换后连接残留（review P2-9）
+  if (websocketConnection.value && websocketConnectionStatus.value === 'connected') {
+    websocketConnection.value.close()
+    websocketConnection.value = null
+    websocketConnectionStatus.value = 'disconnected'
+  }
 })
 
-// 处理全局点击事件，隐藏右键菜单
+// 处理全局点击事件，隐藏右键菜�?
 const handleGlobalClick = (event) => {
   // 当显示右键菜单时，点击任何地方（除了菜单本身）都应该隐藏菜单
   if (showContextMenu.value) {
@@ -2715,235 +3098,96 @@ const handleGlobalClick = (event) => {
 
 // 批量导入相关函数
 const openBatchImportDialog = () => {
-  // 重置所有导入相关的变量
   uploadedFile.value = null
+  uploadedFileData.value = null
   importOptions.value = {
     targetCollection: null,
-    importMode: 'add'
+    importMode: 'add',
+    importType: 'postman'
   }
+  importStep.value = 0
   importPreviewData.value = []
+  importPreviewStats.value = { total: 0, valid: 0, invalid: 0, errors: [] }
+  importResult.value = { success: false, created: 0, skipped: 0, failed: 0 }
   showBatchImportDialog.value = true
 }
 
 const handleFileUpload = (file) => {
   uploadedFile.value = file
-  // 读取文件内容并解析
   const reader = new FileReader()
   reader.onload = (e) => {
     try {
-      const fileContent = e.target.result
-      const jsonData = JSON.parse(fileContent)
-      
-      // 自动识别文件格式并解析
-      const parsedRequests = parseImportFile(jsonData)
-      importPreviewData.value = parsedRequests
-      
-      ElMessage.success('文件解析成功，共识别到 ' + parsedRequests.length + ' 个接口')
+      uploadedFileData.value = JSON.parse(e.target.result)
     } catch (error) {
-      ElMessage.error('文件解析失败，请检查文件格式')
-      console.error('文件解析失败:', error)
+      ElMessage.error('JSON 文件解析失败')
+      uploadedFile.value = null
+      uploadedFileData.value = null
     }
-  }
-  reader.onerror = () => {
-    ElMessage.error('文件读取失败')
   }
   reader.readAsText(file.raw)
 }
 
 const handleFileRemove = () => {
   uploadedFile.value = null
-  importPreviewData.value = []
+  uploadedFileData.value = null
 }
 
-const parseImportFile = (jsonData) => {
-  // 自动识别文件格式
-  if (jsonData.swagger || jsonData.openapi) {
-    // Swagger/OpenAPI格式
-    return parseSwagger(jsonData)
-  } else if (jsonData.info && jsonData.item) {
-    // Postman格式
-    return parsePostman(jsonData)
-  } else {
-    throw new Error('不支持的文件格式')
-  }
-}
-
-const parseSwagger = (swaggerData) => {
-  const requests = []
-  
-  // 提取基本信息
-  const basePath = swaggerData.basePath || ''
-  const schemes = swaggerData.schemes || ['http']
-  const host = swaggerData.host || 'localhost'
-  const baseURL = `${schemes[0]}://${host}${basePath}`
-  
-  // 遍历路径
-  const paths = swaggerData.paths || {}
-  Object.entries(paths).forEach(([path, pathItem]) => {
-    // 遍历HTTP方法
-    Object.entries(pathItem).forEach(([method, operation]) => {
-      if (['get', 'post', 'put', 'patch', 'delete', 'head', 'options'].includes(method)) {
-        // 解析参数
-        const params = {}
-        const headers = {}
-        
-        if (operation.parameters) {
-          operation.parameters.forEach(param => {
-            if (param.in === 'query') {
-              params[param.name] = param.default || ''
-            } else if (param.in === 'header') {
-              headers[param.name] = param.default || ''
-            }
-          })
-        }
-        
-        // 解析请求体
-        let body = { type: 'none', data: {} }
-        if (operation.requestBody) {
-          body = {
-            type: 'json',
-            data: {}
-          }
-        }
-        
-        requests.push({
-          name: operation.summary || operation.description || path,
-          method: method.toUpperCase(),
-          url: `${baseURL}${path}`,
-          description: operation.description,
-          headers: headers,
-          params: params,
-          body: body,
-          parameters: operation.parameters || [],
-          responses: operation.responses || {}
-        })
-      }
-    })
-  })
-  
-  return requests
-}
-
-const parsePostman = (postmanData) => {
-  const requests = []
-  
-  // 递归遍历Postman集合
-  const traverseItems = (items) => {
-    items.forEach(item => {
-      if (item.item) {
-        // 文件夹
-        traverseItems(item.item)
-      } else if (item.request) {
-        // 请求
-        let url = ''
-        const params = {}
-        const headers = {}
-        
-        if (typeof item.request.url === 'string') {
-          url = item.request.url
-        } else if (item.request.url.raw) {
-          url = item.request.url.raw
-        } else if (item.request.url.host && item.request.url.path) {
-          const protocol = item.request.url.protocol || 'http'
-          const host = Array.isArray(item.request.url.host) ? item.request.url.host.join('.') : item.request.url.host
-          const path = Array.isArray(item.request.url.path) ? item.request.url.path.join('/') : item.request.url.path
-          url = `${protocol}://${host}/${path}`
-          
-          // 解析query参数
-          if (item.request.url.query) {
-            item.request.url.query.forEach(param => {
-              params[param.key] = param.value || ''
-            })
-          }
-        }
-        
-        // 解析headers
-        if (item.request.header) {
-          item.request.header.forEach(header => {
-            if (header.key && header.value && !header.disabled) {
-              headers[header.key] = header.value
-            }
-          })
-        }
-        
-        // 解析请求体
-        let body = { type: 'none', data: {} }
-        if (item.request.body) {
-          if (item.request.body.mode === 'raw') {
-            body = {
-              type: 'json',
-              data: item.request.body.raw ? JSON.parse(item.request.body.raw) : {}
-            }
-          } else if (item.request.body.mode === 'formdata' || item.request.body.mode === 'urlencoded') {
-            body = {
-              type: 'form',
-              data: {}
-            }
-            if (item.request.body[item.request.body.mode]) {
-              item.request.body[item.request.body.mode].forEach(param => {
-                if (!param.disabled) {
-                  body.data[param.key] = param.value || ''
-                }
-              })
-            }
-          }
-        }
-        
-        requests.push({
-          name: item.name,
-          method: item.request.method,
-          url: url,
-          description: item.description,
-          headers: headers,
-          params: params,
-          body: body
-        })
-      }
-    })
-  }
-  
-  if (postmanData.item) {
-    traverseItems(postmanData.item)
-  }
-  
-  return requests
-}
-
-
-
-const startBatchImport = async () => {
-  if (!uploadedFile.value) {
+const doImportPreview = async () => {
+  if (!uploadedFileData.value) {
     ElMessage.warning('请先上传文件')
     return
   }
-  
-  if (importPreviewData.value.length === 0) {
-    ElMessage.warning('没有可导入的接口')
-    return
-  }
-  
+
   importing.value = true
-  
   try {
-    const importData = {
+    const response = await api.post('/api-testing/requests/import-preview/', {
       project_id: selectedProject.value,
       collection_id: importOptions.value.targetCollection,
+      import_type: importOptions.value.importType,
       import_mode: importOptions.value.importMode,
-      requests: importPreviewData.value
+      data: uploadedFileData.value,
+      options: importOptions.value.importType === 'har' ? { filter_domain: '' } : {},
+    })
+
+    const data = response.data
+    importPreviewData.value = data.preview || []
+    importPreviewStats.value = {
+      total: data.total || 0,
+      valid: data.valid || 0,
+      invalid: data.invalid || 0,
+      errors: data.errors || [],
     }
-    
-    // 调用后端API进行批量导入
-    const response = await api.post('/api-testing/requests/import-batch/', importData)
-    
-    ElMessage.success('批量导入成功，共导入 ' + response.data.imported_count + ' 个接口')
-    
-    // 重新加载集合和接口
-    await loadCollections()
-    
-    closeBatchImportDialog()
+    importStep.value = 1  // move to preview phase
   } catch (error) {
-    ElMessage.error('批量导入失败: ' + (error.response?.data?.detail || error.message))
-    console.error('批量导入失败:', error)
+    ElMessage.error('预览失败: ' + (error.response?.data?.error || error.message))
+  } finally {
+    importing.value = false
+  }
+}
+
+const doImportConfirm = async () => {
+  if (importPreviewData.value.length === 0) {
+    ElMessage.warning('没有可导入的数据')
+    return
+  }
+
+  importing.value = true
+  try {
+    const response = await api.post('/api-testing/requests/import-batch/', {
+      project_id: selectedProject.value,
+      collection_id: importOptions.value.targetCollection,
+      import_type: importOptions.value.importType,
+      import_mode: importOptions.value.importMode,
+      preview_data: importPreviewData.value,
+    })
+
+    importResult.value = response.data
+    importStep.value = 2  // move to result phase
+
+    // Reload collections
+    await loadCollections()
+  } catch (error) {
+    ElMessage.error('导入失败: ' + (error.response?.data?.error || error.message))
   } finally {
     importing.value = false
   }
@@ -2952,38 +3196,19 @@ const startBatchImport = async () => {
 const closeBatchImportDialog = () => {
   showBatchImportDialog.value = false
   uploadedFile.value = null
+  uploadedFileData.value = null
   importPreviewData.value = []
+  importPreviewStats.value = { total: 0, valid: 0, invalid: 0, errors: [] }
+  importResult.value = { success: false, created: 0, skipped: 0, failed: 0 }
+  importStep.value = 0
   importOptions.value = {
     targetCollection: null,
-    importMode: 'add'
+    importMode: 'add',
+    importType: 'postman'
   }
 }
 
-// 使用本地变量分类数据
-const useLocalVariableCategories = () => {
-  variableCategories.value = [
-    {
-      label: t('apiTesting.component.keyValueEditor.categories.randomNumber'),
-      variables: [
-        { name: 'random_int', syntax: '${random_int(min, max, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomInt'), example: '${random_int(100, 999, 1)}' },
-        { name: 'random_float', syntax: '${random_float(min, max, precision, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomFloat'), example: '${random_float(0, 1, 2, 1)}' },
-        { name: 'random_boolean', syntax: '${random_boolean(count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomBoolean'), example: '${random_boolean(1)}' },
-        { name: 'random_date', syntax: '${random_date(start_date, end_date, count, date_format)}', desc: t('apiTesting.component.keyValueEditor.variables.randomDate'), example: '${random_date(2024-01-01, 2024-12-31, 1, %Y-%m-%d)}' }
-      ]
-    },
-    {
-      label: t('apiTesting.component.keyValueEditor.categories.randomString'),
-      variables: [
-        { name: 'random_string', syntax: '${random_string(length, char_type, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomString'), example: '${random_string(8, all, 1)}' },
-        { name: 'random_uuid', syntax: '${random_uuid(version, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomUuid'), example: '${random_uuid(4, 1)}' },
-        { name: 'random_mac_address', syntax: '${random_mac_address(separator, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomMacAddress'), example: '${random_mac_address(:, 1)}' },
-        { name: 'random_ip_address', syntax: '${random_ip_address(ip_version, count)}', desc: t('apiTesting.component.keyValueEditor.variables.randomIpAddress'), example: '${random_ip_address(4, 1)}' },
-        { name: 'random_sequence', syntax: '${random_sequence(sequence, count, unique)}', desc: t('apiTesting.component.keyValueEditor.variables.randomSequence'), example: '${random_sequence([a,b,c], 1, false)}' }
-      ]
-    }
-  ]
-  console.log('使用本地变量分类数据:', variableCategories.value)
-}
+// 本地变量分类数据已抽至 @/composables/useVariableCategories
 </script>
 
 <style scoped>
@@ -3051,7 +3276,7 @@ const useLocalVariableCategories = () => {
   padding: 10px;
 }
 
-/* 树节点样式 */
+/* 树节点样�?*/
 .tree-node {
   display: flex;
   align-items: center;
@@ -3134,7 +3359,7 @@ const useLocalVariableCategories = () => {
   background-color: #e67e22;
 }
 
-/* 搜索结果 */
+/* 鎼滅储缁撴灉 */
 .search-results {
   position: absolute;
   top: 100%;
@@ -3201,7 +3426,7 @@ const useLocalVariableCategories = () => {
   text-overflow: ellipsis;
 }
 
-/* 右侧主内容 */
+/* 右侧主内�?*/
 .main-content {
   flex: 1;
   display: flex;
@@ -3249,7 +3474,7 @@ const useLocalVariableCategories = () => {
   flex-wrap: wrap;
 }
 
-/* 方法选择器样式 */
+/* 方法选择器样�?*/
 .method-select {
   width: 120px;
 }
@@ -3258,7 +3483,7 @@ const useLocalVariableCategories = () => {
   border-radius: 6px;
 }
 
-/* 为不同方法的选择器添加颜色 */
+/* 为不同方法的选择器添加颜�?*/
 .method-select.get :deep(.el-select .el-input__wrapper) {
   background-color: #61affe !important;
   color: white !important;
@@ -3354,7 +3579,7 @@ const useLocalVariableCategories = () => {
   color: white !important;
 }
 
-/* 方法选择器下拉菜单样式 */
+/* 方法选择器下拉菜单样�?*/
 .method-select :deep(.el-select-dropdown) {
   border-radius: 6px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
@@ -3457,7 +3682,7 @@ const useLocalVariableCategories = () => {
   background: #4338ca;
 }
 
-/* 请求元数据 */
+/* 请求元数�?*/
 .request-meta {
   display: flex;
   gap: 12px;
@@ -3494,7 +3719,7 @@ const useLocalVariableCategories = () => {
   border-radius: 6px;
 }
 
-/* 标签页内容 */
+/* 标签页内�?*/
 .tab-content {
   background: white;
   border: 1px solid #e4e7ed;
@@ -3504,7 +3729,7 @@ const useLocalVariableCategories = () => {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
 }
 
-/* 响应区域 */
+/* 鍝嶅簲鍖哄煙 */
 .response-section {
   background: white;
   border: 1px solid #e9ecef;
@@ -3512,6 +3737,41 @@ const useLocalVariableCategories = () => {
   overflow: hidden;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
   transition: box-shadow 0.2s ease;
+}
+
+.request-info-section {
+  padding: 12px;
+}
+.request-info-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.request-info-url {
+  font-family: monospace;
+  font-size: 13px;
+  word-break: break-all;
+}
+.request-info-block {
+  margin-bottom: 12px;
+  padding: 8px;
+  background: #f9f9f9;
+  border-radius: 4px;
+}
+.request-info-block strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  color: #606266;
+}
+.request-info-body {
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 13px;
+  margin: 0;
+  max-height: 300px;
+  overflow-y: auto;
 }
 
 .response-section:hover {
@@ -3549,7 +3809,7 @@ const useLocalVariableCategories = () => {
   border-radius: 16px;
 }
 
-/* 响应体 */
+/* 鍝嶅簲浣?*/
 .response-body {
   padding: 24px;
   min-height: 400px;
@@ -3600,7 +3860,7 @@ const useLocalVariableCategories = () => {
   word-wrap: break-word;
 }
 
-/* 响应头 */
+/* 响应�?*/
 .response-headers {
   padding: 24px;
   background: #f8f9fa;
@@ -3620,7 +3880,7 @@ const useLocalVariableCategories = () => {
   border-bottom: none;
 }
 
-/* 代码编辑器 */
+/* 代码编辑�?*/
 .code-editor {
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
   font-size: 14px;
@@ -3652,7 +3912,7 @@ const useLocalVariableCategories = () => {
   resize: vertical;
 }
 
-/* 上下文菜单 */
+/* 上下文菜�?*/
 .context-menu {
   position: fixed;
   z-index: 1000;
@@ -3680,7 +3940,7 @@ const useLocalVariableCategories = () => {
   font-weight: 500;
 }
 
-/* 脚本编辑器容器 */
+/* 脚本编辑器容�?*/
 .script-editor-container {
   position: relative;
 }
@@ -3696,7 +3956,7 @@ const useLocalVariableCategories = () => {
   line-height: 1.6;
 }
 
-/* 脚本按钮 */
+/* 鑴氭湰鎸夐挳 */
 .script-buttons {
   position: absolute;
   top: 8px;
@@ -3803,7 +4063,7 @@ const useLocalVariableCategories = () => {
   line-height: 1.6;
 }
 
-/* 断言编辑器 */
+/* 断言编辑�?*/
 .assertions-editor {
   padding: 20px;
   background: #f8f9fa;
@@ -3840,7 +4100,7 @@ const useLocalVariableCategories = () => {
   gap: 16px;
 }
 
-/* 断言项 */
+/* 断言�?*/
 .assertion-item {
   background: white;
   border: 1px solid #e9ecef;
@@ -3879,6 +4139,20 @@ const useLocalVariableCategories = () => {
   border-radius: 6px;
 }
 
+.json-schema-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.json-schema-editor .schema-input {
+  font-family: 'Courier New', monospace;
+}
+
+.json-schema-editor .infer-schema-btn {
+  align-self: flex-start;
+}
+
 .assertion-params {
   margin-top: 8px;
   display: flex;
@@ -3891,7 +4165,7 @@ const useLocalVariableCategories = () => {
   border-radius: 6px;
 }
 
-/* 标签页按钮 */
+/* 标签页按�?*/
 .tab-buttons {
   display: flex;
   gap: 10px;
@@ -3924,7 +4198,7 @@ const useLocalVariableCategories = () => {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
-/* 表单行 */
+/* 琛ㄥ崟琛?*/
 .form-row {
   display: flex;
   gap: 12px;
@@ -3949,7 +4223,7 @@ const useLocalVariableCategories = () => {
   border-radius: 6px;
 }
 
-/* 字符串构建器 */
+/* 瀛楃涓叉瀯寤哄櫒 */
 .string-builder {
   border: 1px solid #e4e7ed;
   border-radius: 6px;
@@ -4102,7 +4376,7 @@ const useLocalVariableCategories = () => {
   border: 1px solid #c2e7b0;
 }
 
-/* JSONPath 部分 */
+/* JSONPath 閮ㄥ垎 */
 .jsonpath-extractor {
   margin-top: 16px;
   padding: 16px;
@@ -4137,7 +4411,7 @@ const useLocalVariableCategories = () => {
   overflow: auto;
 }
 
-/* 状态徽章 */
+/* 状态徽�?*/
 .status-badge {
   font-size: 12px;
   padding: 4px 12px;
@@ -4231,7 +4505,7 @@ const useLocalVariableCategories = () => {
   color: #f56c6c;
 }
 
-/* WebSocket 相关 */
+/* WebSocket 鐩稿叧 */
 .message-container {
   display: flex;
   flex-direction: column;
@@ -4383,7 +4657,7 @@ const useLocalVariableCategories = () => {
   align-items: center;
 }
 
-/* 响应式设计 */
+/* 响应式设�?*/
 @media (max-width: 768px) {
   .interface-layout {
     flex-direction: column;
@@ -4461,7 +4735,7 @@ const useLocalVariableCategories = () => {
   }
 }
 
-/* 滚动条样式 */
+/* 婊氬姩鏉℃牱寮?*/
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -4531,7 +4805,7 @@ const useLocalVariableCategories = () => {
   background-color: #e67e22 !important;
 }
 
-/* 覆盖方法选择器样式 */
+/* 覆盖方法选择器样�?*/
 .method-select.get :deep(.el-select .el-input__wrapper) {
   background-color: #61affe !important;
   color: white !important;
@@ -4602,4 +4876,58 @@ const useLocalVariableCategories = () => {
   color: white !important;
 }
 
+/* 提取器配置样式 */
+.extractors-config {
+  padding: 16px;
+}
+
+.extractors-header {
+  margin-bottom: 16px;
+}
+
+.extractors-empty {
+  padding: 20px;
+}
+
+.extractors-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.extractor-card {
+  margin-bottom: 8px;
+}
+
+.extractor-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* 提取结果样式 */
+.extractor-results {
+  padding: 16px;
+}
+
+.extracted-variables {
+  margin-top: 16px;
+  padding: 12px;
+  background: #f5f7fa;
+  border-radius: 4px;
+}
+
+.extracted-variables h4 {
+  margin: 0 0 8px 0;
+  font-size: 14px;
+  color: #606266;
+}
+
+.variable-tag {
+  margin-right: 8px;
+  margin-bottom: 8px;
+}
+
 </style>
+
+

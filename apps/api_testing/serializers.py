@@ -1,7 +1,12 @@
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
 from django.utils import timezone
+from django.conf import settings
 from datetime import datetime
+import os
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class NullableDateField(serializers.DateField):
@@ -12,6 +17,7 @@ class NullableDateField(serializers.DateField):
             return None
         # 否则使用父类的正常处理
         return super().to_internal_value(value)
+from .crypto import mask_secret_variables, encrypt_secret_variables
 from .models import (
     ApiProject, ApiCollection, ApiRequest, Environment,
     RequestHistory, TestSuite, TestExecution, TestSuiteRequest,
@@ -21,11 +27,8 @@ from .models import (
 
 User = get_user_model()
 
-
-class UserSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = User
-        fields = ['id', 'username', 'email', 'first_name', 'last_name']
+# 统一从 users 导入，避免重复定义
+from apps.users.serializers import UserNestedSerializer as UserSerializer
 
 
 class ApiProjectSerializer(serializers.ModelSerializer):
@@ -103,7 +106,8 @@ class ApiRequestSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'name', 'description', 'request_type', 'method', 'url',
             'headers', 'params', 'body', 'auth', 'pre_request_script',
-            'post_request_script', 'assertions', 'collection', 'order', 'created_by',
+            'post_request_script', 'assertions', 'extractors', 'response_schema',
+            'collection', 'order', 'created_by',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['created_at', 'updated_at']
@@ -135,9 +139,10 @@ class EnvironmentSerializer(serializers.ModelSerializer):
         model = Environment
         fields = [
             'id', 'name', 'scope', 'project', 'project_name', 'variables', 'is_active',
+            'health_check_url', 'is_healthy', 'last_health_check', 'sort_order',
             'created_by', 'created_at', 'updated_at'
         ]
-        read_only_fields = ['created_at', 'updated_at', 'created_by', 'project_name']
+        read_only_fields = ['created_at', 'updated_at', 'created_by', 'project_name', 'is_healthy', 'last_health_check']
 
     def validate(self, attrs):
         if attrs.get('scope') == 'GLOBAL':
@@ -148,11 +153,30 @@ class EnvironmentSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        data['variables'] = mask_secret_variables(data.get('variables'))
         return data
 
+    def _encrypt_variables(self, validated_data):
+        """写入/更新时自动加密 secret 类型变量。"""
+        if 'variables' not in validated_data:
+            return validated_data
+
+        previous = {}
+        if self.instance and self.instance.variables:
+            previous = self.instance.variables
+        validated_data['variables'] = encrypt_secret_variables(
+            validated_data['variables'], previous_variables=previous
+        )
+        return validated_data
+
     def create(self, validated_data):
+        validated_data = self._encrypt_variables(validated_data)
         validated_data['created_by'] = self.context['request'].user
         return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        validated_data = self._encrypt_variables(validated_data)
+        return super().update(instance, validated_data)
 
 
 class RequestHistorySerializer(serializers.ModelSerializer):
@@ -165,6 +189,7 @@ class RequestHistorySerializer(serializers.ModelSerializer):
         fields = [
             'id', 'request', 'environment', 'request_data', 'response_data',
             'status_code', 'response_time', 'error_message', 'assertions_results',
+            'resolved_variables', 'extracted_variables', 'extractor_results',
             'executed_by', 'executed_at'
         ]
 
@@ -174,7 +199,7 @@ class TestSuiteRequestSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TestSuiteRequest
-        fields = ['id', 'request', 'order', 'assertions', 'enabled']
+        fields = ['id', 'request', 'order', 'assertions', 'extractors', 'enabled']
 
 
 class TestSuiteSerializer(serializers.ModelSerializer):
@@ -185,7 +210,7 @@ class TestSuiteSerializer(serializers.ModelSerializer):
         model = TestSuite
         fields = [
             'id', 'name', 'description', 'project', 'environment',
-            'suite_requests', 'created_by', 'created_at', 'updated_at'
+            'continue_on_failure', 'suite_requests', 'created_by', 'created_at', 'updated_at'
         ]
         read_only_fields = ['created_at', 'updated_at']
 
@@ -197,13 +222,15 @@ class TestSuiteSerializer(serializers.ModelSerializer):
 class TestExecutionSerializer(serializers.ModelSerializer):
     test_suite = TestSuiteSerializer(read_only=True)
     executed_by = UserSerializer(read_only=True)
+    report_url = serializers.SerializerMethodField()
 
     class Meta:
         model = TestExecution
         fields = [
             'id', 'test_suite', 'status', 'start_time', 'end_time',
             'total_requests', 'passed_requests', 'failed_requests',
-            'results', 'executed_by', 'created_at'
+            'results', 'context_snapshot', 'executed_by', 'created_at',
+            'error_message', 'report_url'
         ]
 
     def to_representation(self, instance):
@@ -213,6 +240,22 @@ class TestExecutionSerializer(serializers.ModelSerializer):
             data['project_name'] = instance.test_suite.project.name
             data['test_suite_name'] = instance.test_suite.name
         return data
+
+    def get_report_url(self, instance):
+        # 报告位于 REPORTS_ROOT（不挂静态路由），仅经签名端点访问
+        base = getattr(settings, 'REPORTS_ROOT', settings.MEDIA_ROOT)
+        summary_path = os.path.join(
+            base,
+            'api-testing',
+            'allure-reports',
+            f'execution_{instance.id}',
+            'summary.html'
+        )
+        if os.path.exists(summary_path):
+            from apps.core.security import sign_report_token
+            token = sign_report_token(instance.id, scope='api')
+            return f'/api/api-testing/test-executions/{instance.id}/report/?token={token}'
+        return None
 
 
 class ScheduledTaskSerializer(serializers.ModelSerializer):
@@ -249,8 +292,8 @@ class ScheduledTaskSerializer(serializers.ModelSerializer):
             notification_setting = obj.notification_settings.first()
             if notification_setting:
                 return notification_setting.get_notification_type_display()
-        except:
-            pass
+        except Exception:
+            logger.warning("get_notification_type_display failed", exc_info=True)
         return "-"
 
     def get_notification_type(self, obj):
@@ -259,8 +302,8 @@ class ScheduledTaskSerializer(serializers.ModelSerializer):
             notification_setting = obj.notification_settings.first()
             if notification_setting:
                 return notification_setting.notification_type
-        except:
-            pass
+        except Exception:
+            logger.warning("get_notification_type failed", exc_info=True)
         return "email"  # 默认值
 
     def validate(self, attrs):
@@ -309,7 +352,7 @@ class ScheduledTaskSerializer(serializers.ModelSerializer):
         from .models import TaskNotificationSetting
         import logging
         logger = logging.getLogger(__name__)
-        logger.info(f"=== 开始创建通知设置 ===")
+        logger.info("=== 开始创建通知设置 ===")
         logger.info(
             f"任务ID: {task.id}, 通知类型: {notification_type}, 成功通知: {task.notify_on_success}, 失败通知: {task.notify_on_failure}")
 
@@ -474,8 +517,8 @@ class NotificationLogSerializer(serializers.ModelSerializer):
                 notification_setting = obj.task.notification_settings.first()
                 if notification_setting:
                     return notification_setting.get_notification_type_display()
-            except:
-                pass
+            except Exception:
+                logger.warning("get_notification_type_display failed", exc_info=True)
         # 回退到原始的通知类型显示
         return obj.get_notification_type_display()
 
@@ -582,8 +625,8 @@ class NotificationLogDetailSerializer(serializers.ModelSerializer):
                 notification_setting = obj.task.notification_settings.first()
                 if notification_setting:
                     return notification_setting.get_notification_type_display()
-            except:
-                pass
+            except Exception:
+                logger.warning("get_notification_type_display failed", exc_info=True)
         # 回退到原始的通知类型显示
         return obj.get_notification_type_display()
 
@@ -658,8 +701,8 @@ class NotificationLogDetailSerializer(serializers.ModelSerializer):
                 notification_setting = obj.task.notification_settings.first()
                 if notification_setting and notification_setting.notification_type in ['webhook', 'both']:
                     return obj.webhook_bot_info or {}
-            except:
-                pass
+            except Exception:
+                logger.warning("get_webhook_bot_info_display failed", exc_info=True)
         return None
 
     def get_notification_target_display(self, obj):

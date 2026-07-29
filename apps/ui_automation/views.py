@@ -4,16 +4,24 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django.contrib.auth import get_user_model
 from django.shortcuts import get_object_or_404
-from django.http import HttpResponse
+from django.http import HttpResponse, FileResponse, HttpResponseNotFound
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters
 from django.db import models
+from django.conf import settings
 from django.utils import timezone
 import logging
 import json
 import re
 import random
 import time
+import os
+import mimetypes
+import traceback
+import threading
+import io
+import base64
+from datetime import datetime
 
 from .models import (
     UiProject, LocatorStrategy, Element, TestScript, TestSuite,
@@ -43,6 +51,17 @@ from .serializers import (
     AICaseSerializer, AIExecutionRecordSerializer
 )
 from .operation_logger import log_operation
+from .execution_orchestrator import (
+    prepare_steps_data,
+    build_step_start_logs, build_steps_header_logs, build_cleanup_logs,
+    build_browser_closed_log, build_completion_log, build_no_steps_warning,
+    record_step_result, record_step_failure, record_step_failure_simple,
+    record_step_exception,
+    add_failure_screenshot, add_manual_screenshot, add_exception_screenshot,
+    resolve_playwright_browser, save_execution_result,
+)
+from apps.core.notification_service import NotificationService
+from apps.core.message_templates import MessageTemplates
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -98,8 +117,8 @@ def extract_step_info(s, step_index):
                     value = getattr(s, key)
                     if not callable(value):
                         attrs[key] = str(value)
-                except:
-                    pass
+                except Exception as e:
+                    logger.warning(f"Failed to get serializer attribute '{key}': {e}")
         if attrs:
             step_info['action'] = attrs
     else:
@@ -112,13 +131,7 @@ def extract_step_info(s, step_index):
     return step_info
 
 
-from rest_framework.pagination import PageNumberPagination
-
-
-class StandardPagination(PageNumberPagination):
-    page_size = 20
-    page_size_query_param = 'page_size'
-    max_page_size = 1000
+from apps.core.pagination import StandardPagination
 
 
 class UiProjectViewSet(viewsets.ModelViewSet):
@@ -787,14 +800,12 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
         log_operation('run', 'suite', test_suite.id, test_suite.name, request.user)
 
         # 在后台线程中执行测试
-        import threading
-        import traceback
         from .test_executor import TestExecutor
 
         def run_test():
             try:
-                print(f"[测试套件] 开始执行: {test_suite.name} (ID: {test_suite.id})")
-                print(f"[测试套件] 配置: engine={engine}, browser={browser}, headless={headless}")
+                logger.info("[测试套件] 开始执行: %s (ID: %s)", test_suite.name, test_suite.id)
+                logger.info("[测试套件] 配置: engine=%s, browser=%s, headless=%s", engine, browser, headless)
 
                 executor = TestExecutor(
                     test_suite=test_suite,
@@ -805,19 +816,17 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
                 )
                 executor.run()
 
-                print(f"[测试套件] 执行完成: {test_suite.name}")
+                logger.info("[测试套件] 执行完成: %s", test_suite.name)
             except Exception as e:
-                print(f"[测试套件] 执行异常: {test_suite.name}")
-                print(f"[测试套件] 错误: {str(e)}")
-                traceback.print_exc()
+                logger.error("[测试套件] 执行异常: %s，错误: %s", test_suite.name, e, exc_info=True)
 
                 # 更新套件状态为失败
                 try:
                     test_suite.execution_status = 'failed'
                     test_suite.save()
-                    print(f"[测试套件] 已更新状态为失败")
+                    logger.info("[测试套件] 已更新状态为失败")
                 except Exception as save_error:
-                    print(f"[测试套件] 更新状态失败: {save_error}")
+                    logger.error("[测试套件] 更新状态失败: %s", save_error)
 
         # 启动后台线程执行测试
         thread = threading.Thread(target=run_test, daemon=False)
@@ -831,6 +840,102 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
             'browser': browser,
             'headless': headless
         }, status=status.HTTP_200_OK)
+
+
+def _ui_report_inject_token(html, token):
+    """在 Allure 报告 HTML 中注入签名 token，使相对静态资源可经鉴权端点加载。
+
+    - 在 <head> 注入 ``window.__REPORT_TOKEN__``，供 app.js 的 fetch 补丁使用；
+    - 把 ``<script src="x">`` / ``<link href="x">`` 等相对引用改写为带 ``?token=`` 的形式，
+      浏览器请求这些资源时会带上 token，从而通过鉴权端点。
+    """
+    if token:
+        import json as _json
+        html = html.replace('<head>', f'<head>\n<script>window.__REPORT_TOKEN__={_json.dumps(token)};</script>', 1)
+
+    def _add(m):
+        attr, q, url = m.group(1), m.group(2), m.group(3)
+        if url.startswith(('http://', 'https://', '//', 'data:', 'blob:')):
+            return m.group(0)
+        sep = '&' if '?' in url else '?'
+        return f'{attr}={q}{url}{sep}token={token}{q}'
+
+    return re.sub(r'(src|href)=(["\'])([^"\']+)\2', _add, html)
+
+
+def _ui_report_fetch_patch(token):
+    """返回一段 JS，monkey-patch ``window.fetch`` 给相对 URL 自动追加 token。
+
+    Allure 报告由 app.js 在运行时动态 ``fetch('data/*.json')``，浏览器不会为这些
+    相对请求携带 query token，故在 app.js 内容前注入补丁，使 data/* 等也能通过鉴权。
+    """
+    import json as _json
+    return (
+        "(function(){"
+        "var tk=" + _json.dumps(token) + ";"
+        "var _f=window.fetch?window.fetch.bind(window):null;"
+        "window.fetch=function(u,o){"
+        " if(typeof u==='string'&&!/^(https?:|data:|blob:|\\/\\/)/.test(u)){"
+        "  u+=(u.indexOf('?')>=0?'&':'?')+'token='+tk;"
+        " }"
+        " return _f?_f(u,o):Promise.reject(new Error('no fetch'));"
+        "};"
+        "})();"
+    )
+
+
+def ui_allure_report(request, pk, file_path=''):
+    """（鉴权）访问 UI 自动化 Allure 报告。
+
+    鉴权方式：有效签名 token（``?token=``，由 TestExecutionSerializer 生成，1 小时有效）。
+    报告文件存放于 settings.REPORTS_ROOT，不挂静态路由，避免被公开访问。
+    支持子资源（app.js / styles.css / data/* 等）：``file_path`` 经 normpath + 绝对路径
+    前缀校验防目录穿越；``index.html`` 注入 token，``app.js`` 注入 fetch 补丁。
+    token 由对执行记录有访问权限的用户在拉取详情时生成，等价于成员级鉴权，且可限时分享。
+    """
+    from apps.core.security import verify_report_token
+
+    execution = get_object_or_404(TestExecution, pk=pk)
+
+    raw_token = request.GET.get('token')
+    if not (raw_token and verify_report_token(raw_token, pk, scope='ui')):
+        return HttpResponse('报告访问被拒绝：缺少或无效 token', status=403)
+
+    base = getattr(settings, 'REPORTS_ROOT', settings.MEDIA_ROOT)
+    report_dir = os.path.join(base, 'ui-automation', 'allure-reports', f'execution_{pk}', 'report')
+    report_dir_abs = os.path.abspath(report_dir)
+
+    if file_path:
+        rel = os.path.normpath(file_path).replace('\\', '/')
+        if rel.startswith('/') or rel.startswith('..') or os.path.isabs(rel):
+            return HttpResponseNotFound('报告文件不存在')
+        target = os.path.abspath(os.path.join(report_dir, rel))
+        if target != report_dir_abs and not target.startswith(report_dir_abs + os.sep):
+            return HttpResponseNotFound('报告文件不存在')
+    else:
+        target = os.path.join(report_dir, 'index.html')
+
+    if not os.path.isfile(target):
+        return HttpResponseNotFound('报告文件不存在')
+
+    # index.html：注入 token 到相对引用，使后续子资源请求也带 token
+    if target.endswith('index.html') and not file_path:
+        with open(target, 'rb') as fh:
+            content = fh.read().decode('utf-8')
+        content = _ui_report_inject_token(content, raw_token)
+        return HttpResponse(content, content_type='text/html; charset=utf-8')
+
+    # app.js：前置 fetch 补丁，使运行时动态 fetch 的 data/* 也带 token
+    if target.endswith('app.js') or (file_path and file_path.endswith('app.js')):
+        with open(target, 'rb') as fh:
+            js = fh.read().decode('utf-8')
+        patched = _ui_report_fetch_patch(raw_token) + '\n' + js
+        return HttpResponse(patched, content_type='application/javascript; charset=utf-8')
+
+    ctype, _ = mimetypes.guess_type(target)
+    file_handle = open(target, 'rb')
+    # Django 的 FileResponse 在响应发送完毕后会自动调用 close() 关闭底层文件句柄
+    return FileResponse(file_handle, content_type=ctype or 'application/octet-stream')
 
 
 class TestExecutionViewSet(viewsets.ModelViewSet):
@@ -857,6 +962,83 @@ class TestExecutionViewSet(viewsets.ModelViewSet):
         if self.action == 'create':
             return TestExecutionCreateSerializer
         return TestExecutionSerializer
+
+    @action(detail=True, methods=['post'], url_path='generate-allure-report')
+    def generate_allure_report(self, request, pk=None):
+        """为指定执行记录生成/重新生成 Allure 报告"""
+        execution = self.get_object()
+
+        # 需要 result_data 中有 test_cases 数据
+        result_data = execution.result_data or {}
+        test_cases = result_data.get("test_cases", [])
+
+        if not test_cases:
+            return Response({
+                "success": False,
+                "message": "该执行记录没有测试用例结果数据，无法生成报告",
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            from .allure_report import UIAllureReportGenerator
+
+            generator = UIAllureReportGenerator(execution_id=execution.id)
+
+            for case_result in test_cases:
+                case_name = case_result.get("test_case_name", "未知用例")
+                case_status = case_result.get("status", "skipped")
+                steps = case_result.get("steps", [])
+
+                # 转换步骤
+                allure_steps = []
+                for step in steps:
+                    allure_steps.append({
+                        "name": step.get("description", step.get("action_type", "步骤")),
+                        "status": step.get("status", "passed"),
+                        "start": 0,
+                        "stop": 0,
+                    })
+
+                # 截图附件
+                attachments = []
+                screenshots = case_result.get("screenshots", [])
+                for screenshot in screenshots:
+                    if isinstance(screenshot, str):
+                        dest = generator.copy_attachment(screenshot)
+                        if dest:
+                            attachments.append(
+                                generator.build_attachment_entry(dest, "截图")
+                            )
+
+                generator.write_case_result(
+                    case_name=case_name,
+                    status=case_status,
+                    steps=allure_steps,
+                    attachments=attachments,
+                )
+
+            # 生成 HTML
+            html_path = generator.generate_html()
+            # 落库逻辑标识（无害，不暴露路径）
+            report_id = generator.get_report_url()
+            if report_id:
+                execution.report_url = report_id
+                execution.save(update_fields=["report_url"])
+
+            # report_url 经签名 token 生成（报告文件存于 REPORTS_ROOT，不挂静态路由）
+            report_url = self.get_serializer(execution).data.get('report_url')
+
+            return Response({
+                "success": True,
+                "report_url": report_url,
+                "message": "报告生成成功",
+            }, status=status.HTTP_200_OK)
+
+        except Exception as e:
+            logger.exception("UI Allure 报告生成失败: %s", e)
+            return Response({
+                "success": False,
+                "message": f"报告生成失败: {str(e)}",
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
     def perform_destroy(self, instance):
         # 记录操作（删除测试报告）
@@ -1062,7 +1244,6 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
     def _generate_step_log(self, step, step_result='success'):
         """根据测试步骤生成执行日志"""
-        import time
 
         # 模拟执行时间（0.1秒到2秒之间）
         execution_time = round(random.uniform(0.1, 2.0), 2)
@@ -1085,7 +1266,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             if step_result == 'success':
                 log_parts.append(f"- 元素点击成功 - 耗时 {execution_time}s")
             else:
-                log_parts.append(f"- 元素点击失败 - 元素未找到或不可点击")
+                log_parts.append("- 元素点击失败 - 元素未找到或不可点击")
 
         elif step.action_type == 'fill':
             log_parts.append(f"在元素 '{element_name}' 中输入文本")
@@ -1094,7 +1275,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             if step_result == 'success':
                 log_parts.append(f"- 文本输入成功 - 耗时 {execution_time}s")
             else:
-                log_parts.append(f"- 文本输入失败 - 元素未找到或不可编辑")
+                log_parts.append("- 文本输入失败 - 元素未找到或不可编辑")
 
         elif step.action_type == 'getText':
             log_parts.append(f"获取元素 '{element_name}' 的文本内容")
@@ -1104,7 +1285,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 mock_text = f"示例文本内容_{step.id}" if step.id else "示例文本内容"
                 log_parts.append(f"- 获取到文本: '{mock_text}' - 耗时 {execution_time}s")
             else:
-                log_parts.append(f"- 获取文本失败 - 元素未找到")
+                log_parts.append("- 获取文本失败 - 元素未找到")
 
         elif step.action_type == 'waitFor':
             log_parts.append(f"等待元素 '{element_name}' 出现")
@@ -1113,7 +1294,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             if step_result == 'success':
                 log_parts.append(f"- 元素在 {execution_time}s 后出现")
             else:
-                log_parts.append(f"- 等待超时 - 元素未在指定时间内出现")
+                log_parts.append("- 等待超时 - 元素未在指定时间内出现")
 
         elif step.action_type == 'hover':
             log_parts.append(f"在元素 '{element_name}' 上悬停")
@@ -1121,7 +1302,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             if step_result == 'success':
                 log_parts.append(f"- 悬停操作成功 - 耗时 {execution_time}s")
             else:
-                log_parts.append(f"- 悬停操作失败 - 元素未找到")
+                log_parts.append("- 悬停操作失败 - 元素未找到")
 
         elif step.action_type == 'scroll':
             log_parts.append(f"滚动到元素 '{element_name}'")
@@ -1129,34 +1310,34 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             if step_result == 'success':
                 log_parts.append(f"- 滚动操作成功 - 耗时 {execution_time}s")
             else:
-                log_parts.append(f"- 滚动操作失败 - 元素未找到")
+                log_parts.append("- 滚动操作失败 - 元素未找到")
 
         elif step.action_type == 'screenshot':
-            log_parts.append(f"执行截图操作")
+            log_parts.append("执行截图操作")
             if step.element:
                 log_parts.append(f"- 截图范围: 元素 '{element_name}'")
             else:
-                log_parts.append(f"- 截图范围: 整个页面")
+                log_parts.append("- 截图范围: 整个页面")
             if step_result == 'success':
                 screenshot_name = f"screenshot_{int(time.time())}.png"
                 log_parts.append(f"- 截图保存成功: {screenshot_name} - 耗时 {execution_time}s")
             else:
-                log_parts.append(f"- 截图保存失败")
+                log_parts.append("- 截图保存失败")
 
         elif step.action_type == 'assert':
-            log_parts.append(f"执行断言验证")
+            log_parts.append("执行断言验证")
             log_parts.append(f"- 断言类型: {step.assert_type}")
             if step.assert_value:
                 log_parts.append(f"- 期望值: '{step.assert_value}'")
             if step_result == 'success':
                 log_parts.append(f"- 断言通过 - 耗时 {execution_time}s")
             else:
-                log_parts.append(f"- 断言失败 - 实际值与期望值不匹配")
+                log_parts.append("- 断言失败 - 实际值与期望值不匹配")
 
         elif step.action_type == 'wait':
-            log_parts.append(f"固定等待")
+            log_parts.append("固定等待")
             log_parts.append(f"- 等待时间: {step.wait_time / 1000}秒")
-            log_parts.append(f"- 等待完成")
+            log_parts.append("- 等待完成")
 
         else:
             # 默认处理其他操作类型
@@ -1177,8 +1358,6 @@ class TestCaseViewSet(viewsets.ModelViewSet):
         """生成失败截图的模拟数据（base64格式）"""
         try:
             from PIL import Image, ImageDraw, ImageFont
-            import io
-            import base64
 
             # 创建一个模拟的失败截图
             # 实际应用中，这里应该是通过Playwright/Selenium捕获真实的页面截图
@@ -1194,8 +1373,9 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 # 尝试使用系统字体
                 font_title = ImageFont.truetype("/System/Library/Fonts/PingFang.ttc", 40)
                 font_text = ImageFont.truetype("/System/Library/Fonts/PingFang.ttc", 24)
-            except:
+            except Exception:
                 # 如果系统字体不可用，使用默认字体
+                logger.debug("System font not available, falling back to default font", exc_info=True)
                 font_title = ImageFont.load_default()
                 font_text = ImageFont.load_default()
 
@@ -1287,40 +1467,12 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                     }, status=status.HTTP_400_BAD_REQUEST)
             else:
                 import asyncio
-                import threading
                 from .playwright_engine import PlaywrightTestEngine
 
             start_time = time.time()
 
-            # 获取测试用例的所有步骤
-            test_steps = list(test_case.steps.all().order_by('step_number'))
-
             # 预先获取所有步骤的数据,避免在异步上下文中访问ORM
-            steps_data = []
-            for step in test_steps:
-                step_data = {
-                    'step': step,
-                    'action_type': step.action_type,
-                    'description': step.description,
-                    'input_value': step.input_value,
-                    'wait_time': step.wait_time,
-                    'assert_type': step.assert_type,
-                    'assert_value': step.assert_value,
-                }
-
-                # 获取元素数据
-                if step.element:
-                    step_data['element_data'] = {
-                        'locator_strategy': step.element.locator_strategy.name if step.element.locator_strategy else 'css',
-                        'locator_value': step.element.locator_value,
-                        'name': step.element.name,
-                        'wait_timeout': step.element.wait_timeout,  # 添加元素的等待超时设置（秒）
-                        'force_action': step.element.force_action  # 添加强制操作选项
-                    }
-                else:
-                    step_data['element_data'] = None
-
-                steps_data.append(step_data)
+            steps_data = prepare_steps_data(test_case)
 
             # 存储步骤执行结果（用于JSON格式的execution_logs）
             step_results = []
@@ -1398,15 +1550,10 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                                 return False
 
                         if steps_data:
-                            execution_logs.append("========== 执行测试步骤 ==========")
                             step_count = len(steps_data)
-                            execution_logs.append(f"共有 {step_count} 个步骤需要执行")
-                            execution_logs.append("")
+                            execution_logs.extend(build_steps_header_logs(step_count))
 
                             for i, step_info in enumerate(steps_data, 1):
-                                execution_logs.append(f"========== 开始执行步骤 {i}/{step_count} ==========")
-                                execution_logs.append(f"步骤 {i}/{step_count}:")
-
                                 step = step_info['step']
                                 action_type = step_info['action_type']
                                 description = step_info['description']
@@ -1414,129 +1561,62 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
                                 action_choices_dict = dict(TestCaseStep.ACTION_TYPE_CHOICES)
                                 action_type_text = action_choices_dict.get(action_type, action_type)
-                                execution_logs.append(f"  操作: {action_type_text}")
-
-                                if description:
-                                    execution_logs.append(f"  说明: {description}")
-
-                                if element_data:
-                                    execution_logs.append(f"  元素: {element_data['name']}")
-                                    execution_logs.append(
-                                        f"  定位器: {element_data['locator_strategy']}={element_data['locator_value']}")
-                                else:
-                                    execution_logs.append(f"  (此步骤不需要元素)")
+                                execution_logs.extend(
+                                    build_step_start_logs(i, step_count, step_info, action_choices_dict))
 
                                 try:
                                     success, step_log, screenshot_base64 = engine.execute_step(step, element_data or {})
                                     execution_logs.append(f"  {step_log}")
                                     execution_logs.append("")
 
-                                    # 记录步骤执行结果（用于JSON格式）
-                                    step_results.append({
-                                        'step_number': i,
-                                        'action_type': action_type,
-                                        'description': description or '',
-                                        'success': success,
-                                        'error': None if success else step_log
-                                    })
+                                    record_step_result(step_results, i, action_type,
+                                                      description, success, step_log)
 
                                     if not success:
                                         logger.info(f"[调试-Selenium] 步骤 {i} 执行失败，设置状态为 failed")
-                                        execution_result['status'] = 'failed'
-                                        element_info = element_data['name'] if element_data else "未知元素"
-                                        execution_result['error_message'] = step_log  # 使用step_log作为错误信息
+                                        record_step_failure(
+                                            execution_result, detailed_errors, i, step_count,
+                                            action_type_text, element_data, description, step_log)
                                         logger.info(f"[调试-Selenium] execution_result = {execution_result}")
-
-                                        detailed_errors.append({
-                                            'step_number': i,
-                                            'action_type': action_type_text,
-                                            'element': element_info,
-                                            'message': f"步骤 {i}/{step_count} 执行失败",
-                                            'details': step_log,
-                                            'description': description or ''
-                                        })
 
                                         if not screenshot_base64:
                                             screenshot_base64 = engine.capture_screenshot()
-
+                                        add_failure_screenshot(screenshots, screenshot_base64, i,
+                                                              description, action_type_text)
                                         if screenshot_base64:
-                                            screenshots.append({
-                                                'url': screenshot_base64,
-                                                'description': f'步骤 {i} 失败截图: {description or action_type_text}',
-                                                'step_number': i,
-                                                'timestamp': timezone.now().isoformat()
-                                                # 移除 loaded 和 error 字段，让前端自行处理
-                                            })
-                                            execution_logs.append(f"  📸 失败截图已捕获")
+                                            execution_logs.append("  📸 失败截图已捕获")
 
                                         return False
 
-                                    if action_type == 'screenshot' and screenshot_base64:
-                                        screenshots.append({
-                                            'url': screenshot_base64,
-                                            'description': f'步骤 {i}: {description or "手动截图"}',
-                                            'step_number': i,
-                                            'timestamp': timezone.now().isoformat()
-                                            # 移除 loaded 和 error 字段，让前端自行处理
-                                        })
+                                    add_manual_screenshot(screenshots, screenshot_base64, i, description)
 
                                 except Exception as e:
                                     execution_logs.append(f"  ✗ 步骤执行异常: {str(e)}")
-                                    import traceback
                                     tb_str = traceback.format_exc()
                                     execution_logs.append(f"  [调试] 异常堆栈:\n{tb_str}")
-
-                                    # 记录步骤执行结果（异常情况）
-                                    step_results.append({
-                                        'step_number': i,
-                                        'action_type': action_type,
-                                        'description': description or '',
-                                        'success': False,
-                                        'error': str(e)
-                                    })
-
-                                    execution_result['status'] = 'failed'
-                                    execution_result['error_message'] = f"步骤 {i} 执行异常: {str(e)}"
-
-                                    element_info = element_data['name'] if element_data else "未知元素"
-                                    detailed_errors.append({
-                                        'step_number': i,
-                                        'action_type': action_type_text,
-                                        'element': element_info,
-                                        'message': f"步骤 {i}/{step_count} 执行异常",
-                                        'details': f"异常: {str(e)}\n\n堆栈跟踪:\n{tb_str}",
-                                        'description': description or ''
-                                    })
-
+                                    record_step_exception(
+                                        step_results, execution_result, detailed_errors, i, step_count,
+                                        action_type_text, element_data, description, e)
                                     try:
                                         screenshot_base64 = engine.capture_screenshot()
-                                        if screenshot_base64:
-                                            screenshots.append({
-                                                'url': screenshot_base64,
-                                                'description': f'步骤 {i} 异常截图: {str(e)}',
-                                                'step_number': i,
-                                                'timestamp': timezone.now().isoformat()
-                                                # 移除 loaded 和 error 字段，让前端自行处理
-                                            })
-                                    except:
-                                        pass
+                                        add_exception_screenshot(screenshots, screenshot_base64, i, e)
+                                    except Exception as se:
+                                        logger.warning(f"Failed to capture selenium error screenshot: {se}")
 
                                     return False
 
-                            execution_logs.append(f"========== 执行完成 ({step_count} 个步骤全部通过) ==========")
+                            execution_logs.append(build_completion_log(step_count))
                             return True
                         else:
-                            execution_logs.append("警告: 测试用例没有定义任何步骤")
+                            execution_logs.append(build_no_steps_warning())
                             return True
 
                     finally:
-                        execution_logs.append("")
-                        execution_logs.append("========== 清理资源 ==========")
+                        execution_logs.extend(build_cleanup_logs())
                         engine.stop()
-                        execution_logs.append("✓ 浏览器已关闭")
+                        execution_logs.append(build_browser_closed_log())
 
                 # 在独立线程中运行Selenium测试
-                import threading
                 test_thread = threading.Thread(target=run_test_selenium)
                 test_thread.start()
                 test_thread.join()
@@ -1549,12 +1629,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                     async def run_test():
                         """异步执行测试"""
                         # 根据浏览器类型选择
-                        browser_map = {
-                            'chrome': 'chromium',
-                            'firefox': 'firefox',
-                            'safari': 'webkit'
-                        }
-                        browser_type = browser_map.get(request.data.get('browser', 'chrome'), 'chromium')
+                        browser_type = resolve_playwright_browser(request.data.get('browser', 'chrome'))
                         headless = request.data.get('headless', False)
 
                         # 创建Playwright引擎实例
@@ -1582,165 +1657,76 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                                     return False
 
                             if steps_data:
-                                execution_logs.append("========== 执行测试步骤 ==========")
                                 step_count = len(steps_data)
-                                execution_logs.append(f"共有 {step_count} 个步骤需要执行")
-                                execution_logs.append("")
+                                execution_logs.extend(build_steps_header_logs(step_count))
 
                                 for i, step_info in enumerate(steps_data, 1):
-                                    execution_logs.append(f"========== 开始执行步骤 {i}/{step_count} ==========")
-                                    execution_logs.append(f"步骤 {i}/{step_count}:")
-
-                                    # 从预先获取的数据中获取信息
                                     step = step_info['step']
                                     action_type = step_info['action_type']
                                     description = step_info['description']
                                     element_data = step_info['element_data']
 
-                                    # 获取操作类型的中文显示
                                     action_choices_dict = dict(TestCaseStep.ACTION_TYPE_CHOICES)
                                     action_type_text = action_choices_dict.get(action_type, action_type)
-                                    execution_logs.append(f"  操作: {action_type_text}")
+                                    execution_logs.extend(
+                                        build_step_start_logs(i, step_count, step_info, action_choices_dict))
 
-                                    if description:
-                                        execution_logs.append(f"  说明: {description}")
-
-                                    if element_data:
-                                        execution_logs.append(f"  元素: {element_data['name']}")
-                                        execution_logs.append(
-                                            f"  定位器: {element_data['locator_strategy']}={element_data['locator_value']}")
-                                    else:
-                                        execution_logs.append(f"  (此步骤不需要元素)")
-
-                                    # 执行步骤
                                     try:
-                                        execution_logs.append(f"  [调试] 准备执行步骤...")
+                                        execution_logs.append("  [调试] 准备执行步骤...")
                                         success, step_log, screenshot_base64 = await engine.execute_step(step,
                                                                                                          element_data or {})
                                         execution_logs.append(f"  [调试] 步骤执行完成, success={success}")
-
                                         execution_logs.append(f"  {step_log}")
                                         execution_logs.append("")
 
-                                        # 记录步骤执行结果（用于JSON格式）
-                                        step_results.append({
-                                            'step_number': i,
-                                            'action_type': action_type,
-                                            'description': description or '',
-                                            'success': success,
-                                            'error': None if success else step_log
-                                        })
+                                        record_step_result(step_results, i, action_type,
+                                                          description, success, step_log)
 
-                                        # 如果步骤失败,保存截图
                                         if not success:
-                                            execution_logs.append(f"  [调试] 检测到步骤失败,准备处理...")
-                                            execution_result['status'] = 'failed'
+                                            execution_logs.append("  [调试] 检测到步骤失败,准备处理...")
+                                            record_step_failure(
+                                                execution_result, detailed_errors, i, step_count,
+                                                action_type_text, element_data, description, step_log)
 
-                                            # 获取失败的元素信息
-                                            element_info = element_data['name'] if element_data else "未知元素"
-
-                                            execution_result['error_message'] = step_log  # 使用step_log作为错误信息
-
-                                            # 添加详细错误信息
-                                            detailed_errors.append({
-                                                'step_number': i,
-                                                'action_type': action_type_text,
-                                                'element': element_info,
-                                                'message': f"步骤 {i}/{step_count} 执行失败",
-                                                'details': step_log,  # 包含详细的错误日志
-                                                'description': description or ''
-                                            })
-
-                                            # 如果没有截图,捕获一张
                                             if not screenshot_base64:
                                                 screenshot_base64 = await engine.capture_screenshot()
-
-                                        if screenshot_base64:
-                                            screenshots.append({
-                                                'url': screenshot_base64,
-                                                'description': f'步骤 {i} 失败截图: {description or action_type_text}',
-                                                'step_number': i,
-                                                'timestamp': timezone.now().isoformat()
-                                                # 移除 loaded 和 error 字段，让前端自行处理
-                                            })
-                                            execution_logs.append(f"  📸 失败截图已捕获")
-
-                                            execution_logs.append(f"  [调试] 步骤失败,准备退出执行...")
+                                            add_failure_screenshot(screenshots, screenshot_base64, i,
+                                                                  description, action_type_text)
+                                            if screenshot_base64:
+                                                execution_logs.append("  📸 失败截图已捕获")
+                                            execution_logs.append("  [调试] 步骤失败,准备退出执行...")
                                             return False
 
-                                        # 如果是截图步骤且成功,也保存截图
-                                        if action_type == 'screenshot' and screenshot_base64:
-                                            screenshots.append({
-                                                'url': screenshot_base64,
-                                                'description': f'步骤 {i}: {description or "手动截图"}',
-                                                'step_number': i,
-                                                'timestamp': timezone.now().isoformat()
-                                                # 移除 loaded 和 error 字段，让前端自行处理
-                                            })
-
+                                        add_manual_screenshot(screenshots, screenshot_base64, i, description)
                                         execution_logs.append(f"  [调试] 步骤 {i} 成功完成,准备执行下一步...")
 
                                     except Exception as e:
                                         execution_logs.append(f"  ✗ 步骤执行异常: {str(e)}")
                                         execution_logs.append(f"  [调试] 异常详情: {repr(e)}")
-                                        import traceback
                                         tb_str = traceback.format_exc()
                                         execution_logs.append(f"  [调试] 异常堆栈:\n{tb_str}")
-
-                                        # 记录步骤执行结果（异常情况）
-                                        step_results.append({
-                                            'step_number': i,
-                                            'action_type': action_type,
-                                            'description': description or '',
-                                            'success': False,
-                                            'error': str(e)
-                                        })
-
-                                        execution_result['status'] = 'failed'
-                                        execution_result['error_message'] = f"步骤 {i} 执行异常: {str(e)}"
-
-                                        # 添加详细错误信息
-                                        element_info = element_data['name'] if element_data else "未知元素"
-                                        detailed_errors.append({
-                                            'step_number': i,
-                                            'action_type': action_type_text,
-                                            'element': element_info,
-                                            'message': f"步骤 {i}/{step_count} 执行异常",
-                                            'details': f"异常: {str(e)}\n\n堆栈跟踪:\n{tb_str}",
-                                            'description': description or ''
-                                        })
-
-                                        # 捕获异常截图
+                                        record_step_exception(
+                                            step_results, execution_result, detailed_errors, i, step_count,
+                                            action_type_text, element_data, description, e)
                                         try:
                                             screenshot_base64 = await engine.capture_screenshot()
-                                            if screenshot_base64:
-                                                screenshots.append({
-                                                    'url': screenshot_base64,
-                                                    'description': f'步骤 {i} 异常截图: {str(e)}',
-                                                    'step_number': i,
-                                                    'timestamp': timezone.now().isoformat()
-                                                    # 移除 loaded 和 error 字段，让前端自行处理
-                                                })
-                                        except:
-                                            pass
-
-                                        execution_logs.append(f"  [调试] 发生异常,准备退出执行...")
+                                            add_exception_screenshot(screenshots, screenshot_base64, i, e)
+                                        except Exception as pe:
+                                            logger.warning(f"Failed to capture playwright error screenshot: {pe}")
+                                        execution_logs.append("  [调试] 发生异常,准备退出执行...")
                                         return False
 
-                                # 所有步骤都成功
-                                execution_logs.append(f"========== 执行完成 ({step_count} 个步骤全部通过) ==========")
+                                execution_logs.append(build_completion_log(step_count))
                                 return True
 
                             else:
-                                execution_logs.append("警告: 测试用例没有定义任何步骤")
+                                execution_logs.append(build_no_steps_warning())
                                 return True
 
                         finally:
-                            # 关闭浏览器
-                            execution_logs.append("")
-                            execution_logs.append("========== 清理资源 ==========")
+                            execution_logs.extend(build_cleanup_logs())
                             await engine.stop()
-                            execution_logs.append("✓ 浏览器已关闭")
+                            execution_logs.append(build_browser_closed_log())
 
                     # 在新的事件循环中运行测试
                     loop = asyncio.new_event_loop()
@@ -1751,7 +1737,6 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                         loop.close()
 
                 # 在独立线程中运行Playwright测试
-                import threading
                 test_thread = threading.Thread(target=run_test_in_thread)
                 test_thread.start()
                 test_thread.join()  # 等待测试完成
@@ -1762,7 +1747,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             execution_logs.append("执行环境信息:")
             execution_logs.append(f"- 执行引擎: {engine_type.upper()}")
             execution_logs.append(f"- 浏览器: {request.data.get('browser', 'chrome').capitalize()}")
-            execution_logs.append(f"- 屏幕分辨率: 1920x1080")
+            execution_logs.append("- 屏幕分辨率: 1920x1080")
             execution_logs.append(f"- 总执行时间: {total_time}秒")
 
             if screenshots:
@@ -1770,17 +1755,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
             # 保存执行日志和截图
             logger.info(f"[调试] 准备保存执行结果: execution_result['status'] = {execution_result['status']}")
-            execution.status = execution_result['status']
-
-            # 保存error_message（step_log已经是简洁的错误信息）
-            execution.error_message = execution_result['error_message'] or ''
-
-            # 保存步骤执行结果为JSON格式
-            execution.execution_logs = json.dumps(step_results, ensure_ascii=False)
-            execution.execution_time = total_time
-            execution.finished_at = timezone.now()
-            execution.screenshots = screenshots
-            execution.save()
+            save_execution_result(execution, execution_result, step_results, total_time, screenshots)
             logger.info(f"[调试] 执行结果已保存: execution.status = {execution.status}")
 
             serializer = TestCaseExecutionSerializer(execution)
@@ -1817,7 +1792,6 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
         except Exception as e:
             logger.error(f"执行测试用例失败: {str(e)}")
-            import traceback
             traceback.print_exc()
             return Response({
                 'success': False,
@@ -2063,7 +2037,6 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
                 test_suite.save()
 
                 # 在后台线程中执行测试
-                import threading
                 from .test_executor import TestExecutor
 
                 def run_test():
@@ -2149,7 +2122,6 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
                     }, status=status.HTTP_400_BAD_REQUEST)
 
                 # 在后台线程中执行测试用例
-                import threading
 
                 def run_test_cases():
                     """在后台线程中执行测试用例"""
@@ -2177,34 +2149,8 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
 
                                 start_time = time.time()
 
-                                # 获取测试用例的所有步骤
-                                test_steps = list(test_case.steps.all().order_by('step_number'))
-
                                 # 预先获取所有步骤的数据
-                                steps_data = []
-                                for step in test_steps:
-                                    step_data = {
-                                        'step': step,
-                                        'action_type': step.action_type,
-                                        'description': step.description,
-                                        'input_value': step.input_value,
-                                        'wait_time': step.wait_time,
-                                        'assert_type': step.assert_type,
-                                        'assert_value': step.assert_value,
-                                    }
-
-                                    if step.element:
-                                        step_data['element_data'] = {
-                                            'locator_strategy': step.element.locator_strategy.name if step.element.locator_strategy else 'css',
-                                            'locator_value': step.element.locator_value,
-                                            'name': step.element.name,
-                                            'wait_timeout': step.element.wait_timeout,
-                                            'force_action': step.element.force_action
-                                        }
-                                    else:
-                                        step_data['element_data'] = None
-
-                                    steps_data.append(step_data)
+                                steps_data = prepare_steps_data(test_case)
 
                                 # 存储步骤执行结果和截图
                                 step_results = []
@@ -2259,38 +2205,22 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
                                             success, step_log, screenshot_base64 = engine.execute_step(step,
                                                                                                        element_data or {})
 
-                                            step_results.append({
-                                                'step_number': i,
-                                                'action_type': action_type,
-                                                'description': step_info['description'] or '',
-                                                'success': success,
-                                                'error': None if success else step_log
-                                            })
+                                            record_step_result(step_results, i, action_type,
+                                                              step_info['description'], success, step_log)
 
                                             if not success:
-                                                execution_result['status'] = 'failed'
-                                                execution_result['error_message'] = step_log
+                                                record_step_failure_simple(execution_result, step_log)
 
                                                 if not screenshot_base64:
                                                     screenshot_base64 = engine.capture_screenshot()
 
-                                                if screenshot_base64:
-                                                    screenshots.append({
-                                                        'url': screenshot_base64,
-                                                        'description': f'步骤 {i} 失败截图',
-                                                        'step_number': i,
-                                                        'timestamp': timezone.now().isoformat()
-                                                    })
+                                                add_failure_screenshot(screenshots, screenshot_base64, i,
+                                                                      step_info['description'])
 
                                                 break
 
-                                            if action_type == 'screenshot' and screenshot_base64:
-                                                screenshots.append({
-                                                    'url': screenshot_base64,
-                                                    'description': f'步骤 {i}: {step_info["description"] or "手动截图"}',
-                                                    'step_number': i,
-                                                    'timestamp': timezone.now().isoformat()
-                                                })
+                                            add_manual_screenshot(screenshots, screenshot_base64, i,
+                                                                 step_info['description'])
 
                                     finally:
                                         engine.stop()
@@ -2301,12 +2231,7 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
                                     from .playwright_engine import PlaywrightTestEngine
 
                                     async def run_playwright_test():
-                                        browser_map = {
-                                            'chrome': 'chromium',
-                                            'firefox': 'firefox',
-                                            'safari': 'webkit'
-                                        }
-                                        browser_type = browser_map.get(task.browser, 'chromium')
+                                        browser_type = resolve_playwright_browser(task.browser)
 
                                         engine = PlaywrightTestEngine(browser_type=browser_type, headless=task.headless)
 
@@ -2336,38 +2261,22 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
                                                 success, step_log, screenshot_base64 = await engine.execute_step(step,
                                                                                                                  element_data or {})
 
-                                                step_results.append({
-                                                    'step_number': i,
-                                                    'action_type': action_type,
-                                                    'description': step_info['description'] or '',
-                                                    'success': success,
-                                                    'error': None if success else step_log
-                                                })
+                                                record_step_result(step_results, i, action_type,
+                                                                  step_info['description'], success, step_log)
 
                                                 if not success:
-                                                    execution_result['status'] = 'failed'
-                                                    execution_result['error_message'] = step_log
+                                                    record_step_failure_simple(execution_result, step_log)
 
                                                     if not screenshot_base64:
                                                         screenshot_base64 = await engine.capture_screenshot()
 
-                                                    if screenshot_base64:
-                                                        screenshots.append({
-                                                            'url': screenshot_base64,
-                                                            'description': f'步骤 {i} 失败截图',
-                                                            'step_number': i,
-                                                            'timestamp': timezone.now().isoformat()
-                                                        })
+                                                    add_failure_screenshot(screenshots, screenshot_base64, i,
+                                                                          step_info['description'])
 
                                                     return False
 
-                                                if action_type == 'screenshot' and screenshot_base64:
-                                                    screenshots.append({
-                                                        'url': screenshot_base64,
-                                                        'description': f'步骤 {i}: {step_info["description"] or "手动截图"}',
-                                                        'step_number': i,
-                                                        'timestamp': timezone.now().isoformat()
-                                                    })
+                                                add_manual_screenshot(screenshots, screenshot_base64, i,
+                                                                     step_info['description'])
 
                                             return True
 
@@ -2386,13 +2295,7 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
                                 total_time = round(time.time() - start_time, 2)
 
                                 # 保存执行结果
-                                execution.status = execution_result['status']
-                                execution.error_message = execution_result['error_message'] or ''
-                                execution.execution_logs = json.dumps(step_results, ensure_ascii=False)
-                                execution.execution_time = total_time
-                                execution.screenshots = screenshots
-                                execution.finished_at = timezone.now()
-                                execution.save()
+                                save_execution_result(execution, execution_result, step_results, total_time, screenshots)
 
                                 if execution.status == 'passed':
                                     success_count += 1
@@ -2511,40 +2414,10 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
     def _send_webhook_notification(self, task, success):
         """发送Webhook通知"""
         try:
-            import requests
-            import json
 
             logger.info("=== 开始发送Webhook通知 ===")
 
-            # 使用统一的通知配置
-            try:
-                from apps.core.models import UnifiedNotificationConfig
-                all_webhook_configs = UnifiedNotificationConfig.objects.filter(
-                    config_type__in=['webhook_wechat', 'webhook_feishu', 'webhook_dingtalk'],
-                    is_active=True
-                )
-                logger.info("使用统一通知配置 (UnifiedNotificationConfig)")
-            except ImportError as e:
-                # 如果 core 模块不可用，记录错误并返回
-                logger.error(f"无法导入统一通知配置: {e}")
-                logger.warning("通知发送失败：无法找到通知配置模块")
-                return
-            except Exception as e:
-                logger.error(f"获取通知配置时出错: {e}")
-                return
-
-            all_webhook_bots = []
-            for config in all_webhook_configs:
-                bots = config.get_webhook_bots()
-                if bots:
-                    for bot in bots:
-                        # 只添加启用了"UI自动化测试"的机器人
-                        if bot.get('enabled', True) and bot.get('enable_ui_automation', True):
-                            all_webhook_bots.append(bot)
-                            logger.info(f"添加机器人: {bot.get('name')} (UI自动化测试已启用)")
-                        elif bot.get('enabled', True):
-                            logger.info(f"配置中心机器人 {bot.get('name')} 未启用UI自动化测试，跳过")
-
+            all_webhook_bots = NotificationService.get_active_bots(scope='ui_automation')
             if not all_webhook_bots:
                 logger.warning("没有找到任何启用的webhook机器人配置")
                 return
@@ -2553,204 +2426,61 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
 
             # 构建详细的执行信息
             execution_details = self._build_execution_details(task, success)
-
-            # 准备通知内容
             status_text = '成功' if success else '失败'
             task_type_text = '测试套件执行' if task.task_type == 'TEST_SUITE' else '测试用例执行'
-
-            # 获取最后执行结果的详细信息
             last_result = task.last_result or {}
             result_message = last_result.get('message', '')
+            local_run_time = timezone.localtime(task.last_run_time).strftime(
+                '%Y-%m-%d %H:%M:%S') if task.last_run_time else '未知'
 
-            # 为不同的机器人平台准备消息格式
+            title = f"UI自动化定时任务执行{status_text}"
+            content = MessageTemplates.render(
+                'UI_EXECUTION_SUCCESS' if success else 'UI_EXECUTION_FAILURE',
+                {
+                    'task_name': task.name,
+                    'run_time': local_run_time,
+                    'engine': task.engine.upper(),
+                    'browser': task.browser.capitalize(),
+                    'duration': execution_details.get('duration_formatted', '0秒'),
+                    'total': execution_details.get('total_count', 0),
+                    'passed': execution_details.get('passed_count', 0),
+                    'failed': execution_details.get('failed_count', 0),
+                    'pass_rate': execution_details.get('pass_rate', '0%'),
+                    'error_message': task.error_message or result_message if not success else '',
+                    'extra': f"执行结果: {result_message}" if result_message else '',
+                }
+            )
+
             for bot in all_webhook_bots:
                 if not bot.get('enabled', True) or not bot.get('webhook_url'):
                     logger.info(f"跳过未启用或无URL的机器人: {bot.get('name', 'Unknown')}")
                     continue
 
-                bot_type = bot.get('type', 'unknown')
-                webhook_url = bot['webhook_url']
-                logger.info(f"发送通知到 {bot_type} 机器人: {bot.get('name', 'Unknown')}")
+                result = NotificationService.send_webhook(
+                    bot,
+                    content=content,
+                    title=title,
+                    is_success=success
+                )
 
-                # 构造详细内容
-                # 转换执行时间到本地时区
-                local_run_time = timezone.localtime(task.last_run_time).strftime(
-                    '%Y-%m-%d %H:%M:%S') if task.last_run_time else '未知'
+                log_kwargs = {
+                    'task': task,
+                    'task_name': task.name,
+                    'task_type': task.task_type,
+                    'notification_type': 'task_execution',
+                    'sender_name': '系统Webhook通知',
+                    'sender_email': 'system@notification.com',
+                    'recipient_info': [{'name': bot.get('name', 'Unknown'), 'webhook_url': result['signed_url'] or result['webhook_url']}],
+                    'webhook_bot_info': bot,
+                    'notification_content': json.dumps(result['message_data'], ensure_ascii=False),
+                    'status': 'success' if result['success'] else 'failed',
+                    'sent_at': timezone.now()
+                }
+                if not result['success']:
+                    log_kwargs['error_message'] = result['error'] or f"HTTP {result['status_code']}: {result['response_text']}"
+                log_kwargs['response_info'] = {'status_code': result['status_code'], 'response': result['response_text']}
 
-                # 为不同的机器人平台准备消息格式
-                if bot_type == 'wechat':  # 企业微信
-                    message_data = {
-                        "msgtype": "markdown",
-                        "markdown": {
-                            "content": f"""### UI自动化定时任务执行{status_text}\n\n**任务名称:** {task.name}\n**执行状态:** <font color="{'info' if success else 'warning'}">{status_text}</font>\n**执行时间:** {local_run_time}\n**任务类型:** {task_type_text}\n**执行引擎:** {task.engine.upper()}\n**浏览器:** {task.browser.capitalize()}\n**执行时长:** {execution_details.get('duration_formatted', '0秒')}\n\n**执行统计:**\n总用例数: {execution_details.get('total_count', 0)}\n成功用例: {execution_details.get('passed_count', 0)}\n失败用例: {execution_details.get('failed_count', 0)}\n通过率: {execution_details.get('pass_rate', '0%')}{f"\n\n**执行结果:** {result_message}" if result_message else ""}\n\n*此消息由 TestHub 测试管理平台自动发送*"""
-                        }
-                    }
-                elif bot_type == 'feishu':  # 飞书
-                    message_data = {
-                        "msg_type": "interactive",
-                        "card": {
-                            "config": {
-                                "wide_screen_mode": True
-                            },
-                            "header": {
-                                "title": {
-                                    "tag": "plain_text",
-                                    "content": f"UI自动化定时任务执行{status_text}"
-                                },
-                                "template": "blue" if success else "red"
-                            },
-                            "elements": [
-                                {
-                                    "tag": "div",
-                                    "text": {
-                                        "tag": "lark_md",
-                                        "content": f"**任务名称:** {task.name}\n**执行状态:** {status_text}\n**执行时间:** {local_run_time}\n**任务类型:** {task_type_text}\n**执行引擎:** {task.engine.upper()}\n**浏览器:** {task.browser.capitalize()}\n**执行时长:** {execution_details.get('duration_formatted', '0秒')}"
-                                    }
-                                },
-                                {
-                                    "tag": "div",
-                                    "text": {
-                                        "tag": "lark_md",
-                                        "content": f"**执行统计:**\n总用例数: {execution_details.get('total_count', 0)}\n成功用例: {execution_details.get('passed_count', 0)}\n失败用例: {execution_details.get('failed_count', 0)}\n通过率: {execution_details.get('pass_rate', '0%')}"
-                                    }
-                                },
-                                {
-                                    "tag": "div",
-                                    "text": {
-                                        "tag": "lark_md",
-                                        "content": f"**执行结果:** {result_message}"
-                                    }
-                                } if result_message else None
-                            ]
-                        }
-                    }
-                    # 过滤掉None值
-                    message_data['card']['elements'] = [e for e in message_data['card']['elements'] if e]
-                elif bot_type == 'dingtalk':  # 钉钉
-
-                    content_parts = [
-                        f"# UI定时任务执行{status_text}",
-                        f"",
-                        f"> **任务名称: {task.name}**",
-                        f"> - 执行状态: {status_text}",
-                        f"> - 执行时间: {timezone.localtime(task.last_run_time).strftime('%Y-%m-%d %H:%M:%S') if task.last_run_time else '未知'}",
-                        f"> - 任务类型: {task_type_text}",
-                        f"> - 执行时长: {execution_details.get('duration_formatted', '0秒')}",
-                        f"> - 执行引擎: {task.engine.upper()}",
-                        f"> - 浏览器: {task.browser.capitalize()}",
-                        
-                        f"",
-                        f"> **执行统计**:",
-                        f"> - 总用例数: {execution_details.get('total_count', 0)}",
-                        f"> - 成功用例: {execution_details.get('passed_count', 0)}",
-                        f"> - 失败用例: {execution_details.get('failed_count', 0)}",
-                        f"> - 通过率: {execution_details.get('pass_rate', '0%')}",
-                        f"",
-                        f"> **执行结果**: {result_message}" if result_message else ""
-                    ]
-
-                    message_data = {
-                        "msgtype": "markdown",
-                        "markdown": {
-                            "title": f"UI自动化定时任务执行{status_text}",
-                            "text": "\n".join(content_parts)
-                        }
-                    }
-
-                    # 钉钉机器人签名验证
-                    secret = bot.get('secret')
-                    if secret:
-                        import time
-                        import hmac
-                        import hashlib
-                        import base64
-                        import urllib.parse
-
-                        timestamp = str(round(time.time() * 1000))
-                        string_to_sign = f'{timestamp}\n{secret}'
-                        string_to_sign_enc = string_to_sign.encode('utf-8')
-                        secret_enc = secret.encode('utf-8')
-                        hmac_code = hmac.new(secret_enc, string_to_sign_enc, digestmod=hashlib.sha256).digest()
-                        sign = urllib.parse.quote_plus(base64.b64encode(hmac_code))
-
-                        # 在URL中添加签名参数
-                        if '?' in webhook_url:
-                            webhook_url += f'&timestamp={timestamp}&sign={sign}'
-                        else:
-                            webhook_url += f'?timestamp={timestamp}&sign={sign}'
-                else:
-                    logger.warning(f"未知的机器人类型: {bot_type}")
-                    continue
-
-                # 发送webhook请求
-                try:
-                    logger.info(f"发送请求到: {webhook_url}")
-                    logger.info(f"消息数据: {json.dumps(message_data, ensure_ascii=False, indent=2)}")
-
-                    response = requests.post(
-                        webhook_url,
-                        json=message_data,
-                        headers={'Content-Type': 'application/json'},
-                        timeout=10
-                    )
-
-                    logger.info(f"响应状态码: {response.status_code}")
-                    logger.info(f"响应内容: {response.text}")
-
-                    if response.status_code == 200:
-                        logger.info(f"成功发送通知到 {bot.get('name', 'Unknown')}")
-
-                        # 记录通知日志
-                        UiNotificationLog.objects.create(
-                            task=task,
-                            task_name=task.name,
-                            task_type=task.task_type,
-                            notification_type='task_execution',
-                            sender_name='系统Webhook通知',
-                            sender_email='system@notification.com',
-                            recipient_info=[{'name': bot.get('name', 'Unknown'), 'webhook_url': webhook_url}],
-                            webhook_bot_info=bot,
-                            notification_content=json.dumps(message_data, ensure_ascii=False),
-                            status='success',
-                            response_info={'status_code': response.status_code, 'response': response.text},
-                            sent_at=timezone.now()
-                        )
-                    else:
-                        logger.error(f"发送通知失败，状态码: {response.status_code}, 响应: {response.text}")
-
-                        # 记录失败日志
-                        UiNotificationLog.objects.create(
-                            task=task,
-                            task_name=task.name,
-                            task_type=task.task_type,
-                            notification_type='task_execution',
-                            sender_name='系统Webhook通知',
-                            sender_email='system@notification.com',
-                            recipient_info=[{'name': bot.get('name', 'Unknown'), 'webhook_url': webhook_url}],
-                            webhook_bot_info=bot,
-                            notification_content=json.dumps(message_data, ensure_ascii=False),
-                            status='failed',
-                            error_message=f'HTTP {response.status_code}: {response.text}',
-                            response_info={'status_code': response.status_code, 'response': response.text}
-                        )
-
-                except requests.exceptions.RequestException as e:
-                    logger.error(f"发送webhook请求失败: {str(e)}")
-
-                    # 记录失败日志
-                    UiNotificationLog.objects.create(
-                        task=task,
-                        task_name=task.name,
-                        task_type=task.task_type,
-                        notification_type='task_execution',
-                        sender_name='系统Webhook通知',
-                        sender_email='system@notification.com',
-                        recipient_info=[{'name': bot.get('name', 'Unknown'), 'webhook_url': webhook_url}],
-                        webhook_bot_info=bot,
-                        notification_content=json.dumps(message_data, ensure_ascii=False),
-                        status='failed',
-                        error_message=str(e)
-                    )
+                UiNotificationLog.objects.create(**log_kwargs)
 
         except Exception as e:
             logger.error(f"发送Webhook通知失败: {str(e)}", exc_info=True)
@@ -2836,11 +2566,6 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
     def _send_email_notification(self, task, success):
         """发送邮件通知"""
         try:
-            from django.core.mail import EmailMessage
-            from django.conf import settings
-
-            logger.info("=== 开始发送邮件通知 ===")
-
             # 获取收件人列表
             recipients = []
             if task.notify_emails:
@@ -2855,148 +2580,45 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
 
             # 准备邮件内容
             subject = f"UI自动化定时任务执行{'成功' if success else '失败'}: {task.name}"
-
-            # 构建详细的执行信息
             execution_details = self._build_execution_details(task, success)
 
-            # HTML 格式的邮件内容，排版更好看
-            message = f"""
-            <html>
-            <head>
-                <meta charset="utf-8">
-                <style>
-                    body {{ font-family: 'Microsoft YaHei', Arial, sans-serif; line-height: 1.6; color: #333; }}
-                    .container {{ max-width: 800px; margin: 0 auto; padding: 20px; }}
-                    .header {{ background-color: {'#4CAF50' if success else '#f44336'}; color: white; padding: 20px; text-align: center; border-radius: 5px 5px 0 0; }}
-                    .header h1 {{ margin: 0; font-size: 24px; }}
-                    .content {{ background-color: #f9f9f9; padding: 20px; border: 1px solid #ddd; border-radius: 0 0 5px 5px; }}
-                    .section {{ margin-bottom: 20px; padding-bottom: 20px; border-bottom:1px solid #eee; }}
-                    .section:last-child {{ border-bottom: none; }}
-                    .section-title {{ font-size: 18px; font-weight: bold; color: #555; margin-bottom: 10px; }}
-                    .info-row {{ display: flex; margin-bottom: 8px; }}
-                    .info-label {{ width: 120px; font-weight: bold; color: #666; }}
-                    .info-value {{ flex: 1; color: #333; }}
-                    .status-badge {{ display: inline-block; padding: 5px 15px; border-radius: 3px; color: white; font-weight: bold; }}
-                    .status-success {{ background-color: #4CAF50; }}
-                    .status-failed {{ background-color: #f44336; }}
-                    .stats-table {{ width: 100%; border-collapse: collapse; margin-top: 10px; }}
-                    .stats-table th {{ background-color: #f5f5f5; padding: 10px; text-align: left; border-bottom: 2px solid #ddd; }}
-                    .stats-table td {{ padding: 10px; border-bottom:1px solid #eee; }}
-                    .stats-table tr:hover {{ background-color: #f9f9f9; }}
-                    .success {{ color: #4CAF50; font-weight: bold; }}
-                    .failed {{ color: #f44336; font-weight: bold; }}
-                    .error-box {{ background-color: #ffebee; border-left: 4px solid #f44336; padding: 10px; margin-top: 10px; }}
-                    .footer {{ text-align: center; color: #999; font-size: 12px; margin-top: 20px; }}
-                </style>
-            </head>
-            <body>
-                <div class="container">
-                    <div class="header">
-                        <h1>UI自动化定时任务执行{'成功' if success else '失败'}</h1>
-                    </div>
-                    <div class="content">
-                        <div class="section">
-                            <div class="section-title">基本信息</div>
-                            <div class="info-row">
-                                <div class="info-label">任务名称:</div>
-                                <div class="info-value">{task.name}</div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">执行状态:</div>
-                                <div class="info-value"><span class="status-badge {'status-success' if success else 'status-failed'}">{'成功' if success else '失败'}</span></div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">执行时间:</div>
-                                <div class="info-value">{timezone.localtime(task.last_run_time).strftime('%Y-%m-%d %H:%M:%S') if task.last_run_time else '未知'}</div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">任务类型:</div>
-                                <div class="info-value">{'测试套件执行' if task.task_type == 'TEST_SUITE' else '测试用例执行'}</div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">执行引擎:</div>
-                                <div class="info-value">{task.engine.upper()}</div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">浏览器:</div>
-                                <div class="info-value">{task.browser.capitalize()}</div>
-                            </div>
-                            <div class="info-row">
-                                <div class="info-label">执行时长:</div>
-                                <div class="info-value">{execution_details.get('duration_formatted', '0秒')}</div>
-                            </div>
-                        </div>
+            # 构建额外信息行
+            info_rows = [
+                {"label": "任务类型:", "value": '测试套件执行' if task.task_type == 'TEST_SUITE' else '测试用例执行'},
+                {"label": "执行引擎:", "value": task.engine.upper()},
+                {"label": "浏览器:", "value": task.browser.capitalize()},
+                {"label": "执行时长:", "value": execution_details.get('duration_formatted', '0秒')},
+            ]
 
-                        <div class="section">
-                            <div class="section-title">执行统计</div>
-                            <table class="stats-table">
-                                <tr>
-                                    <th>总用例数</th>
-                                    <th>成功用例</th>
-                                    <th>失败用例</th>
-                                    <th>通过率</th>
-                                </tr>
-                                <tr>
-                                    <td>{execution_details.get('total_count', 0)}</td>
-                                    <td class="success">{execution_details.get('passed_count', 0)}</td>
-                                    <td class="failed">{execution_details.get('failed_count', 0)}</td>
-                                    <td>{execution_details.get('pass_rate', '0%')}</td>
-                                </tr>
-                            </table>
-                        </div>
+            # 构建额外 section
+            extra_sections = []
+            if task.task_type == 'TEST_SUITE' and hasattr(task, 'test_suite') and task.test_suite:
+                extra_sections.append(NotificationService.build_info_section(
+                    '测试套件信息',
+                    [{"label": "套件名称:", "value": execution_details.get("suite_name", "N/A")}]
+                ))
+            elif task.task_type == 'TEST_CASE' and hasattr(task, 'test_case') and task.test_case:
+                extra_sections.append(NotificationService.build_info_section(
+                    '测试用例信息',
+                    [{"label": "用例名称:", "value": execution_details.get("case_name", "N/A")}]
+                ))
 
-                        {f'''<div class="section">
-                            <div class="section-title">测试套件信息</div>
-                            <div class="info-row">
-                                <div class="info-label">套件名称:</div>
-                                <div class="info-value">{execution_details.get('suite_name', 'N/A')}</div>
-                            </div>
-                        </div>''' if task.task_type == 'TEST_SUITE' else ''}
-
-                        {f'''<div class="section">
-                            <div class="section-title">测试用例信息</div>
-                            <div class="info-row">
-                                <div class="info-label">用例名称:</div>
-                                <div class="info-value">{execution_details.get('case_name', 'N/A')}</div>
-                            </div>
-                        </div>''' if task.task_type == 'TEST_CASE' else ''}
-
-                        {f'''<div class="section">
-                            <div class="section-title">失败用例详情</div>
-                            {execution_details.get('failed_cases_html', '<p>无失败用例</p>')}
-                        </div>''' if execution_details.get('failed_count', 0) > 0 else ''}
-
-                        {f'''<div class="section">
-                            <div class="section-title">错误信息</div>
-                            <div class="error-box">
-                                {task.error_message if task.error_message else '无错误信息'}
-                            </div>
-                        </div>''' if task.error_message else ''}
-
-                        <div class="footer">
-                            <p>此邮件由 TestHub 测试管理平台自动发送，请勿回复。</p>
-                            <p>发送时间: {timezone.localtime(timezone.now()).strftime('%Y-%m-%d %H:%M:%S')}</p>
-                        </div>
-                    </div>
-                </div>
-            </body>
-            </html>
-            """
-
-            # 发送邮件
-            from_email = settings.DEFAULT_FROM_EMAIL
-            logger.info(f"准备发送邮件，发件人: {from_email}, 收件人: {recipients}")
-            
-            # 使用 EmailMessage 支持HTML格式
-            email = EmailMessage(
-                subject=subject,
-                body=message,
-                from_email=from_email,
-                to=recipients
+            message = NotificationService.build_task_execution_email(
+                header_title=f"UI自动化定时任务执行{'成功' if success else '失败'}",
+                task_name=task.name,
+                success=success,
+                execution_time=timezone.localtime(task.last_run_time).strftime('%Y-%m-%d %H:%M:%S') if task.last_run_time else '未知',
+                info_rows=info_rows,
+                stats=execution_details,
+                extra_sections=extra_sections,
+                error_message=task.error_message,
             )
-            email.content_subtype = 'html'
-            email.send()
-            logger.info("邮件发送成功")
+
+            result = NotificationService.send_task_execution_notification(
+                subject=subject,
+                html_body=message,
+                recipients=recipients,
+            )
 
             # 记录通知日志
             UiNotificationLog.objects.create(
@@ -3005,10 +2627,11 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
                 task_type=task.task_type,
                 notification_type='task_execution',
                 sender_name='系统邮件通知',
-                sender_email=from_email,
-                recipient_info=[{'email': email} for email in recipients],
+                sender_email=result['from_email'] or '',
+                recipient_info=[{'email': email} for email in result['recipients']],
                 notification_content=message,
-                status='success',
+                status='success' if result['success'] else 'failed',
+                error_message=result['error'] or '',
                 sent_at=timezone.now()
             )
 
@@ -3364,7 +2987,6 @@ class RecordingViewSet(viewsets.GenericViewSet):
         if not value:
             return False
         # 任何数字
-        import re
         has_digit = bool(re.search(r'\d', value))
         # 长数字串
         long_number = bool(re.search(r'\d{4,}', value))
@@ -3450,234 +3072,17 @@ class AICaseViewSet(viewsets.ModelViewSet):
             logs="正在分析任务...\n"
         )
 
-        # 异步执行
-        import threading
-        import os
-        from asgiref.sync import sync_to_async
-        from django.db import connection, DatabaseError
-        from .ai_agent import run_full_process_sync
-
-        def run_task():
-            # 注册停止信号
-            STOP_SIGNALS[execution_record.id] = False
-
-            # 关键修复：关闭旧连接，避免子线程共享主线程的连接
-            try:
-                connection.close()
-            except:
-                pass
-
-            # 设置环境变量，允许在后台线程中使用同步 ORM
-            os.environ['DJANGO_ALLOW_ASYNC_UNSAFE'] = 'true'
-
-            def safe_save(record, update_fields=None, max_retries=3):
-                """安全的保存方法，带有重试机制"""
-                for attempt in range(max_retries):
-                    try:
-                        record.save(update_fields=update_fields)
-                        return True
-                    except (DatabaseError, Exception) as e:
-                        error_str = str(e)
-                        # 检查是否是MySQL连接错误
-                        if '2006' in error_str or 'MySQL server has gone away' in error_str or '0' == error_str:
-                            if attempt < max_retries - 1:
-                                logger.warning(f"数据库连接失败 (尝试 {attempt + 1}/{max_retries}): {e}")
-                                # 关闭旧连接并重试
-                                try:
-                                    connection.close()
-                                except:
-                                    pass
-                                import time
-                                time.sleep(0.5)  # 等待一下再重试
-                                continue
-                            else:
-                                logger.error(f"数据库保存失败，已达最大重试次数: {e}")
-                                raise
-                        else:
-                            # 其他错误直接抛出
-                            logger.error(f"数据库保存失败: {e}")
-                            raise
-                return False
-
-            try:
-                def should_stop():
-                    return STOP_SIGNALS.get(execution_record.id, False)
-
-                async def on_analysis_complete(planned_tasks):
-                    execution_record.planned_tasks = planned_tasks
-                    execution_record.logs += "任务分析完成，开始执行...\n"
-                    await sync_to_async(safe_save)(execution_record, update_fields=['planned_tasks', 'logs'])
-
-                async def on_step_update(step_info):
-                    try:
-                        # 处理日志
-                        if step_info.get('type') == 'log':
-                            content = step_info.get('content')
-                            if content:
-                                execution_record.logs += content
-                                await sync_to_async(safe_save)(execution_record, update_fields=['logs'])
-                            return
-
-                        # 处理任务状态
-                        task_id = step_info.get('task_id')
-                        status = step_info.get('status')
-                        if task_id and status:
-                            updated = False
-                            for task in execution_record.planned_tasks:
-                                if task['id'] == task_id:
-                                    task['status'] = status
-                                    updated = True
-                                    break
-                            if updated:
-                                await sync_to_async(safe_save)(execution_record, update_fields=['planned_tasks'])
-                    except Exception as e:
-                        logger.error(f"更新步骤状态失败: {e}")
-
-                history = run_full_process_sync(
-                    ai_case.task_description,
-                    analysis_callback=on_analysis_complete,
-                    step_callback=on_step_update,
-                    should_stop=should_stop
-                )
-
-                # 检查是否是手动停止
-                if should_stop():
-                    execution_record.status = 'stopped'
-                    execution_record.logs += "\n[System] 任务已由用户停止。"
-                else:
-                    # 更新成功状态
-                    execution_record.status = 'passed'
-                    execution_record.logs += "\n执行完成。"
-
-                    # 记录任务完成统计信息
-                    if execution_record.planned_tasks:
-                        total_tasks = len(execution_record.planned_tasks)
-                        completed_tasks = len(
-                            [t for t in execution_record.planned_tasks if t.get('status') == 'completed'])
-                        pending_tasks = len([t for t in execution_record.planned_tasks if t.get('status') == 'pending'])
-                        logger.info(
-                            f"🏁 Task completion summary: {completed_tasks}/{total_tasks} tasks completed, {pending_tasks} pending")
-
-                execution_record.end_time = timezone.now()
-                execution_record.duration = (execution_record.end_time - execution_record.start_time).total_seconds()
-
-                # 格式化 history 为日志 (如果不是停止状态)
-                steps = []
-                if history:
-                    if hasattr(history, 'steps'):
-                        steps = [extract_step_info(s, i) for i, s in enumerate(history.steps)]
-
-                execution_record.steps_completed = steps
-
-                # 自动标记已完成的任务
-                if execution_record.planned_tasks:
-                    self._auto_mark_completed_tasks(execution_record)
-
-                # 处理GIF录制文件
-                self._process_gif_recording(execution_record, history)
-
-                safe_save(execution_record)
-
-            except Exception as e:
-                execution_record.status = 'failed'
-                execution_record.end_time = timezone.now()
-                execution_record.duration = (execution_record.end_time - execution_record.start_time).total_seconds()
-                execution_record.logs += f"\n执行出错: {str(e)}"
-                try:
-                    safe_save(execution_record)
-                except:
-                    # 如果保存失败，至少尝试保存基本信息
-                    logger.error(f"保存失败状态时出错: {e}")
-                    pass
-            finally:
-                # 清理停止信号
-                if execution_record.id in STOP_SIGNALS:
-                    del STOP_SIGNALS[execution_record.id]
-
-        thread = threading.Thread(target=run_task)
-        thread.daemon = True
-        thread.start()
+        from .ai_execution_helpers import start_ai_execution_thread
+        start_ai_execution_thread(
+            execution_record,
+            ai_case.task_description,
+            STOP_SIGNALS,
+        )
 
         return Response({
             'message': 'AI 用例开始执行',
             'execution_id': execution_record.id
         })
-
-    def _process_gif_recording(self, execution_record, history):
-        """
-        处理GIF录制文件
-        在执行完成后查找生成的GIF文件并保存路径到数据库
-        """
-        try:
-            import os
-            from django.conf import settings
-            from datetime import datetime
-
-            # browser-use 默认生成的GIF文件名（固定为agent_history.gif）
-            default_gif_path = os.path.join(os.getcwd(), 'agent_history.gif')
-
-            # 如果找到GIF文件，移动到media/ai_recording目录并重命名
-            if os.path.exists(default_gif_path):
-                import shutil
-
-                # 创建录制文件目录
-                gif_dir = os.path.join(settings.MEDIA_ROOT, 'ai_recording')
-                os.makedirs(gif_dir, exist_ok=True)
-
-                # 生成新的文件名：用例名称+年月日时分秒
-                timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
-                # 清理用例名称中的非法字符
-                safe_case_name = "".join(
-                    [c if c.isalnum() or c in (' ', '_', '-') else '_' for c in execution_record.case_name])
-                new_gif_filename = f"{safe_case_name}_{timestamp}.gif"
-                new_gif_path = os.path.join(gif_dir, new_gif_filename)
-
-                # 移动并重命名文件
-                shutil.move(default_gif_path, new_gif_path)
-
-                # 保存相对路径到数据库（使用正斜杠，确保跨平台兼容）
-                relative_path = f'media/ai_recording/{new_gif_filename}'
-                execution_record.gif_path = relative_path
-
-                logger.info(f"✅ GIF recording saved to: {relative_path}")
-            else:
-                logger.warning(f"⚠️ GIF file not found at: {default_gif_path}")
-        except Exception as e:
-            logger.warning(f"⚠️ Failed to process GIF recording: {e}")
-
-    def _auto_mark_completed_tasks(self, execution_record):
-        """
-        自动标记已完成的任务
-        通过分析执行历史和当前任务状态，自动标记那些已经执行但未被标记完成的任务
-        """
-        try:
-            # 记录初始状态
-            initial_completed = 0
-            initial_pending = 0
-            if execution_record.planned_tasks:
-                initial_completed = len([t for t in execution_record.planned_tasks if t.get('status') == 'completed'])
-                initial_pending = len([t for t in execution_record.planned_tasks if t.get('status') == 'pending'])
-                logger.info(f"📊 Before auto-mark: {initial_completed} completed, {initial_pending} pending tasks")
-
-            # 如果执行成功，标记所有任务为完成
-            if execution_record.status == 'passed' and execution_record.planned_tasks:
-                auto_marked_count = 0
-                for task in execution_record.planned_tasks:
-                    # 只对标记为pending的任务进行处理
-                    if task.get('status') == 'pending':
-                        task['status'] = 'completed'
-                        auto_marked_count += 1
-                        logger.info(f"🔒 Auto-marked task {task['id']} as completed")
-
-                if auto_marked_count > 0:
-                    logger.info(f"✨ Auto-marked {auto_marked_count} tasks as completed")
-                else:
-                    logger.info("📋 No pending tasks needed auto-marking")
-
-            # TODO: 可以添加更智能的分析逻辑来识别部分完成的任务
-
-        except Exception as e:
-            logger.warning(f"⚠️ Failed to auto-mark completed tasks: {e}")
 
 
 # 全局停止信号字典 {execution_id: bool}
@@ -3769,180 +3174,14 @@ class AIExecutionRecordViewSet(viewsets.ModelViewSet):
             logs="正在分析任务...\n"
         )
 
-        # 异步执行
-        import threading
-        import os
-        from asgiref.sync import sync_to_async
-        from django.db import connection, DatabaseError
-        from .ai_agent import run_full_process_sync
-
-        def run_task():
-            # 注册停止信号
-            STOP_SIGNALS[execution_record.id] = False
-
-            # 关键修复：关闭旧连接，避免子线程共享主线程的连接
-            try:
-                connection.close()
-            except:
-                pass
-
-            # 设置环境变量，允许在后台线程中使用同步 ORM
-            os.environ['DJANGO_ALLOW_ASYNC_UNSAFE'] = 'true'
-
-            def safe_save(record, update_fields=None, max_retries=3):
-                """安全的保存方法，带有重试机制"""
-                for attempt in range(max_retries):
-                    try:
-                        record.save(update_fields=update_fields)
-                        return True
-                    except (DatabaseError, Exception) as e:
-                        error_str = str(e)
-                        # 检查是否是MySQL连接错误
-                        if '2006' in error_str or 'MySQL server has gone away' in error_str or '0' == error_str:
-                            if attempt < max_retries - 1:
-                                logger.warning(f"数据库连接失败 (尝试 {attempt + 1}/{max_retries}): {e}")
-                                # 关闭旧连接并重试
-                                try:
-                                    connection.close()
-                                except:
-                                    pass
-                                import time
-                                time.sleep(0.5)  # 等待一下再重试
-                                continue
-                            else:
-                                logger.error(f"数据库保存失败，已达最大重试次数: {e}")
-                                raise
-                        else:
-                            # 其他错误直接抛出
-                            logger.error(f"数据库保存失败: {e}")
-                            raise
-                return False
-
-            try:
-                # 定义异步安全的 should_stop
-                async def should_stop_async():
-                    # 优先检查内存信号
-                    if STOP_SIGNALS.get(execution_record.id, False):
-                        return True
-                    # 兜底检查数据库状态 (使用 sync_to_async 避免异步上下文错误)
-                    await sync_to_async(execution_record.refresh_from_db)()
-                    return execution_record.status == 'stopped'
-
-                # 定义同步版本的 should_stop 用于最后检查
-                def should_stop_sync():
-                    if STOP_SIGNALS.get(execution_record.id, False):
-                        return True
-                    execution_record.refresh_from_db()
-                    return execution_record.status == 'stopped'
-
-                async def on_analysis_complete(planned_tasks):
-                    execution_record.planned_tasks = planned_tasks
-                    execution_record.logs += "任务分析完成，开始执行...\n"
-                    await sync_to_async(safe_save)(execution_record, update_fields=['planned_tasks', 'logs'])
-
-                async def on_step_update(step_info):
-                    try:
-                        # 处理日志
-                        if step_info.get('type') == 'log':
-                            content = step_info.get('content')
-                            if content:
-                                execution_record.logs += content
-                                # 立即保存到数据库，确保前端轮询能看到最新日志
-                                await sync_to_async(safe_save)(execution_record, update_fields=['logs'])
-                            return
-
-                        # 处理任务状态
-                        task_id = step_info.get('task_id')
-                        status = step_info.get('status')
-                        logger.info(f"DEBUG: on_step_update received: task_id={task_id}, status={status}")
-
-                        if task_id and status:
-                            updated = False
-                            if execution_record.planned_tasks:
-                                for task in execution_record.planned_tasks:
-                                    # 确保类型一致进行比较
-                                    if str(task['id']) == str(task_id):
-                                        old_status = task.get('status', 'pending')
-                                        task['status'] = status
-                                        updated = True
-                                        logger.info(f"DEBUG: Updated task {task_id} from {old_status} to {status}")
-                                        break
-                            if updated:
-                                # 立即保存到数据库，确保前端轮询能看到最新状态
-                                await sync_to_async(safe_save)(execution_record, update_fields=['planned_tasks'])
-                            else:
-                                logger.warning(
-                                    f"DEBUG: Task ID {task_id} not found in planned_tasks: {execution_record.planned_tasks}")
-                    except Exception as e:
-                        logger.error(f"更新步骤状态失败: {e}", exc_info=True)
-
-                history = run_full_process_sync(
-                    task_description,
-                    analysis_callback=on_analysis_complete,
-                    step_callback=on_step_update,
-                    should_stop=should_stop_async,  # 传递异步版本
-                    execution_mode=execution_mode,
-                    enable_gif=enable_gif,  # 传递GIF录制开关
-                    case_name=task_description[:50] if task_description else "Adhoc Task"  # 传递用例名称用于GIF文件命名
-                )
-
-                # 检查是否是手动停止 (使用同步版本)
-                if should_stop_sync():
-                    execution_record.status = 'stopped'
-                    execution_record.logs += "\n[System] 任务已由用户停止。"
-                else:
-                    # 更新成功状态
-                    execution_record.status = 'passed'
-                    execution_record.logs += "\n执行完成。"
-
-                    # 记录任务完成统计信息
-                    if execution_record.planned_tasks:
-                        total_tasks = len(execution_record.planned_tasks)
-                        completed_tasks = len(
-                            [t for t in execution_record.planned_tasks if t.get('status') == 'completed'])
-                        pending_tasks = len([t for t in execution_record.planned_tasks if t.get('status') == 'pending'])
-                        logger.info(
-                            f"🏁 Task completion summary: {completed_tasks}/{total_tasks} tasks completed, {pending_tasks} pending")
-
-                execution_record.end_time = timezone.now()
-                execution_record.duration = (execution_record.end_time - execution_record.start_time).total_seconds()
-
-                # 格式化 history 为日志 (如果不是停止状态)
-                steps = []
-                if history:
-                    if hasattr(history, 'steps'):
-                        steps = [extract_step_info(s, i) for i, s in enumerate(history.steps)]
-
-                execution_record.steps_completed = steps
-
-                # 自动标记已完成的任务
-                if execution_record.planned_tasks:
-                    self._auto_mark_completed_tasks(execution_record)
-
-                # 处理GIF录制文件
-                self._process_gif_recording(execution_record, history)
-
-                safe_save(execution_record)
-
-            except Exception as e:
-                execution_record.status = 'failed'
-                execution_record.end_time = timezone.now()
-                execution_record.duration = (execution_record.end_time - execution_record.start_time).total_seconds()
-                execution_record.logs += f"\n执行出错: {str(e)}"
-                try:
-                    safe_save(execution_record)
-                except:
-                    # 如果保存失败，至少尝试保存基本信息
-                    logger.error(f"保存失败状态时出错: {e}")
-                    pass
-            finally:
-                # 清理停止信号
-                if execution_record.id in STOP_SIGNALS:
-                    del STOP_SIGNALS[execution_record.id]
-
-        thread = threading.Thread(target=run_task)
-        thread.daemon = True
-        thread.start()
+        from .ai_execution_helpers import start_ai_execution_thread
+        start_ai_execution_thread(
+            execution_record,
+            task_description,
+            STOP_SIGNALS,
+            execution_mode=execution_mode,
+            enable_gif=enable_gif,
+        )
 
         return Response({
             'message': 'AI 任务开始执行',
@@ -3970,82 +3209,6 @@ class AIExecutionRecordViewSet(viewsets.ModelViewSet):
                 return Response({'message': '任务不在运行中'}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-    def _process_gif_recording(self, execution_record, history):
-        """
-        处理GIF录制文件
-        在执行完成后查找生成的GIF文件并保存路径到数据库
-        """
-        try:
-            import os
-            from django.conf import settings
-            from datetime import datetime
-
-            # browser-use 默认生成的GIF文件名（固定为agent_history.gif）
-            default_gif_path = os.path.join(os.getcwd(), 'agent_history.gif')
-
-            # 如果找到GIF文件，移动到media/ai_recording目录并重命名
-            if os.path.exists(default_gif_path):
-                import shutil
-
-                # 创建录制文件目录
-                gif_dir = os.path.join(settings.MEDIA_ROOT, 'ai_recording')
-                os.makedirs(gif_dir, exist_ok=True)
-
-                # 生成新的文件名：用例名称+年月日时分秒
-                timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
-                # 清理用例名称中的非法字符
-                safe_case_name = "".join(
-                    [c if c.isalnum() or c in (' ', '_', '-') else '_' for c in execution_record.case_name])
-                new_gif_filename = f"{safe_case_name}_{timestamp}.gif"
-                new_gif_path = os.path.join(gif_dir, new_gif_filename)
-
-                # 移动并重命名文件
-                shutil.move(default_gif_path, new_gif_path)
-
-                # 保存相对路径到数据库（使用正斜杠，确保跨平台兼容）
-                relative_path = f'media/ai_recording/{new_gif_filename}'
-                execution_record.gif_path = relative_path
-
-                logger.info(f"✅ GIF recording saved to: {relative_path}")
-            else:
-                logger.warning(f"⚠️ GIF file not found at: {default_gif_path}")
-        except Exception as e:
-            logger.warning(f"⚠️ Failed to process GIF recording: {e}")
-
-    def _auto_mark_completed_tasks(self, execution_record):
-        """
-        自动标记已完成的任务
-        通过分析执行历史和当前任务状态，自动标记那些已经执行但未被标记完成的任务
-        """
-        try:
-            # 记录初始状态
-            initial_completed = 0
-            initial_pending = 0
-            if execution_record.planned_tasks:
-                initial_completed = len([t for t in execution_record.planned_tasks if t.get('status') == 'completed'])
-                initial_pending = len([t for t in execution_record.planned_tasks if t.get('status') == 'pending'])
-                logger.info(f"📊 Before auto-mark: {initial_completed} completed, {initial_pending} pending tasks")
-
-            # 如果执行成功，标记所有任务为完成
-            if execution_record.status == 'passed' and execution_record.planned_tasks:
-                auto_marked_count = 0
-                for task in execution_record.planned_tasks:
-                    # 只对标记为pending的任务进行处理
-                    if task.get('status') == 'pending':
-                        task['status'] = 'completed'
-                        auto_marked_count += 1
-                        logger.info(f"🔒 Auto-marked task {task['id']} as completed")
-
-                if auto_marked_count > 0:
-                    logger.info(f"✨ Auto-marked {auto_marked_count} tasks as completed")
-                else:
-                    logger.info("📋 No pending tasks needed auto-marking")
-
-            # TODO: 可以添加更智能的分析逻辑来识别部分完成的任务
-
-        except Exception as e:
-            logger.warning(f"⚠️ Failed to auto-mark completed tasks: {e}")
 
     @action(detail=True, methods=['get'], url_path='report')
     def generate_report(self, request, pk=None):
@@ -4122,7 +3285,6 @@ class AIExecutionRecordViewSet(viewsets.ModelViewSet):
             pdf_buffer = pdf_generator.generate()
 
             # 生成文件名
-            from datetime import datetime
             timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
             safe_case_name = "".join([c if c.isalnum() or c in (' ', '_', '-') else '_' for c in record.case_name])
             filename = f"AI_Report_{safe_case_name}_{timestamp}.pdf"

@@ -4,7 +4,6 @@
       <h3>{{ $t('apiTesting.report.title') }}</h3>
       <div class="actions">
         <el-button type="primary" @click="refreshReports">{{ $t('apiTesting.report.refreshReport') }}</el-button>
-        <el-button @click="openAllureReport">{{ $t('apiTesting.report.viewAllureReport') }}</el-button>
       </div>
     </div>
 
@@ -36,9 +35,19 @@
             {{ formatDate(scope.row.created_at) }}
           </template>
         </el-table-column>
-        <el-table-column :label="$t('apiTesting.common.operation')" width="150">
+        <el-table-column :label="$t('apiTesting.common.operation')" width="200">
           <template #default="scope">
-            <el-button link type="primary" @click="viewReportDetail(scope.row)">{{ $t('apiTesting.report.generateAndViewReport') }}</el-button>
+            <el-button link type="primary" @click="generateReport(scope.row)">
+              {{ $t('apiTesting.report.generateReport') }}
+            </el-button>
+            <el-button
+              v-if="scope.row.report_url"
+              link
+              type="success"
+              @click="viewReport(scope.row)"
+            >
+              {{ $t('apiTesting.report.viewReport') }}
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -52,6 +61,7 @@ import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import api from '@/utils/api'
 import dayjs from 'dayjs'
+import { safeOpenUrl } from '@/utils/safeOpen'
 
 const { t } = useI18n()
 const reports = ref([])
@@ -73,55 +83,47 @@ const refreshReports = async () => {
   await loadReports()
 }
 
-const generateAndOpenAllureReport = async (executionId) => {
+const generateReport = async (report) => {
   try {
-    // 调用API生成Allure报告数据
-    const response = await api.post(`/api-testing/test-executions/${executionId}/generate-allure-report/`)
+    const response = await api.post(`/api-testing/test-executions/${report.id}/generate-allure-report/`)
+    report.report_url = response.data.report_url || null
     ElMessage.success(t('apiTesting.messages.success.reportGenerated'))
-
-    // 直接使用相对路径，确保通过Vite代理访问后端媒体文件
-    const reportUrl = response.data.report_url;
-    window.open(reportUrl, '_blank')
   } catch (error) {
     ElMessage.error(t('apiTesting.messages.error.reportGenerateFailed'))
   }
 }
 
-const openAllureReport = () => {
-  // 提示用户需要先选择一个执行记录来生成报告
-  ElMessage.info(t('apiTesting.report.selectExecutionTip'))
-}
-
-const viewReportDetail = (report) => {
-  // 生成并打开Allure报告
-  generateAndOpenAllureReport(report.id)
+const viewReport = (report) => {
+  if (!report.report_url) {
+    ElMessage.info(t('apiTesting.report.selectExecutionTip'))
+    return
+  }
+  safeOpenUrl(report.report_url)
 }
 
 const getStatusType = (status) => {
   const typeMap = {
-    'PENDING': 'info',
-    'RUNNING': 'warning',
-    'COMPLETED': 'success',
-    'FAILED': 'danger',
-    'CANCELLED': 'info'
+    PENDING: 'info',
+    RUNNING: 'warning',
+    COMPLETED: 'success',
+    FAILED: 'danger',
+    CANCELLED: 'info',
   }
   return typeMap[status] || 'info'
 }
 
 const getStatusText = (status) => {
   const statusKey = {
-    'PENDING': 'pending',
-    'RUNNING': 'running',
-    'COMPLETED': 'completed',
-    'FAILED': 'failed',
-    'CANCELLED': 'cancelled'
+    PENDING: 'pending',
+    RUNNING: 'running',
+    COMPLETED: 'completed',
+    FAILED: 'failed',
+    CANCELLED: 'cancelled',
   }[status]
   return statusKey ? t(`apiTesting.report.status.${statusKey}`) : status
 }
 
-const formatDate = (dateString) => {
-  return dayjs(dateString).format('YYYY-MM-DD HH:mm:ss')
-}
+const formatDate = (dateString) => dayjs(dateString).format('YYYY-MM-DD HH:mm:ss')
 
 onMounted(() => {
   loadReports()

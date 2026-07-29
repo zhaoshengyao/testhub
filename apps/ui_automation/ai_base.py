@@ -268,12 +268,12 @@ try:
             parsed_data = None
             try:
                 parsed_data = json_module.loads(clean_content)
-            except:
+            except Exception:
                 try:
                     match = re.search(r'(\{.*\})', clean_content, re.DOTALL)
                     if match: parsed_data = json_module.loads(match.group(1))
-                except:
-                    pass
+                except Exception as e:
+                    logger.warning(f"Failed to parse JSON with regex fallback: {e}")
 
             # Wrapper classes
             class _ActionWrapper:
@@ -359,8 +359,8 @@ try:
             if hasattr(wrapped, 'usage') and wrapped.usage:
                 try:
                     _token_service.add_usage(llm.model, wrapped.usage)
-                except:
-                    pass
+                except Exception as e:
+                    logger.warning(f"Failed to add token usage: {e}")
 
             return wrapped
 
@@ -394,8 +394,8 @@ try:
                 if '--remote-debugging-port=' in str(arg):
                     try:
                         port = int(arg.split('=')[1]); break
-                    except:
-                        pass
+                    except Exception as e:
+                        logger.warning(f"Failed to extract port number from args: {e}")
         if hasattr(browser_profile, 'remote_debugging_port'):
             port = browser_profile.remote_debugging_port
 
@@ -447,8 +447,8 @@ try:
 
 
     ClickElementAction.__init__ = _patched_click_init
-except Exception:
-    pass
+except Exception as e:
+    logger.error(f"Failed to patch ClickElementAction: {e}", exc_info=True)
 
 # Patch ToolRegistry
 try:
@@ -612,8 +612,8 @@ try:
 
 
     Agent._judge_and_log = _patched_judge_and_log
-except Exception:
-    pass
+except Exception as e:
+    logger.error(f"Failed to patch Agent verdict: {e}", exc_info=True)
 
 # Patch LocalBrowserWatchdog._find_free_port to force port 9222 on Linux
 try:
@@ -655,12 +655,8 @@ class RawResponseLogger(BaseCallbackHandler):
         try:
             generation = response.generations[0][0]
             logger.info(f"DEBUG: Raw LLM Response: {generation.text}")
-        except:
-            pass
-
-
-# ============================================================================
-# PART 3: Base Browser Agent
+        except Exception as e:
+            logger.warning(f"Failed to log raw LLM response: {e}", exc_info=True)
 # ============================================================================
 
 from browser_use import Agent, Controller
@@ -741,7 +737,7 @@ class BaseBrowserAgent:
         try:
             object.__setattr__(self.llm, 'provider', self.provider)
             object.__setattr__(self.llm, 'model', self.model_name)
-        except:
+        except Exception:
             if not hasattr(self.llm, '__pydantic_extra__') or self.llm.__pydantic_extra__ is None:
                 self.llm.__pydantic_extra__ = {}
             self.llm.__pydantic_extra__['provider'] = self.provider
@@ -787,7 +783,7 @@ class BaseBrowserAgent:
                 else:
                     descriptions.append(f"{name}")
             return " | ".join(descriptions)
-        except:
+        except Exception:
             return "执行操作"
 
     async def analyze_task(self, task_description: str):
@@ -801,10 +797,8 @@ class BaseBrowserAgent:
                 import json
                 match = re.search(r'(\[.*\])', content, re.DOTALL)
                 if match: steps = json.loads(match.group(1))
-            except:
-                pass
-
-            if not steps:
+            except Exception as e:
+                logger.warning(f"Failed to parse task analysis JSON: {e}")
                 steps = [s.strip() for s in task_description.split('\n') if s.strip()]
 
             # 彻底清理生成的步骤描述中的重复编号
@@ -819,7 +813,7 @@ class BaseBrowserAgent:
                     cleaned_steps.append(desc)
 
             return [{'id': i + 1, 'description': s, 'status': 'pending'} for i, s in enumerate(cleaned_steps)]
-        except:
+        except Exception:
             return [{'id': 1, 'description': task_description, 'status': 'pending'}]
 
     def _cleanup_zombie_chrome(self):
@@ -1037,10 +1031,8 @@ class BaseBrowserAgent:
             # 在中文标点前加空格，避免它们成为 URL 的一部分
             final_task = re.sub(r'(https?://[^\s\u4e00-\u9fa5]+?)(?=[，；。、！])', r'\1 ', final_task)
             logger.info(f"🔧 Optimized task description for URL extraction")
-        except:
-            pass
-
-        browser_profile = self._create_browser_profile()
+        except Exception as e:
+            logger.warning(f"Failed to clean task description URLs: {e}")
 
         agent = Agent(
             task=final_task,

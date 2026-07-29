@@ -7,10 +7,15 @@ export default {
   },
   modules: {
     aiGeneration: 'AI Test Case Generation',
+    testCaseAndDefects: 'Test Cases & Defects',
     apiTesting: 'API Testing',
     uiAutomation: 'UI Automation Testing',
+    appAutomation: 'APP Automation Testing',
     aiIntelligentMode: 'AI Intelligent Mode',
-    configuration: 'Configuration Center'
+    aiAssistant: 'AI Assistant',
+    configuration: 'Configuration Center',
+    variables: 'Variable Management',
+    pipeline: 'AI Test Pipeline',
   },
   menu: {
     // AI Test Case Generation
@@ -20,10 +25,18 @@ export default {
     promptConfig: 'Prompt Configuration',
     projectManagement: 'Project Management',
     testCases: 'Test Cases',
+    createTestCase: 'Create Test Case',
+    testCaseDetail: 'Test Case Detail',
+    editTestCase: 'Edit Test Case',
     versionManagement: 'Version Management',
     reviewManagement: 'Review Management',
     reviewList: 'Review List',
     reviewTemplates: 'Review Templates',
+    defects: 'Defects',
+    createDefect: 'New Defect',
+    defectDetail: 'Defect Detail',
+    editDefect: 'Edit Defect',
+    testCaseAndDefects: 'Test Cases & Defects',
     testPlan: 'Test Plan',
     testReport: 'Test Report',
 
@@ -56,6 +69,22 @@ export default {
     uiEnvConfig: 'UI Environment Configuration',
     aiModeConfig: 'AI Mode Configuration',
     scheduledTaskConfig: 'Scheduled Task Configuration',
-    difyConfig: 'Dify Configuration'
+    difyConfig: 'Dify Configuration',
+    variableManagement: 'Variable Management',
+    variableGroups: 'Variable Groups',
+
+    // APP Automation
+    deviceManagement: 'Device Management',
+    appPackages: 'Package Management',
+    appSceneBuilder: 'Scene Builder',
+    // AI Assistant
+    aiAssistant: 'AI Assistant',
+    aiAssistantConfig: 'AI Assistant Config',
+
+    // Pipeline
+    pipelineList: 'Pipeline List',
+    pipelineDetail: 'Pipeline Detail',
+
+    appEnvConfig: 'APP Environment Config'
   }
 }

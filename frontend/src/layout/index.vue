@@ -3,7 +3,7 @@
     <el-container>
       <!-- 侧边栏 -->
       <el-aside width="240px">
-        <div class="logo" @click="router.push('/home')" style="cursor: pointer;">
+        <div class="logo" @click="router.push('/home')">
           <img :src="logoImage" alt="TestHub" class="logo-img" />
         </div>
         <el-menu
@@ -27,10 +27,6 @@
               <el-icon><Folder /></el-icon>
               <span>{{ $t('menu.projectManagement') }}</span>
             </el-menu-item>
-            <el-menu-item index="/ai-generation/testcases">
-              <el-icon><Document /></el-icon>
-              <span>{{ $t('menu.testCases') }}</span>
-            </el-menu-item>
             <el-menu-item index="/ai-generation/versions">
               <el-icon><Flag /></el-icon>
               <span>{{ $t('menu.versionManagement') }}</span>
@@ -52,6 +48,18 @@
               <el-icon><DataAnalysis /></el-icon>
               <span>{{ $t('menu.testReport') }}</span>
             </el-menu-item>
+          </template>
+
+          <!-- 用例与缺陷管理模块菜单 -->
+          <template v-else-if="currentModule === 'testcases'">
+            <el-sub-menu index="testcase-defect">
+              <template #title>
+                <el-icon><Document /></el-icon>
+                <span>{{ $t('menu.testCaseAndDefects') }}</span>
+              </template>
+              <el-menu-item index="/testcases/list">{{ $t('menu.testCases') }}</el-menu-item>
+              <el-menu-item index="/testcases/defects">{{ $t('menu.defects') }}</el-menu-item>
+            </el-sub-menu>
           </template>
 
           <!-- 接口测试模块菜单 -->
@@ -91,6 +99,10 @@
             <el-menu-item index="/api-testing/notification-logs">
               <el-icon><Bell /></el-icon>
               <span>{{ $t('menu.notificationList') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/api-testing/performance">
+              <el-icon><TrendCharts /></el-icon>
+              <span>{{ $t('apiTesting.performance.title') }}</span>
             </el-menu-item>
           </template>
 
@@ -146,51 +158,51 @@
           <template v-else-if="currentModule === 'app-automation'">
             <el-menu-item index="/app-automation/dashboard">
               <el-icon><Odometer /></el-icon>
-              <span>Dashboard</span>
+              <span>{{ $t('menu.dashboard') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/projects">
               <el-icon><Folder /></el-icon>
-              <span>项目管理</span>
+              <span>{{ $t('menu.projectManagement') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/devices">
               <el-icon><Cellphone /></el-icon>
-              <span>设备管理</span>
+              <span>{{ $t('menu.deviceManagement') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/packages">
               <el-icon><Collection /></el-icon>
-              <span>包名管理</span>
+              <span>{{ $t('menu.appPackages') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/elements">
               <el-icon><Aim /></el-icon>
-              <span>元素管理</span>
+              <span>{{ $t('menu.elementManagement') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/scene-builder">
               <el-icon><Connection /></el-icon>
-              <span>用例编排</span>
+              <span>{{ $t('menu.appSceneBuilder') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/test-cases">
               <el-icon><Document /></el-icon>
-              <span>测试用例</span>
+              <span>{{ $t('menu.testCases') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/test-suites">
               <el-icon><FolderOpened /></el-icon>
-              <span>测试套件</span>
+              <span>{{ $t('menu.suiteManagement') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/executions">
               <el-icon><VideoPlay /></el-icon>
-              <span>执行记录</span>
+              <span>{{ $t('menu.executionRecords') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/reports">
               <el-icon><DataAnalysis /></el-icon>
-              <span>测试报告</span>
+              <span>{{ $t('menu.testReport') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/scheduled-tasks">
               <el-icon><AlarmClock /></el-icon>
-              <span>定时任务</span>
+              <span>{{ $t('menu.scheduledTasks') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/notification-logs">
               <el-icon><Bell /></el-icon>
-              <span>通知列表</span>
+              <span>{{ $t('menu.notificationList') }}</span>
             </el-menu-item>
           </template>
 
@@ -237,7 +249,7 @@
             </el-menu-item>
             <el-menu-item index="/configuration/app-env">
               <el-icon><Cellphone /></el-icon>
-              <span>APP环境配置</span>
+              <span>{{ $t('menu.appEnvConfig') }}</span>
             </el-menu-item>
             <el-menu-item index="/configuration/ai-mode">
               <el-icon><MagicStick /></el-icon>
@@ -250,6 +262,50 @@
             <el-menu-item index="/configuration/dify">
               <el-icon><ChatDotRound /></el-icon>
               <span>{{ $t('menu.difyConfig') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/configuration/variables">
+              <el-icon><Key /></el-icon>
+              <span>{{ $t('menu.variableManagement') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/configuration/variable-groups">
+              <el-icon><Coin /></el-icon>
+              <span>{{ $t('menu.variableGroups') }}</span>
+            </el-menu-item>
+          </template>
+
+          <!-- Mock服务器模块菜单 -->
+          <template v-else-if="currentModule === 'mock-server'">
+            <el-menu-item index="/mock-server/projects">
+              <el-icon><Folder /></el-icon>
+              <span>{{ $t('mockServer.projectManagement') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/mock-server/routes">
+              <el-icon><Connection /></el-icon>
+              <span>{{ $t('mockServer.routeManagement') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/mock-server/logs">
+              <el-icon><Document /></el-icon>
+              <span>{{ $t('mockServer.requestLogs') }}</span>
+            </el-menu-item>
+          </template>
+
+          <!-- AI助手模块菜单 -->
+          <template v-else-if="currentModule === 'assistant'">
+            <el-menu-item index="/assistant/chat">
+              <el-icon><ChatDotRound /></el-icon>
+              <span>{{ $t('menu.aiAssistant') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/assistant/config">
+              <el-icon><Setting /></el-icon>
+              <span>{{ $t('menu.aiAssistantConfig') }}</span>
+            </el-menu-item>
+          </template>
+
+          <!-- AI测试流水线模块菜单 -->
+          <template v-else-if="currentModule === 'pipeline'">
+            <el-menu-item index="/pipeline/runs">
+              <el-icon><Promotion /></el-icon>
+              <span>{{ $t('menu.pipelineList') }}</span>
             </el-menu-item>
           </template>
         </el-menu>
@@ -324,7 +380,7 @@ import { useI18n } from 'vue-i18n'
 import {
   Monitor, Folder, Document, Flag, Check, Collection, VideoPlay,
   DataAnalysis, ChatDotRound, DocumentCopy, Link, MagicStick,
-  Odometer, Timer, Setting, AlarmClock, Bell, Aim, Edit, Cpu, ArrowDown, Cellphone, Connection, FolderOpened
+  Odometer, Timer, Setting, AlarmClock, Bell, Aim, Edit, Cpu, ArrowDown, Cellphone, Connection, FolderOpened, WarningFilled, Key, Coin, TrendCharts, Promotion
 } from '@element-plus/icons-vue'
 import logoSvg from '@/assets/images/logo.svg'
 import logoHomePng from '@/assets/images/logo_home.png'
@@ -353,22 +409,30 @@ const handleLanguageChange = (lang) => {
 
 const currentModule = computed(() => {
   if (route.path.startsWith('/ai-generation')) return 'ai-generation'
+  if (route.path.startsWith('/testcases')) return 'testcases'
   if (route.path.startsWith('/api-testing')) return 'api-testing'
   if (route.path.startsWith('/ui-automation')) return 'ui-automation'
   if (route.path.startsWith('/app-automation')) return 'app-automation'
   if (route.path.startsWith('/ai-intelligent-mode')) return 'ai-intelligent-mode'
   if (route.path.startsWith('/configuration')) return 'configuration'
+  if (route.path.startsWith('/mock-server')) return 'mock-server'
+  if (route.path.startsWith('/pipeline')) return 'pipeline'
+  if (route.path.startsWith('/assistant')) return 'assistant'
   return ''
 })
 
 const moduleName = computed(() => {
   const map = {
     'ai-generation': t('modules.aiGeneration'),
+    'testcases': t('modules.testCaseAndDefects'),
     'api-testing': t('modules.apiTesting'),
     'ui-automation': t('modules.uiAutomation'),
-    'app-automation': 'APP自动化测试',
+    'app-automation': t('modules.appAutomation'),
     'ai-intelligent-mode': t('modules.aiIntelligentMode'),
-    'configuration': t('modules.configuration')
+    'configuration': t('modules.configuration'),
+    'mock-server': t('mockServer.mockServer'),
+    'pipeline': t('modules.pipeline'),
+    'assistant': t('modules.aiAssistant')
   }
   return map[currentModule.value] || ''
 })
@@ -379,13 +443,21 @@ const breadcrumbTitle = computed(() => {
     '/ai-generation/requirement-analysis': t('menu.aiCaseGeneration'),
     '/ai-generation/generated-testcases': t('menu.aiGeneratedTestcases'),
     '/ai-generation/projects': t('menu.projectManagement'),
-    '/ai-generation/testcases': t('menu.testCases'),
     '/ai-generation/versions': t('menu.versionManagement'),
     '/ai-generation/reviews': t('menu.reviewList'),
     '/ai-generation/review-templates': t('menu.reviewTemplates'),
-    '/ai-generation/testsuites': t('menu.suiteManagement'),
     '/ai-generation/executions': t('menu.executionRecords'),
     '/ai-generation/reports': t('menu.testReport'),
+
+    // 用例与缺陷管理
+    '/testcases/list': t('menu.testCases'),
+    '/testcases/defects': t('menu.defects'),
+    '/testcases/defects/create': t('menu.createDefect'),
+    '/testcases/defects/:id': t('menu.defectDetail'),
+    '/testcases/defects/:id/edit': t('menu.editDefect'),
+    '/testcases/create': t('menu.createTestCase'),
+    '/testcases/:id': t('menu.testCaseDetail'),
+    '/testcases/:id/edit': t('menu.editTestCase'),
 
     // 接口测试
     '/api-testing/dashboard': t('menu.dashboard'),
@@ -397,6 +469,7 @@ const breadcrumbTitle = computed(() => {
     '/api-testing/reports': t('menu.testReport'),
     '/api-testing/scheduled-tasks': t('menu.scheduledTasks'),
     '/api-testing/notification-logs': t('menu.notificationList'),
+    '/api-testing/performance': t('apiTesting.performance.title'),
 
     // UI自动化测试
     '/ui-automation/dashboard': t('menu.dashboard'),
@@ -412,18 +485,18 @@ const breadcrumbTitle = computed(() => {
     '/ui-automation/notification-logs': t('menu.notificationList'),
 
     // APP自动化测试
-    '/app-automation/dashboard': 'Dashboard',
-    '/app-automation/projects': '项目管理',
-    '/app-automation/devices': '设备管理',
-    '/app-automation/packages': '包名管理',
-    '/app-automation/elements': '元素管理',
-    '/app-automation/scene-builder': '用例编排',
-    '/app-automation/test-cases': '测试用例',
-    '/app-automation/test-suites': '测试套件',
-    '/app-automation/scheduled-tasks': '定时任务',
-    '/app-automation/notification-logs': '通知列表',
-    '/app-automation/executions': '执行记录',
-    '/app-automation/reports': '测试报告',
+    '/app-automation/dashboard': t('menu.dashboard'),
+    '/app-automation/projects': t('menu.projectManagement'),
+    '/app-automation/devices': t('menu.deviceManagement'),
+    '/app-automation/packages': t('menu.appPackages'),
+    '/app-automation/elements': t('menu.elementManagement'),
+    '/app-automation/scene-builder': t('menu.appSceneBuilder'),
+    '/app-automation/test-cases': t('menu.testCases'),
+    '/app-automation/test-suites': t('menu.suiteManagement'),
+    '/app-automation/scheduled-tasks': t('menu.scheduledTasks'),
+    '/app-automation/notification-logs': t('menu.notificationList'),
+    '/app-automation/executions': t('menu.executionRecords'),
+    '/app-automation/reports': t('menu.testReport'),
 
     // AI 智能模式
     '/ai-intelligent-mode/testing': t('menu.aiIntelligentTesting'),
@@ -439,7 +512,21 @@ const breadcrumbTitle = computed(() => {
     '/configuration/ai-mode': t('menu.aiModeConfig'),
     '/configuration/scheduled-task': t('menu.scheduledTaskConfig'),
     '/configuration/dify': t('menu.difyConfig'),
-    
+    '/configuration/variables': t('menu.variableManagement'),
+    '/configuration/variable-groups': t('menu.variableGroups'),
+
+    // Mock服务器
+    '/mock-server/projects': t('mockServer.projectManagement'),
+    '/mock-server/routes': t('mockServer.routeManagement'),
+    '/mock-server/logs': t('mockServer.requestLogs'),
+
+    // AI助手
+    '/assistant/chat': t('menu.aiAssistant'),
+    '/assistant/config': t('menu.aiAssistantConfig'),
+
+    // AI测试流水线
+    '/pipeline/runs': t('menu.pipelineList'),
+
     '/profile': t('nav.profile')
   }
   return routeMap[route.path] || route.meta.title || ''
@@ -477,6 +564,7 @@ const handleCommand = (command) => {
   color: white;
   border-bottom: 1px solid #1f1f1f;
   flex-shrink: 0;
+  cursor: pointer;
 
 		.logo-img {
 			width: 100%;

@@ -258,7 +258,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Plus, Search, Edit, Delete, RefreshRight, Collection,
@@ -276,7 +276,7 @@ import {
   removeTestCaseFromTestSuite,
   updateTestCaseOrder,
   runTestSuite
-} from '@/api/ui_automation'
+} from '@/api/ui-automation'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
@@ -569,12 +569,20 @@ const confirmRunSuite = async () => {
   }
 }
 
-// 轮询检查套件执行状态
+// 轮询检查套件执行状态（模块级句柄，便于卸载时清理）
+let suitePollInterval = null
+
 const pollSuiteStatus = (suiteId) => {
   let pollCount = 0
   const maxPolls = 120 // 最多轮询2分钟（每秒一次）
 
-  const pollInterval = setInterval(async () => {
+  // 若已有轮询在跑，先清掉再启动，防止重复/泄漏
+  if (suitePollInterval) {
+    clearInterval(suitePollInterval)
+    suitePollInterval = null
+  }
+
+  suitePollInterval = setInterval(async () => {
     pollCount++
 
     try {
@@ -586,7 +594,8 @@ const pollSuiteStatus = (suiteId) => {
 
       if (currentSuite && currentSuite.execution_status !== 'running') {
         // 执行完成，停止轮询
-        clearInterval(pollInterval)
+        clearInterval(suitePollInterval)
+        suitePollInterval = null
 
         // 根据状态显示消息
         if (currentSuite.execution_status === 'passed') {
@@ -598,16 +607,26 @@ const pollSuiteStatus = (suiteId) => {
 
       // 超过最大轮询次数，停止轮询
       if (pollCount >= maxPolls) {
-        clearInterval(pollInterval)
+        clearInterval(suitePollInterval)
+        suitePollInterval = null
         ElMessage.info(t('uiAutomation.suite.messages.longExecution'))
       }
     } catch (error) {
       console.error('轮询套件状态失败:', error)
       // 发生错误时停止轮询
-      clearInterval(pollInterval)
+      clearInterval(suitePollInterval)
+      suitePollInterval = null
     }
   }, 3000) // 每3秒轮询一次
 }
+
+// 组件卸载时清理轮询定时器，避免泄漏
+onBeforeUnmount(() => {
+  if (suitePollInterval) {
+    clearInterval(suitePollInterval)
+    suitePollInterval = null
+  }
+})
 
 // 测试用例管理方法
 const handleTestCaseRowClick = (row) => {

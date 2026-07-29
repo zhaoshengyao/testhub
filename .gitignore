@@ -18,6 +18,11 @@ media/
 
 # 环境变量文件
 .env
+.env.local
+# 允许提交模板和多环境默认配置
+!.env.example
+!.env.development
+!.env.production
 
 # 构建文件
 frontend/dist/
@@ -42,3 +47,30 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+
+# 本地虚拟环境（已命名的 venv/python 版本目录）
+venv312/
+python312/
+
+# WorkBuddy 工作记忆（含本地偏好与项目记忆，不应纳入版本库）
+.workbuddy/
+
+# Playwright CLI 缓存
+.playwright-cli/
+
+# 测试/调试脚本与产物（已归档至 debug_scripts/）
+playwright_*.py
+playwright_*.json
+pw_*.png
+verify_report.html
+debug_urls*.py
+tmp_scan.py
+tmp_*.txt
+tmp_download/
+
+# 前端构建临时文件
+frontend/.build-tmp/
+frontend/vitest.config.mjs.timestamp-*
+
+# 本地草稿 README（非产品文档）
+README_XIAOXIAO.txt

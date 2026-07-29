@@ -7,6 +7,13 @@ class UserSimpleSerializer(serializers.ModelSerializer):
         model = User
         fields = ('id', 'username', 'email', 'avatar')
 
+class UserNestedSerializer(serializers.ModelSerializer):
+    """通用嵌套引用序列化器，供其他 app 导入使用"""
+    class Meta:
+        model = User
+        fields = ['id', 'username', 'email', 'first_name', 'last_name', 'avatar']
+        read_only_fields = fields
+
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
@@ -14,6 +21,14 @@ class UserSerializer(serializers.ModelSerializer):
                  'avatar', 'phone', 'department', 'position', 'is_active',
                  'date_joined', 'created_at', 'updated_at']
         read_only_fields = ['id', 'date_joined', 'created_at', 'updated_at']
+
+class UserSlimSerializer(serializers.ModelSerializer):
+    """最小字段用户序列化器（review P3-3）：普通用户的用户列表/下拉选择场景，不泄露 email/phone/department 等隐私。"""
+    class Meta:
+        model = User
+        fields = ['id', 'username', 'first_name', 'last_name', 'avatar', 'is_active']
+        read_only_fields = fields
+
 
 class UserCreateSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, min_length=6)

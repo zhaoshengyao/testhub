@@ -1,6 +1,7 @@
 from rest_framework import viewsets, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
+from django.db.models import Q
 from django.utils import timezone
 from .models import TestPlan, TestRun, TestRunCase, TestRunCaseHistory
 from apps.testcases.models import TestCase
@@ -15,6 +16,19 @@ class TestPlanViewSet(viewsets.ModelViewSet):
     """
     queryset = TestPlan.objects.all().order_by('-created_at')
     serializer_class = TestPlanSerializer
+
+    def get_queryset(self):
+        # 对象级鉴权：创建者/指派人/所属项目成员可见；管理员可见全部
+        user = self.request.user
+        qs = TestPlan.objects.all().order_by('-created_at')
+        if user.is_staff or user.is_superuser:
+            return qs
+        return qs.filter(
+            Q(creator=user)
+            | Q(assignees=user)
+            | Q(projects__owner=user)
+            | Q(projects__members=user)
+        ).distinct()
 
     def get_serializer_class(self):
         if self.action == 'retrieve':
@@ -148,12 +162,38 @@ class TestRunViewSet(viewsets.ModelViewSet):
     queryset = TestRun.objects.all().order_by('-created_at')
     serializer_class = TestRunSerializer
 
+    def get_queryset(self):
+        # 对象级鉴权：创建者/执行人/所属项目成员可见；管理员可见全部
+        user = self.request.user
+        qs = TestRun.objects.all().order_by('-created_at')
+        if user.is_staff or user.is_superuser:
+            return qs
+        return qs.filter(
+            Q(creator=user)
+            | Q(assignee=user)
+            | Q(project__owner=user)
+            | Q(project__members=user)
+        ).distinct()
+
 class TestRunCaseViewSet(viewsets.ModelViewSet):
     """
     测试执行用例视图集
     """
     queryset = TestRunCase.objects.all()
     serializer_class = TestRunCaseSerializer
+
+    def get_queryset(self):
+        # 对象级鉴权：经关联执行的创建者/执行人/项目成员归属过滤；管理员可见全部
+        user = self.request.user
+        qs = TestRunCase.objects.all()
+        if user.is_staff or user.is_superuser:
+            return qs
+        return qs.filter(
+            Q(test_run__creator=user)
+            | Q(test_run__assignee=user)
+            | Q(test_run__project__owner=user)
+            | Q(test_run__project__members=user)
+        ).distinct()
 
     def get_serializer_class(self):
         if self.action == 'retrieve':
@@ -209,3 +249,16 @@ class TestRunCaseHistoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     queryset = TestRunCaseHistory.objects.all().order_by('-executed_at')
     serializer_class = TestRunCaseHistorySerializer
+
+    def get_queryset(self):
+        # 对象级鉴权：经关联执行的创建者/执行人/项目成员归属过滤；管理员可见全部
+        user = self.request.user
+        qs = TestRunCaseHistory.objects.all().order_by('-executed_at')
+        if user.is_staff or user.is_superuser:
+            return qs
+        return qs.filter(
+            Q(run_case__test_run__creator=user)
+            | Q(run_case__test_run__assignee=user)
+            | Q(run_case__test_run__project__owner=user)
+            | Q(run_case__test_run__project__members=user)
+        ).distinct()

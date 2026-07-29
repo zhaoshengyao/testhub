@@ -273,7 +273,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
@@ -417,7 +417,7 @@ const addCommentSubmit = async () => {
 }
 
 const viewTestcase = (id) => {
-  router.push(`/ai-generation/testcases/${id}`)
+  router.push(`/testcases/${id}`)
 }
 
 const getStatusType = (status) => {
@@ -527,6 +527,11 @@ const getChecklistStats = (checklistResults, checklist) => {
 }
 
 onMounted(() => {
+  fetchReview()
+})
+
+// 同路由不同记录跳转时重新加载详情
+watch(() => route.params.id, () => {
   fetchReview()
 })
 </script>

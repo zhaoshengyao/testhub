@@ -34,13 +34,13 @@
         <el-descriptions-item :label="$t('testcase.createdAt')" :span="2">{{ formatDate(testcase.created_at) }}</el-descriptions-item>
         <el-descriptions-item :label="$t('testcase.caseDescription')" :span="2">{{ testcase.description || $t('testcase.noDescription') }}</el-descriptions-item>
         <el-descriptions-item :label="$t('testcase.preconditions')" :span="2">
-          <div v-html="testcase.preconditions || $t('testcase.none')"></div>
+          <div v-html="formatMarkdown(testcase.preconditions)"></div>
         </el-descriptions-item>
         <el-descriptions-item :label="$t('testcase.steps')" :span="2">
-          <div class="steps-content" v-html="testcase.steps || $t('testcase.none')"></div>
+          <div class="steps-content" v-html="formatMarkdown(testcase.steps)"></div>
         </el-descriptions-item>
         <el-descriptions-item :label="$t('testcase.expectedResult')" :span="2">
-          <div v-html="testcase.expected_result || $t('testcase.none')"></div>
+          <div v-html="formatMarkdown(testcase.expected_result)"></div>
         </el-descriptions-item>
       </el-descriptions>
     </div>
@@ -48,7 +48,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
@@ -70,7 +70,7 @@ const fetchTestCase = async () => {
 }
 
 const editTestCase = () => {
-  router.push(`/ai-generation/testcases/${route.params.id}/edit`)
+  router.push(`/testcases/${route.params.id}/edit`)
 }
 
 const getPriorityText = (priority) => {
@@ -99,7 +99,23 @@ const formatDate = (dateString) => {
   return dayjs(dateString).format('YYYY-MM-DD HH:mm')
 }
 
+// 安全的 HTML 渲染：先转义 HTML 实体防止 XSS，再处理换行
+const formatMarkdown = (content) => {
+  if (!content) return t('testcase.none')
+  return content
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/\n/g, '<br>')
+}
+
 onMounted(() => {
+  fetchTestCase()
+})
+
+// 同路由不同记录跳转时重新加载详情
+watch(() => route.params.id, () => {
   fetchTestCase()
 })
 </script>

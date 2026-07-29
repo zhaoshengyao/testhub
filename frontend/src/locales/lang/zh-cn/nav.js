@@ -7,10 +7,15 @@ export default {
   },
   modules: {
     aiGeneration: 'AI用例生成',
+    testCaseAndDefects: '用例与缺陷管理',
     apiTesting: '接口测试',
     uiAutomation: 'UI自动化测试',
+    appAutomation: 'APP自动化测试',
     aiIntelligentMode: 'AI 智能模式',
-    configuration: '配置中心'
+    aiAssistant: 'AI助手',
+    configuration: '配置中心',
+    variables: '全局变量管理',
+    pipeline: 'AI 测试流水线',
   },
   menu: {
     // AI用例生成
@@ -20,10 +25,18 @@ export default {
     promptConfig: '提示词配置',
     projectManagement: '项目管理',
     testCases: '测试用例',
+    createTestCase: '创建测试用例',
+    testCaseDetail: '测试用例详情',
+    editTestCase: '编辑测试用例',
     versionManagement: '版本管理',
     reviewManagement: '评审管理',
     reviewList: '评审列表',
     reviewTemplates: '评审模板',
+    defects: '缺陷管理',
+    createDefect: '新建缺陷',
+    defectDetail: '缺陷详情',
+    editDefect: '编辑缺陷',
+    testCaseAndDefects: '用例与缺陷管理',
     testPlan: '测试计划',
     testReport: '测试报告',
 
@@ -54,8 +67,23 @@ export default {
     aiModelConfig: '用例模型配置',
     generationConfig: '生成行为配置',
     uiEnvConfig: 'UI环境配置',
+    appEnvConfig: 'APP环境配置',
     aiModeConfig: 'AI智能模式配置',
     scheduledTaskConfig: '定时任务配置',
-    difyConfig: 'AI评测师配置'
+    difyConfig: 'AI评测师配置',
+    variableManagement: '变量管理',
+    variableGroups: '变量组管理',
+
+    // APP自动化
+    deviceManagement: '设备管理',
+    appPackages: '包名管理',
+    appSceneBuilder: '用例编排',
+    // AI助手
+    aiAssistant: 'AI助手',
+    aiAssistantConfig: 'AI助手配置',
+
+    // 流水线
+    pipelineList: '流水线列表',
+    pipelineDetail: '流水线详情',
   }
 }

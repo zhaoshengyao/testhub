@@ -31,14 +31,26 @@ class ProjectListCreateView(generics.ListCreateAPIView):
 @api_view(['GET'])
 @permission_classes([permissions.IsAuthenticated])
 def get_all_projects(request):
-    """获取所有项目列表，用于下拉选择等场景"""
-    projects = Project.objects.all().values('id', 'name', 'description', 'status')
+    """获取项目列表（下拉选择等场景）。归属过滤（review P3-3）：普通用户仅见自己参与的项目，管理员全量。"""
+    user = request.user
+    qs = Project.objects.all()
+    if not (user.is_staff or user.is_superuser):
+        qs = qs.filter(models.Q(owner=user) | models.Q(members=user)).distinct()
+    projects = qs.values('id', 'name', 'description', 'status')
     return Response(list(projects))
 
 class ProjectDetailView(generics.RetrieveUpdateDestroyAPIView):
-    queryset = Project.objects.all()
     serializer_class = ProjectSerializer
     permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        # 对象级鉴权：仅项目所有者/成员可查看与修改；管理员可操作全部项目
+        user = self.request.user
+        if user.is_staff or user.is_superuser:
+            return Project.objects.all()
+        return Project.objects.filter(
+            models.Q(owner=user) | models.Q(members=user)
+        ).distinct()
 
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])

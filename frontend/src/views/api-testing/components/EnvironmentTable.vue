@@ -21,6 +21,13 @@
           <el-tag v-else type="info" size="small">{{ $t('apiTesting.component.environmentTable.notActivated') }}</el-tag>
         </template>
       </el-table-column>
+      <el-table-column prop="is_healthy" :label="$t('apiTesting.environment.healthStatus')" width="90">
+        <template #default="scope">
+          <el-tag v-if="scope.row.is_healthy === true" type="success" size="small">{{ $t('apiTesting.environment.healthy') }}</el-tag>
+          <el-tag v-else-if="scope.row.is_healthy === false" type="danger" size="small">{{ $t('apiTesting.environment.unhealthy') }}</el-tag>
+          <el-tag v-else type="info" size="small">{{ $t('apiTesting.environment.unknown') }}</el-tag>
+        </template>
+      </el-table-column>
       <el-table-column prop="created_by.username" :label="$t('apiTesting.component.environmentTable.createdBy')" width="120" />
       <el-table-column prop="created_at" :label="$t('apiTesting.component.environmentTable.createdAt')" width="160">
         <template #default="scope">

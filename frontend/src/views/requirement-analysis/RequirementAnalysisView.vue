@@ -201,7 +201,7 @@
                 type="file"
                 ref="fileInput"
                 @change="handleFileSelect"
-                accept=".pdf,.doc,.docx,.txt,.md"
+                accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.md,.csv,.html,.htm,.rtf,.png,.jpg,.jpeg,.gif,.bmp,.tiff,.tif,.webp"
                 style="display: none;">
               <button class="select-file-btn" @click="$refs.fileInput.click()">
                 {{ $t('requirementAnalysis.selectFile') }}
@@ -551,6 +551,11 @@ export default {
     if (this.pollInterval) {
       clearInterval(this.pollInterval)
     }
+    // 关闭 SSE 连接，避免组件卸载后连接泄漏
+    if (this.eventSource) {
+      this.eventSource.close()
+      this.eventSource = null
+    }
     // 停止token自动刷新定时器
     const userStore = useUserStore()
     userStore.stopAutoRefresh()
@@ -718,13 +723,26 @@ export default {
           'application/pdf',
           'application/msword',
           'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'application/vnd.ms-excel',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'application/vnd.ms-powerpoint',
+          'application/vnd.openxmlformats-officedocument.presentationml.presentation',
           'text/plain',
           'text/markdown',
-          'text/x-markdown'
+          'text/x-markdown',
+          'text/csv',
+          'text/html',
+          'image/png',
+          'image/jpeg',
+          'image/gif',
+          'image/bmp',
+          'image/tiff',
+          'image/webp',
+          'application/rtf',
         ]
 
         if (allowedTypes.includes(file.type) ||
-            file.name.match(/\.(pdf|doc|docx|txt|md)$/i)) {
+            file.name.match(/\.(pdf|doc|docx|ppt|pptx|xls|xlsx|txt|md|csv|html|htm|rtf|png|jpg|jpeg|gif|bmp|tiff|tif|webp)$/i)) {
           this.selectedFile = file
           this.documentTitle = file.name.replace(/\.[^/.]+$/, "")
         } else {
@@ -838,7 +856,7 @@ export default {
           console.log('Refreshing token before generation...')
           await userStore.refreshAccessToken()
           console.log('Token refreshed successfully, safe to start generation')
-        } else if (userStore.accessToken) {
+        } else if (userStore.loggedIn) {
           console.log('Token status is good, no refresh needed')
         }
       } catch (error) {
@@ -1331,11 +1349,13 @@ export default {
           .replace(/\*\*新增\*\*-/g, '')  // **新增**-xxx -> xxx (保留xxx的原有格式)
           .replace(/新增-/g, '');  // 新增-xxx -> xxx (保留xxx的原有格式)
 
-      // 转义HTML特殊字符
+      // 转义HTML特殊字符（含引号，纵深防御 review P3-12）
       html = html
           .replace(/&/g, '&amp;')
           .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;');
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
 
       // 转换Markdown语法
       // 标题 #

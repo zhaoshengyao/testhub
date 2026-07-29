@@ -317,7 +317,7 @@ import {
   getTestSuites,
   getTestCases,
   getUiUsers
-} from '@/api/ui_automation.js'
+} from '@/api/ui-automation'
 
 const { t, locale } = useI18n()
 

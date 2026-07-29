@@ -4,9 +4,18 @@ Selenium自动化测试执行引擎
 """
 import base64
 import time
-from .variable_resolver import resolve_variables
+from apps.core.variable_resolver import resolve_variables
+from .step_executor_utils import (
+    is_dropdown_option, is_el_select_trigger, compute_timeout,
+    format_click_log_success, format_fill_log_success, format_get_text_log_success,
+    format_hover_log_success, format_scroll_log_success, format_wait_for_log_success,
+    format_wait_log, format_screenshot_log, format_switch_tab_log,
+    format_assert_success, format_assert_failure, format_timeout_error, format_execution_error,
+    compute_switch_tab_timeout,
+)
 import os
 import shutil
+import traceback
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 from selenium import webdriver
@@ -108,7 +117,6 @@ class SeleniumTestEngine:
     def start(self):
         """启动浏览器"""
         try:
-            import os
             # 配置webdriver_manager使用本地缓存，避免每次下载
             os.environ['WDM_LOG_LEVEL'] = '0'  # 减少日志输出
             os.environ['WDM_PRINT_FIRST_LINE'] = 'False'  # 不打印首行信息
@@ -364,7 +372,7 @@ class SeleniumTestEngine:
         Returns:
             (是否成功, 日志信息, 截图base64)
         """
-        print(f"\n🔵 开始执行步骤: action_type={step.action_type}")
+        logger.debug(f"\n🔵 开始执行步骤: action_type={step.action_type}")
         action_type = step.action_type
         
         # 预先解析变量
@@ -385,65 +393,49 @@ class SeleniumTestEngine:
                 wait_seconds = step.wait_time / 1000 if step.wait_time else 1
                 time.sleep(wait_seconds)
                 execution_time = round(time.time() - start_time, 2)
-                log = f"✓ 固定等待 {wait_seconds} 秒完成 - 耗时 {execution_time}秒"
-                return True, log, None
+                return True, format_wait_log(wait_seconds, execution_time), None
 
             elif action_type == 'screenshot':
                 screenshot = self.driver.get_screenshot_as_png()
                 screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"
                 execution_time = round(time.time() - start_time, 2)
-                log = f"✓ 截图成功\n"
-                log += f"  - 截图范围: 整个页面\n"
-                log += f"  - 执行时间: {execution_time}秒"
-                return True, log, screenshot_base64
+                return True, format_screenshot_log(execution_time), screenshot_base64
 
             elif action_type == 'switchTab':
-                # 切换标签页
-                # 获取超时时间
-                if step.wait_time:
-                    timeout = step.wait_time / 1000
-                else:
-                    timeout = 5.0
-                
+                timeout = compute_switch_tab_timeout(step.wait_time)
+
                 start_wait = time.time()
                 current_handle = self.driver.current_window_handle
                 target_index = -1
-                
+
                 while True:
                     handles = self.driver.window_handles
-                    target_index = -1  # 默认切换到最新标签页
+                    target_index = -1
                     should_switch = False
-                    
+
                     if resolved_input_value and str(resolved_input_value).isdigit():
-                        # 指定索引的情况
                         idx = int(resolved_input_value)
                         if 0 <= idx < len(handles):
                             target_index = idx
                             should_switch = True
                     else:
-                        # 切换到最新的情况
                         target_index = -1
-                        # 如果最新的句柄不是当前句柄，说明有新标签页，或者是切换到其他已存在的标签页
                         if handles[-1] != current_handle:
                             should_switch = True
-                        # 如果只有一个标签页，且就是当前页，可能是在等待新标签页打开
                         elif len(handles) == 1 and handles[0] == current_handle:
                             should_switch = False
-                        # 如果有多个标签页，但最新的就是当前页，可能是想留在当前页，也可能是等待更新的
-                        # 这里我们假设用户调用 switchTab 是为了改变，所以如果相同则等待
                         else:
                             should_switch = False
 
                     if should_switch:
                         break
-                    
+
                     if time.time() - start_wait > timeout:
-                        # 超时了，就切换到当前能找到的那个（Best Effort）
                         break
-                        
+
                     time.sleep(0.5)
-                
-                # 执行切换
+
+                handles = self.driver.window_handles
                 if target_index == -1:
                     self.driver.switch_to.window(handles[-1])
                     final_target_index = len(handles) - 1
@@ -452,11 +444,8 @@ class SeleniumTestEngine:
                     final_target_index = target_index
 
                 execution_time = round(time.time() - start_time, 2)
-                log = f"✓ 切换标签页成功\n"
-                log += f"  - 目标索引: {final_target_index}\n"
-                log += f"  - 当前标题: {self.driver.title}\n"
-                log += f"  - 执行时间: {execution_time}秒"
-                return True, log, None
+                return True, format_switch_tab_log(final_target_index, len(handles),
+                                                    self.driver.title, execution_time), None
 
             # 其他操作需要元素定位器
             locator_strategy = element_data.get('locator_strategy', 'css')
@@ -467,13 +456,7 @@ class SeleniumTestEngine:
             force_action = element_data.get('force_action', False)
 
             # 计算超时时间
-            element_wait_timeout = element_data.get('wait_timeout')
-            if element_wait_timeout is not None and element_wait_timeout > 0:
-                timeout_seconds = element_wait_timeout
-            elif step.wait_time:
-                timeout_seconds = step.wait_time / 1000
-            else:
-                timeout_seconds = 5
+            timeout_seconds = compute_timeout(element_data.get('wait_timeout'), step.wait_time, for_selenium=True)
 
             # 获取定位器
             by_type, by_value = self._get_locator(locator_strategy, locator_value)
@@ -513,12 +496,10 @@ class SeleniumTestEngine:
                         if force_action or not element.is_displayed():
                             self.driver.execute_script("arguments[0].click();", element)
                             execution_time = round(time.time() - start_time, 2)
-                            log = f"✓ 点击元素 '{element_name}' 成功（使用JavaScript）\n"
-                            log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-                            log += f"  - 超时设置: {timeout_seconds}秒\n"
-                            if force_action:
-                                log += f"  - 强制操作: 是（使用JavaScript点击）\n"
-                            log += f"  - 执行时间: {execution_time}秒"
+                            return True, format_click_log_success(
+                                element_name, locator_strategy, locator_value,
+                                timeout_seconds, execution_time,
+                                extra=f"  - 强制操作: 是（使用JavaScript点击）\n" if force_action else ""), None
                         else:
                             # 对于下拉框选项，滚动到中心位置
                             if 'dropdown' in by_value.lower() or 'el-select' in by_value.lower() or '下拉' in element_name or '选项' in element_name:
@@ -528,11 +509,9 @@ class SeleniumTestEngine:
                             time.sleep(0.3)  # 等待滚动完成
                             element.click()
                             execution_time = round(time.time() - start_time, 2)
-                            log = f"✓ 点击元素 '{element_name}' 成功\n"
-                            log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-                            log += f"  - 超时设置: {timeout_seconds}秒\n"
-                            log += f"  - 执行时间: {execution_time}秒"
-                        return True, log, None
+                            return True, format_click_log_success(
+                                element_name, locator_strategy, locator_value,
+                                timeout_seconds, execution_time), None
                     except StaleElementReferenceException:
                         if attempt < max_retries - 1:
                             # 重新定位元素
@@ -566,12 +545,12 @@ class SeleniumTestEngine:
                             try:
                                 self.driver.execute_script("arguments[0].click();", element)
                                 execution_time = round(time.time() - start_time, 2)
-                                log = f"✓ 点击元素 '{element_name}' 成功（使用JavaScript）\n"
-                                log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-                                log += f"  - 超时设置: {timeout_seconds}秒\n"
-                                log += f"  - 执行时间: {execution_time}秒"
-                                return True, log, None
-                            except:
+                                return True, format_click_log_success(
+                                    element_name, locator_strategy, locator_value,
+                                    timeout_seconds, execution_time,
+                                    extra="  - 方法: JavaScript点击（stale retry fallback）\n"), None
+                            except Exception as exc:
+                                logger.debug("JavaScript 点击回退失败 (attempt %s): %s", attempt + 1, exc)
                                 if attempt < max_retries - 1:
                                     time.sleep(0.5)
                                     if 'dropdown' in by_value.lower() or 'el-select' in by_value.lower():
@@ -589,40 +568,25 @@ class SeleniumTestEngine:
                 for attempt in range(max_retries):
                     try:
                         if force_action or not element.is_displayed():
-                            # 使用JavaScript设置值
                             self.driver.execute_script(f"arguments[0].value = '{resolved_input_value}';", element)
-                            # 触发input和change事件
                             self.driver.execute_script("""
                                 arguments[0].dispatchEvent(new Event('input', { bubbles: true }));
                                 arguments[0].dispatchEvent(new Event('change', { bubbles: true }));
                             """, element)
                             execution_time = round(time.time() - start_time, 2)
-                            log = f"✓ 在元素 '{element_name}' 中输入文本成功（使用JavaScript）\n"
-                            log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-                            if resolved_input_value != step.input_value:
-                                log += f"  - 变量解析: '{step.input_value}' => '{resolved_input_value}'\n"
-                            log += f"  - 输入内容: '{resolved_input_value}'\n"
-                            log += f"  - 超时设置: {timeout_seconds}秒\n"
-                            if force_action:
-                                log += f"  - 强制操作: 是（使用JavaScript输入）\n"
-                            log += f"  - 执行时间: {execution_time}秒"
+                            js_fill = True
                         else:
                             element.clear()
                             element.send_keys(resolved_input_value)
                             execution_time = round(time.time() - start_time, 2)
-                            log = f"✓ 在元素 '{element_name}' 中输入文本成功\n"
-                            log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-                            if resolved_input_value != step.input_value:
-                                log += f"  - 变量解析: '{step.input_value}' => '{resolved_input_value}'\n"
-                            log += f"  - 输入内容: '{resolved_input_value}'\n"
-                            log += f"  - 超时设置: {timeout_seconds}秒\n"
-                            log += f"  - 执行时间: {execution_time}秒"
+                            js_fill = False
 
-                        # 输入成功后短暂等待，确保表单验证生效
-                        # 特别是在服务器环境下，需要给Vue/React等框架时间处理
                         time.sleep(0.3)
-
-                        return True, log, None
+                        return True, format_fill_log_success(
+                            element_name, locator_strategy, locator_value,
+                            resolved_input_value, step.input_value,
+                            timeout_seconds, execution_time,
+                            force_action=force_action, js_fill=js_fill), None
                     except StaleElementReferenceException:
                         if attempt < max_retries - 1:
                             logger.warning(f"⚠️ 元素过期（Stale Element），正在重试... (尝试 {attempt + 2}/{max_retries})")
@@ -637,18 +601,14 @@ class SeleniumTestEngine:
                             raise
 
             elif action_type == 'getText':
-                # 获取文本（添加 stale element 重试）
                 from selenium.common.exceptions import StaleElementReferenceException
                 for attempt in range(max_retries):
                     try:
                         text = element.text
                         execution_time = round(time.time() - start_time, 2)
-                        log = f"✓ 获取元素 '{element_name}' 的文本成功\n"
-                        log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-                        log += f"  - 文本内容: '{text}'\n"
-                        log += f"  - 超时设置: {timeout_seconds}秒\n"
-                        log += f"  - 执行时间: {execution_time}秒"
-                        return True, log, None
+                        return True, format_get_text_log_success(
+                            element_name, locator_strategy, locator_value,
+                            text, timeout_seconds, execution_time), None
                     except StaleElementReferenceException:
                         if attempt < max_retries - 1:
                             logger.warning(f"⚠️ 元素过期（Stale Element），正在重试... (尝试 {attempt + 2}/{max_retries})")
@@ -663,19 +623,14 @@ class SeleniumTestEngine:
                             raise
 
             elif action_type == 'waitFor':
-                # 等待元素可见
                 wait.until(EC.visibility_of_element_located((by_type, by_value)))
                 execution_time = round(time.time() - start_time, 2)
-                log = f"✓ 等待元素 '{element_name}' 出现成功\n"
-                log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-                log += f"  - 超时设置: {timeout_seconds}秒\n"
-                log += f"  - 等待时间: {execution_time}秒"
-                return True, log, None
+                return True, format_wait_for_log_success(
+                    element_name, locator_strategy, locator_value,
+                    timeout_seconds, execution_time), None
 
             elif action_type == 'hover':
-                # 悬停操作
                 if force_action or not element.is_displayed():
-                    # 使用JavaScript模拟悬停
                     self.driver.execute_script("""
                         var event = new MouseEvent('mouseover', {
                             'view': window,
@@ -685,49 +640,33 @@ class SeleniumTestEngine:
                         arguments[0].dispatchEvent(event);
                     """, element)
                     execution_time = round(time.time() - start_time, 2)
-                    log = f"✓ 在元素 '{element_name}' 上悬停成功（使用JavaScript）\n"
-                    log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-                    log += f"  - 超时设置: {timeout_seconds}秒\n"
-                    if force_action:
-                        log += f"  - 强制操作: 是（使用JavaScript悬停）\n"
-                    log += f"  - 执行时间: {execution_time}秒"
+                    return True, format_hover_log_success(
+                        element_name, locator_strategy, locator_value,
+                        timeout_seconds, execution_time,
+                        force_action=force_action, js_hover=True), None
                 else:
                     actions = ActionChains(self.driver)
                     actions.move_to_element(element).perform()
                     execution_time = round(time.time() - start_time, 2)
-                    log = f"✓ 在元素 '{element_name}' 上悬停成功\n"
-                    log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-                    log += f"  - 超时设置: {timeout_seconds}秒\n"
-                    log += f"  - 执行时间: {execution_time}秒"
-                return True, log, None
+                    return True, format_hover_log_success(
+                        element_name, locator_strategy, locator_value,
+                        timeout_seconds, execution_time), None
 
             elif action_type == 'scroll':
-                # 滚动到元素
                 self.driver.execute_script("arguments[0].scrollIntoView(true);", element)
-                time.sleep(0.3)  # 等待滚动完成
+                time.sleep(0.3)
                 execution_time = round(time.time() - start_time, 2)
-                log = f"✓ 滚动到元素 '{element_name}' 成功\n"
-                log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-                log += f"  - 超时设置: {timeout_seconds}秒\n"
-                log += f"  - 执行时间: {execution_time}秒"
-                return True, log, None
+                return True, format_scroll_log_success(
+                    element_name, locator_strategy, locator_value,
+                    timeout_seconds, execution_time), None
 
             elif action_type == 'assert':
-                # 根据断言类型执行不同的断言
                 if step.assert_type == 'textContains':
                     text = element.text
                     if resolved_assert_value in text:
-                        log = f"✓ 断言通过: 文本包含 '{resolved_assert_value}'\n"
-                        if resolved_assert_value != step.assert_value:
-                                log += f"  - 变量解析: '{step.assert_value}' => '{resolved_assert_value}'\n"
-                        log += f"  - 实际文本: '{text}'\n"
-                        log += f"  - 超时设置: {timeout_seconds}秒"
-                        return True, log, None
+                        return True, format_assert_success('textContains', resolved_assert_value, step.assert_value), None
                     else:
-                        log = f"✗ 断言失败: 文本不包含 '{resolved_assert_value}'\n"
-                        if resolved_assert_value != step.assert_value:
-                                log += f"  - 变量解析: '{step.assert_value}' => '{resolved_assert_value}'\n"
-                        log += f"  - 实际文本: '{text}'"
+                        log = format_assert_failure('textContains', resolved_assert_value, text, original_value=step.assert_value)
                         screenshot = self.driver.get_screenshot_as_png()
                         screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"
                         return False, log, screenshot_base64
@@ -735,17 +674,9 @@ class SeleniumTestEngine:
                 elif step.assert_type == 'textEquals':
                     text = element.text
                     if text == resolved_assert_value:
-                        log = f"✓ 断言通过: 文本等于 '{resolved_assert_value}'\n"
-                        if resolved_assert_value != step.assert_value:
-                                log += f"  - 变量解析: '{step.assert_value}' => '{resolved_assert_value}'\n"
-                        log += f"  - 超时设置: {timeout_seconds}秒"
-                        return True, log, None
+                        return True, format_assert_success('textEquals', resolved_assert_value, step.assert_value), None
                     else:
-                        log = f"✗ 断言失败: 文本不等于 '{resolved_assert_value}'\n"
-                        if resolved_assert_value != step.assert_value:
-                                log += f"  - 变量解析: '{step.assert_value}' => '{resolved_assert_value}'\n"
-                        log += f"  - 期望: '{resolved_assert_value}'\n"
-                        log += f"  - 实际: '{text}'"
+                        log = format_assert_failure('textEquals', resolved_assert_value, text, original_value=step.assert_value)
                         screenshot = self.driver.get_screenshot_as_png()
                         screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"
                         return False, log, screenshot_base64
@@ -753,20 +684,56 @@ class SeleniumTestEngine:
                 elif step.assert_type == 'isVisible':
                     is_visible = element.is_displayed()
                     if is_visible:
-                        log = f"✓ 断言通过: 元素 '{element_name}' 可见"
-                        return True, log, None
+                        return True, f"✓ 断言通过: 元素 '{element_name}' 可见", None
                     else:
-                        log = f"✗ 断言失败: 元素 '{element_name}' 不可见"
+                        log = format_assert_failure('isVisible', element_name, element_name=element_name)
                         screenshot = self.driver.get_screenshot_as_png()
                         screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"
                         return False, log, screenshot_base64
 
                 elif step.assert_type == 'exists':
-                    # 元素已经找到，说明存在
-                    log = f"✓ 断言通过: 元素 '{element_name}' 存在"
-                    return True, log, None
+                    return True, f"✓ 断言通过: 元素 '{element_name}' 存在", None
 
+                elif step.assert_type == 'urlContains':
+                    current_url = self.driver.current_url
+                    if resolved_assert_value in current_url:
+                        return True, format_assert_success('urlContains', resolved_assert_value, step.assert_value), None
+                    else:
+                        log = format_assert_failure('urlContains', resolved_assert_value, current_url, original_value=step.assert_value)
+                        screenshot = self.driver.get_screenshot_as_png()
+                        screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"
+                        return False, log, screenshot_base64
 
+                elif step.assert_type == 'urlEquals':
+                    current_url = self.driver.current_url
+                    if current_url == resolved_assert_value:
+                        return True, format_assert_success('urlEquals', resolved_assert_value, step.assert_value), None
+                    else:
+                        log = format_assert_failure('urlEquals', resolved_assert_value, current_url, original_value=step.assert_value)
+                        screenshot = self.driver.get_screenshot_as_png()
+                        screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"
+                        return False, log, screenshot_base64
+
+                elif step.assert_type == 'hasAttribute':
+                    attr_name = resolved_assert_value
+                    attr_value = step.assert_expected or ''
+                    actual_value = element.get_attribute(attr_name)
+                    if attr_value:
+                        if actual_value == attr_value:
+                            return True, f"✓ 断言通过: 元素 '{element_name}' 属性 '{attr_name}' 值为 '{attr_value}'", None
+                        else:
+                            log = f"✗ 断言失败: 元素 '{element_name}' 属性 '{attr_name}' 期望值 '{attr_value}'，实际值 '{actual_value}'"
+                            screenshot = self.driver.get_screenshot_as_png()
+                            screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"
+                            return False, log, screenshot_base64
+                    else:
+                        if actual_value is not None:
+                            return True, f"✓ 断言通过: 元素 '{element_name}' 具有属性 '{attr_name}'", None
+                        else:
+                            log = f"✗ 断言失败: 元素 '{element_name}' 不具有属性 '{attr_name}'"
+                            screenshot = self.driver.get_screenshot_as_png()
+                            screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"
+                            return False, log, screenshot_base64
 
             else:
                 log = f"⚠ 未知的操作类型: {action_type}"
@@ -776,31 +743,30 @@ class SeleniumTestEngine:
             execution_time = round(time.time() - start_time, 2)
             
             # 🔍 调试：打印TimeoutException的所有属性
-            print(f"\n" + "=" * 60)
-            print(f"🔍 Selenium TimeoutException 调试信息:")
-            print(f"  type(e): {type(e)}")
-            print(f"  str(e): {repr(str(e))}")
-            print(f"  repr(e): {repr(e)}")
-            print(f"  hasattr msg: {hasattr(e, 'msg')}")
+            logger.debug(f"\n" + "=" * 60)
+            logger.debug(f"🔍 Selenium TimeoutException 调试信息:")
+            logger.debug(f"  type(e): {type(e)}")
+            logger.debug(f"  str(e): {repr(str(e))}")
+            logger.debug(f"  repr(e): {repr(e)}")
+            logger.debug(f"  hasattr msg: {hasattr(e, 'msg')}")
             if hasattr(e, 'msg'):
-                print(f"    e.msg = {repr(e.msg)}")
-            print(f"  hasattr args: {hasattr(e, 'args')}")
+                logger.debug(f"    e.msg = {repr(e.msg)}")
+            logger.debug(f"  hasattr args: {hasattr(e, 'args')}")
             if hasattr(e, 'args'):
-                print(f"    e.args = {e.args}")
-            print(f"  hasattr stacktrace: {hasattr(e, 'stacktrace')}")
+                logger.debug(f"    e.args = {e.args}")
+            logger.debug(f"  hasattr stacktrace: {hasattr(e, 'stacktrace')}")
             if hasattr(e, 'stacktrace'):
-                print(f"    e.stacktrace = {repr(e.stacktrace)[:200]}")
-            print(f"  hasattr screen: {hasattr(e, 'screen')}")
+                logger.debug(f"    e.stacktrace = {repr(e.stacktrace)[:200]}")
+            logger.debug(f"  hasattr screen: {hasattr(e, 'screen')}")
             if hasattr(e, 'screen'):
-                print(f"    e.screen = {type(e.screen)}")
-            print(f"  e.__dict__ = {e.__dict__}")
-            print(f"  dir(e) = {[attr for attr in dir(e) if not attr.startswith('_')]}")
+                logger.debug(f"    e.screen = {type(e.screen)}")
+            logger.debug(f"  e.__dict__ = {e.__dict__}")
+            logger.debug(f"  dir(e) = {[attr for attr in dir(e) if not attr.startswith('_')]}")
             
             # 尝试获取Python的traceback信息
-            import traceback
             tb_str = ''.join(traceback.format_tb(e.__traceback__))
-            print(f"  Python traceback:\n{tb_str}")
-            print(f"=" * 60 + "\n")
+            logger.debug(f"  Python traceback:\n{tb_str}")
+            logger.debug(f"=" * 60 + "\n")
             
             # 提取TimeoutException的完整堆栈信息（类似Playwright的显示方式）
             error_parts = []
@@ -835,7 +801,6 @@ class SeleniumTestEngine:
             
             # 4.5. 添加Python的traceback信息（这个总是可用的）
             try:
-                import traceback
                 tb_lines = traceback.format_tb(e.__traceback__)
                 if tb_lines:
                     # 只取最后2层堆栈（最相关的部分）
@@ -853,10 +818,8 @@ class SeleniumTestEngine:
                         
                         error_parts.append(f"\n等待条件: {wait_condition}")
                         error_parts.append(f"\n调用堆栈:\n{tb_str}")
-            except:
-                pass
-            
-            # 5. 如果仍然没有有用信息，提供操作类型相关的提示
+            except Exception as e:
+                logger.warning(f"Failed to extract traceback info: {e}")
             if len(error_parts) == 0 or (len(error_parts) == 1 and 'TimeoutException' in error_parts[0]):
                 # 添加操作相关的上下文
                 if action_type == 'click':
@@ -868,26 +831,22 @@ class SeleniumTestEngine:
             
             # 合并所有错误信息
             error_msg = '\n'.join(error_parts)
-            
-            log = f"✗ 操作超时\n"
-            log += f"  - 元素: '{element_name}'\n"
-            log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-            log += f"  - 超时设置: {timeout_seconds}秒\n"
-            log += f"  - 实际用时: {execution_time}秒\n"
-            log += f"  - 错误详情: {error_msg}"
+
+            log = format_timeout_error(element_name, locator_strategy, locator_value,
+                                        timeout_seconds, execution_time, error_msg)
 
             # 捕获失败截图
             screenshot_base64 = None
             try:
                 screenshot = self.driver.get_screenshot_as_png()
                 screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"
-            except:
-                pass
+            except Exception as e:
+                logger.warning(f"Failed to capture error screenshot: {e}")
 
             return False, log, screenshot_base64
 
         except Exception as e:
-            print(f"\n🚨🚨🚨 捕获到 Selenium 异常！开始调试... 🚨🚨🚨\n")
+            logger.debug(f"\n🚨🚨🚨 捕获到 Selenium 异常！开始调试... 🚨🚨🚨\n")
             execution_time = round(time.time() - start_time, 2)
 
             # 提取详细的错误信息（改进版 - 添加调试日志）
@@ -895,23 +854,23 @@ class SeleniumTestEngine:
             error_msg = ""
 
             # 🔍 调试：打印异常对象的所有信息（使用 print 确保一定输出到控制台）
-            print(f"\n" + "=" * 60)
-            print(f"🔍 Selenium 异常调试信息 (selenium_engine.py):")
-            print(f"  异常类型: {error_type}")
-            print(f"  str(e): {repr(str(e))}")
-            print(f"  hasattr msg: {hasattr(e, 'msg')}")
+            logger.debug(f"\n" + "=" * 60)
+            logger.debug(f"🔍 Selenium 异常调试信息 (selenium_engine.py):")
+            logger.debug(f"  异常类型: {error_type}")
+            logger.debug(f"  str(e): {repr(str(e))}")
+            logger.debug(f"  hasattr msg: {hasattr(e, 'msg')}")
             if hasattr(e, 'msg'):
-                print(f"  e.msg 值: {repr(e.msg)}")
-                print(f"  e.msg 类型: {type(e.msg)}")
-            print(f"  hasattr args: {hasattr(e, 'args')}")
+                logger.debug(f"  e.msg 值: {repr(e.msg)}")
+                logger.debug(f"  e.msg 类型: {type(e.msg)}")
+            logger.debug(f"  hasattr args: {hasattr(e, 'args')}")
             if hasattr(e, 'args'):
-                print(f"  e.args 长度: {len(e.args)}")
-                print(f"  e.args 内容: {e.args}")
-            print(f"  hasattr stacktrace: {hasattr(e, 'stacktrace')}")
+                logger.debug(f"  e.args 长度: {len(e.args)}")
+                logger.debug(f"  e.args 内容: {e.args}")
+            logger.debug(f"  hasattr stacktrace: {hasattr(e, 'stacktrace')}")
             if hasattr(e, 'stacktrace') and e.stacktrace:
-                print(f"  e.stacktrace 前200字符: {str(e.stacktrace)[:200]}")
-            print(f"  dir(e): {[attr for attr in dir(e) if not attr.startswith('_')]}")
-            print(f"=" * 60 + "\n")
+                logger.debug(f"  e.stacktrace 前200字符: {str(e.stacktrace)[:200]}")
+            logger.debug(f"  dir(e): {[attr for attr in dir(e) if not attr.startswith('_')]}")
+            logger.debug(f"=" * 60 + "\n")
 
             # 定义无意义的错误信息列表
             meaningless_messages = ['', 'Message', 'Message:', 'Message: ', 'Message:\n']
@@ -923,26 +882,26 @@ class SeleniumTestEngine:
                     temp = str(e.msg).strip()
                     if temp not in meaningless_messages:
                         error_msg = temp
-                        print(f"✓ 从 e.msg 提取到错误: {error_msg[:100]}")
+                        logger.debug(f"✓ 从 e.msg 提取到错误: {error_msg[:100]}")
 
                 # 优先级2: 从 args 获取
                 if not error_msg and hasattr(e, 'args') and len(e.args) > 0 and e.args[0]:
                     temp = str(e.args[0]).strip()
                     if temp not in meaningless_messages:
                         error_msg = temp
-                        print(f"✓ 从 e.args[0] 提取到错误: {error_msg[:100]}")
+                        logger.debug(f"✓ 从 e.args[0] 提取到错误: {error_msg[:100]}")
 
                 # 优先级3: 使用 str(e)，但排除无意义的值
                 if not error_msg:
                     temp = str(e).strip()
                     if temp not in meaningless_messages:
                         error_msg = temp
-                        print(f"✓ 从 str(e) 提取到错误: {error_msg[:100]}")
+                        logger.debug(f"✓ 从 str(e) 提取到错误: {error_msg[:100]}")
 
                 # 优先级4: 从 stacktrace 提取
                 if not error_msg and hasattr(e, 'stacktrace') and e.stacktrace:
                     error_msg = f"详细堆栈:\n{e.stacktrace[:300]}"
-                    print(f"✓ 从 e.stacktrace 提取到错误")
+                    logger.debug(f"✓ 从 e.stacktrace 提取到错误")
 
                 # 优先级5: 从 __dict__ 提取有用信息
                 if not error_msg and hasattr(e, '__dict__'):
@@ -950,26 +909,23 @@ class SeleniumTestEngine:
                                    if v is not None and not k.startswith('_') and k not in ['msg', 'args', 'stacktrace']}
                     if useful_attrs:
                         error_msg = f"异常属性: {useful_attrs}"
-                        print(f"✓ 从 e.__dict__ 提取到错误")
+                        logger.debug(f"✓ 从 e.__dict__ 提取到错误")
 
                 # 如果还是没有，使用默认信息
                 if not error_msg:
                     error_msg = f"未知错误 (异常类型: {error_type})"
-                    print(f"⚠️ 无法提取任何有用信息，使用默认错误消息")
+                    logger.debug(f"⚠️ 无法提取任何有用信息，使用默认错误消息")
 
             except Exception as extract_error:
-                print(f"⚠️ 提取错误信息时出错: {extract_error}")
+                logger.debug(f"⚠️ 提取错误信息时出错: {extract_error}")
                 error_msg = f"无法提取详细错误信息 (异常类型: {error_type})"
 
             # 添加异常类型前缀（如果还没有）
             if error_type not in error_msg and error_type != 'Exception':
                 error_msg = f"{error_type}: {error_msg}"
 
-            log = f"✗ 执行失败\n"
-            log += f"  - 元素: '{element_name}'\n"
-            log += f"  - 定位器: {locator_strategy}={locator_value}\n"
-            log += f"  - 执行时间: {execution_time}秒\n"
-            log += f"  - 错误: {error_msg}"
+            log = format_execution_error(element_name, locator_strategy, locator_value,
+                                          execution_time, error_msg)
 
             # 打印详细日志便于调试
             logger.error(f"Selenium 步骤执行失败:")
@@ -981,8 +937,8 @@ class SeleniumTestEngine:
             try:
                 screenshot = self.driver.get_screenshot_as_png()
                 screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"
-            except:
-                pass
+            except Exception as e:
+                logger.warning(f"Failed to capture error screenshot: {e}")
 
             return False, log, screenshot_base64
 
@@ -1009,9 +965,9 @@ class SeleniumTestEngine:
                 WebDriverWait(self.driver, 15 if is_linux else 10).until(
                     lambda driver: driver.execute_script("return document.readyState") == "complete"
                 )
-            except:
+            except Exception as e:
                 # 即使超时也继续执行
-                pass
+                logger.warning(f"Page readyState wait timed out: {e}")
 
             # 额外等待，确保动态内容加载（Vue/React等SPA应用）
             # 服务器无头模式需要更长的等待时间

@@ -8,8 +8,21 @@ set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 set "VENV_DIR=%ROOT%\venv"
 set "PYTHON_EXE=%VENV_DIR%\Scripts\python.exe"
+set "FRONTEND_PORT=3000"
+set "FRONTEND_URL=http://127.0.0.1:%FRONTEND_PORT%"
+set "DEBUG=True"
+set "LOG_DIR=%ROOT%\logs"
+set "BACKEND_LOG=%LOG_DIR%\start_backend.log"
+set "BACKEND_ERR_LOG=%LOG_DIR%\start_backend.err.log"
+set "FRONTEND_LOG=%LOG_DIR%\start_frontend.log"
+set "FRONTEND_ERR_LOG=%LOG_DIR%\start_frontend.err.log"
+set "SCHEDULER_LOG=%LOG_DIR%\start_scheduler.log"
+set "SCHEDULER_ERR_LOG=%LOG_DIR%\start_scheduler.err.log"
+set "CELERY_LOG=%LOG_DIR%\start_celery.log"
+set "CELERY_ERR_LOG=%LOG_DIR%\start_celery.err.log"
 
 cd /d "%ROOT%"
+if not exist "%LOG_DIR%" mkdir "%LOG_DIR%" >nul 2>&1
 
 echo ==============================================
 echo TestHub one-click startup script ^(Windows^)
@@ -22,6 +35,17 @@ if exist "%PYTHON_EXE%" (
     set "BOOTSTRAP_PYTHON=%PYTHON_EXE%"
 )
 if not defined BOOTSTRAP_PYTHON (
+    if exist "C:\Users\16509\AppData\Local\Programs\Python\Python312\python.exe" (
+        set "BOOTSTRAP_PYTHON=C:\Users\16509\AppData\Local\Programs\Python\Python312\python.exe"
+        goto :bootstrap_python_found
+    )
+    where python312 >nul 2>&1
+    if not errorlevel 1 (
+        for /f "delims=" %%P in ('where python312') do (
+            set "BOOTSTRAP_PYTHON=%%P"
+            goto :bootstrap_python_found
+        )
+    )
     where python >nul 2>&1
     if errorlevel 1 (
         echo ERROR: python not found in PATH, and venv python is also missing.
@@ -96,12 +120,14 @@ if exist "%ROOT%\frontend\package.json" (
 set "PORT_WARN=0"
 call :check_port 8000 "Django API"
 if "%HAS_NPM%"=="1" (
-    call :check_port 3000 "Vue dev server"
-    call :check_port 5173 "Vite dev server"
+    call :check_port %FRONTEND_PORT% "Vite dev server"
+    call :check_port 5173 "Unexpected Vite fallback port"
 )
 if "%PORT_WARN%"=="1" (
-    echo WARN: one or more ports are already in use.
-    echo You can run stop_all_windows.bat first, then start again.
+    echo ERROR: one or more required ports are already in use.
+    echo ERROR: please run stop_all_windows.bat first, confirm ports are released, then start again.
+    call :maybe_pause
+    exit /b 1
 )
 
 where redis-cli >nul 2>&1
@@ -118,41 +144,45 @@ echo ==============================================
 echo Starting services...
 echo ==============================================
 
+del /q "%BACKEND_LOG%" "%BACKEND_ERR_LOG%" "%FRONTEND_LOG%" "%FRONTEND_ERR_LOG%" "%SCHEDULER_LOG%" "%SCHEDULER_ERR_LOG%" "%CELERY_LOG%" "%CELERY_ERR_LOG%" >nul 2>&1
+
 echo Starting Django server...
-start "Django Server" /D "%ROOT%" "%PYTHON_EXE%" "manage.py" runserver 0.0.0.0:8000
+call :start_python_process "Django Server" "manage.py runserver 0.0.0.0:8000 --noreload" "%BACKEND_LOG%" "%BACKEND_ERR_LOG%"
 timeout /t 2 /nobreak >nul
 
 if "%HAS_NPM%"=="1" (
     echo Starting Vue dev server...
-    start "Vue Server" cmd /k "cd /d ""%ROOT%\frontend"" && npm run dev"
+    start "Vue Server" cmd /c "cd /d ""%ROOT%\frontend"" && npm run dev -- --host 0.0.0.0 --port %FRONTEND_PORT% 1>""%FRONTEND_LOG%"" 2>""%FRONTEND_ERR_LOG%"""
     timeout /t 2 /nobreak >nul
 ) else (
     echo Skipping Vue dev server
 )
 
 echo Starting scheduled task runner...
-start "Scheduled Tasks" /D "%ROOT%" "%PYTHON_EXE%" "manage.py" run_all_scheduled_tasks --interval 60
+call :start_python_process "Scheduled Tasks" "manage.py run_all_scheduled_tasks --interval 60" "%SCHEDULER_LOG%" "%SCHEDULER_ERR_LOG%"
 timeout /t 2 /nobreak >nul
 
 echo Starting Celery worker ^(optional^)...
-start "Celery Worker" /D "%ROOT%" "%PYTHON_EXE%" -m celery -A backend worker -l info
+call :start_python_process "Celery Worker" "-m celery -A backend worker -l info" "%CELERY_LOG%" "%CELERY_ERR_LOG%"
 
 echo Running health checks...
-call :wait_http "http://127.0.0.1:8000/api/docs/" "Django API Docs" 20
+call :wait_http "http://127.0.0.1:8000/admin/login/" "Django Admin" 20
 if "%HAS_NPM%"=="1" (
-    call :wait_http "http://127.0.0.1:3000" "Vue dev server" 20
+    call :wait_http "%FRONTEND_URL%" "Vue dev server" 20
 )
 call :check_bind_address 8000 "Django API"
+call :show_log_tail "%BACKEND_LOG%" "Backend log"
+call :show_log_tail "%BACKEND_ERR_LOG%" "Backend error log"
+if "%HAS_NPM%"=="1" call :show_log_tail "%FRONTEND_LOG%" "Frontend log"
+if "%HAS_NPM%"=="1" call :show_log_tail "%FRONTEND_ERR_LOG%" "Frontend error log"
 
 echo ==============================================
 echo Startup commands sent.
-echo Frontend:  http://localhost:3000
+echo Frontend:  %FRONTEND_URL%
 echo Backend:   http://localhost:8000
-echo API Docs:  http://localhost:8000/api/docs/
 echo Admin:     http://localhost:8000/admin/
 echo ==============================================
-echo Press any key to close this window...
-pause
+call :maybe_pause
 exit /b 0
 
 :check_port
@@ -173,7 +203,7 @@ setlocal enabledelayedexpansion
 set /a _I=0
 :wait_http_loop
 set /a _I+=1
-powershell -NoProfile -Command "try { $r = Invoke-WebRequest -UseBasicParsing -Uri '%_URL%' -TimeoutSec 3; if ($r.StatusCode -ge 200 -and $r.StatusCode -lt 500) { exit 0 } else { exit 1 } } catch { exit 1 }" >nul 2>&1
+curl.exe --silent --output nul --max-time 3 "%_URL%" >nul 2>&1
 if not errorlevel 1 (
     endlocal
     echo OK: %_NAME% is reachable ^(%_URL%^).
@@ -203,3 +233,31 @@ if not errorlevel 1 (
 )
 echo WARN: %_NAME% listening check could not confirm port %_PORT%.
 exit /b 1
+
+:start_python_process
+set "_TITLE=%~1"
+set "_ARGS=%~2"
+set "_OUT_LOG=%~3"
+set "_ERR_LOG=%~4"
+powershell -NoProfile -Command "$env:DEBUG='%DEBUG%'; Start-Process -WindowStyle Minimized -WorkingDirectory '%ROOT%' -FilePath '%PYTHON_EXE%' -ArgumentList '%_ARGS%' -RedirectStandardOutput '%_OUT_LOG%' -RedirectStandardError '%_ERR_LOG%'"
+if errorlevel 1 (
+    echo WARN: failed to launch %_TITLE%.
+    exit /b 1
+)
+exit /b 0
+
+:show_log_tail
+set "_LOG_FILE=%~1"
+set "_LOG_NAME=%~2"
+if exist "%_LOG_FILE%" (
+    echo ---- %_LOG_NAME% ----
+    powershell -NoProfile -Command "Get-Content -Path '%_LOG_FILE%' -Tail 20"
+)
+exit /b 0
+
+:maybe_pause
+if defined CI exit /b 0
+if /i "%CODEx_NONINTERACTIVE%"=="1" exit /b 0
+echo Press any key to close this window...
+pause
+exit /b 0

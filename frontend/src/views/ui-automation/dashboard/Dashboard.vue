@@ -215,7 +215,7 @@ import router from '@/router'
 import {
   getDashboardStats,
   getOperationRecords
-} from '@/api/ui_automation'
+} from '@/api/ui-automation'
 
 const { t } = useI18n()
 

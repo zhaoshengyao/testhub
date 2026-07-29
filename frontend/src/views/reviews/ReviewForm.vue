@@ -47,7 +47,7 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item :label="$t('reviewForm.deadline')">
+            <el-form-item :label="$t('reviewForm.deadline')" prop="deadline">
               <el-date-picker
                 v-model="form.deadline"
                 type="datetime"
@@ -85,6 +85,10 @@
             </div>
 
             <div class="selected-testcases">
+              <div class="selected-header" v-if="selectedTestcases.length > 0">
+                <span class="selected-count">{{ $t('reviewForm.selectedCount', { count: selectedTestcases.length }) }}</span>
+                <el-button text type="danger" size="small" @click="clearAllTestcases">{{ $t('reviewForm.clearAll') }}</el-button>
+              </div>
               <el-tag
                 v-for="testcase in selectedTestcases"
                 :key="testcase.id"
@@ -131,12 +135,12 @@
     </div>
 
     <!-- 用例选择对话框 -->
-    <el-dialog v-model="testcaseSelectorVisible" :title="$t('reviewForm.testcaseSelectorTitle')" :close-on-click-modal="false" width="800px">
+    <el-dialog v-model="testcaseSelectorVisible" :title="$t('reviewForm.testcaseSelectorTitle') + (selectedTestcases.length ? ` (${selectedTestcases.length})` : '')" :close-on-click-modal="false" width="800px">
       <div class="testcase-selector-content">
         <el-input
           v-model="testcaseSearchInDialog"
           :placeholder="$t('reviewForm.searchTestcases')"
-          @input="searchTestcasesInDialog"
+          @input="debouncedSearchTestcases"
           clearable
         >
           <template #prefix>
@@ -145,12 +149,14 @@
         </el-input>
 
         <el-table
-          :data="filteredTestcases"
+          ref="dialogTableRef"
+          :data="dialogTestcases"
           @selection-change="handleTestcaseSelection"
+          row-key="id"
           max-height="400"
           class="testcase-table"
         >
-          <el-table-column type="selection" width="55" />
+          <el-table-column type="selection" width="55" :reserve-selection="true" />
           <el-table-column prop="title" :label="$t('reviewForm.testcaseTitle')" min-width="200" show-overflow-tooltip />
           <el-table-column prop="test_type" :label="$t('reviewForm.testType')" width="120" />
           <el-table-column prop="priority" :label="$t('reviewForm.priority')" width="100">
@@ -158,8 +164,24 @@
               <el-tag :class="`priority-tag ${row.priority}`">{{ getPriorityText(row.priority) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="author.username" :label="$t('reviewForm.author')" width="120" />
+          <el-table-column prop="author" :label="$t('reviewForm.author')" width="120">
+            <template #default="{ row }">
+              {{ row.author?.username || row.author || '-' }}
+            </template>
+          </el-table-column>
         </el-table>
+
+        <div class="dialog-pagination">
+          <el-pagination
+            v-model:current-page="dialogPage"
+            v-model:page-size="dialogPageSize"
+            :total="dialogTotal"
+            :page-sizes="[10, 20, 50]"
+            layout="total, sizes, prev, pager, next"
+            @current-change="loadDialogTestcases"
+            @size-change="onDialogPageSizeChange"
+          />
+        </div>
       </div>
       <template #footer>
         <el-button @click="testcaseSelectorVisible = false">{{ $t('reviewForm.cancel') }}</el-button>
@@ -170,11 +192,12 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, computed } from 'vue'
+import { ref, reactive, onMounted, computed, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
+import { debounce } from 'lodash-es'
 import api from '@/utils/api'
 
 const route = useRoute()
@@ -187,6 +210,11 @@ const saving = ref(false)
 const testcaseSelectorVisible = ref(false)
 const testcaseSearch = ref('')
 const testcaseSearchInDialog = ref('')
+const dialogTableRef = ref(null)
+const dialogTestcases = ref([])
+const dialogPage = ref(1)
+const dialogPageSize = ref(20)
+const dialogTotal = ref(0)
 
 const projects = ref([])
 const projectUsers = ref([])
@@ -210,15 +238,75 @@ const rules = computed(() => ({
   title: [{ required: true, message: t('reviewForm.titleRequired'), trigger: 'blur' }],
   projects: [{ required: true, message: t('reviewForm.projectRequired'), trigger: 'change' }],
   testcases: [{ required: true, message: t('reviewForm.testcasesRequired'), trigger: 'change' }],
-  reviewers: [{ required: true, message: t('reviewForm.reviewersRequired'), trigger: 'change' }]
+  reviewers: [{ required: true, message: t('reviewForm.reviewersRequired'), trigger: 'change' }],
+  deadline: [{ required: true, message: t('reviewForm.deadlineRequired'), trigger: 'change' }]
 }))
 
-const filteredTestcases = computed(() => {
-  if (!testcaseSearchInDialog.value) return testcases.value
-  return testcases.value.filter(tc =>
-    tc.title.toLowerCase().includes(testcaseSearchInDialog.value.toLowerCase())
-  )
-})
+const loadDialogTestcases = async () => {
+  if (!form.projects || form.projects.length === 0) {
+    dialogTestcases.value = []
+    dialogTotal.value = 0
+    return
+  }
+  try {
+    // 加载所有选中项目的用例（分页）
+    const params = {
+      page: dialogPage.value,
+      page_size: dialogPageSize.value,
+    }
+    if (testcaseSearchInDialog.value) {
+      params.search = testcaseSearchInDialog.value
+    }
+
+    // 多项目：循环请求并合并去重
+    const promises = form.projects.map(pid =>
+      api.get('/testcases/', { params: { ...params, project: pid } })
+    )
+    const responses = await Promise.all(promises)
+
+    let allCases = []
+    let totalCount = 0
+    responses.forEach(response => {
+      const data = response.data
+      const cases = data.results || data
+      allCases.push(...cases)
+      totalCount += data.count || cases.length
+    })
+
+    // 去重（基于用例 ID）
+    const seen = new Set()
+    dialogTestcases.value = allCases.filter(tc => {
+      if (seen.has(tc.id)) return false
+      seen.add(tc.id)
+      return true
+    })
+    dialogTotal.value = totalCount
+
+    // 预选已选中的行（reserve-selection 会在翻页后自动保留，但首次加载需要手动设置）
+    await nextTick()
+    if (dialogTableRef.value && tempSelectedTestcases.value.length > 0) {
+      const selectedIds = new Set(tempSelectedTestcases.value.map(tc => tc.id))
+      dialogTestcases.value.forEach(row => {
+        if (selectedIds.has(row.id)) {
+          dialogTableRef.value.toggleRowSelection(row, true)
+        }
+      })
+    }
+  } catch (error) {
+    console.error('Load dialog testcases failed:', error)
+    ElMessage.error(t('reviewForm.fetchTestcasesFailed'))
+  }
+}
+
+const debouncedSearchTestcases = debounce(() => {
+  dialogPage.value = 1
+  loadDialogTestcases()
+}, 300)
+
+const onDialogPageSizeChange = () => {
+  dialogPage.value = 1
+  loadDialogTestcases()
+}
 
 const fetchProjects = async () => {
   try {
@@ -231,7 +319,7 @@ const fetchProjects = async () => {
 
 const fetchProjectUsers = async () => {
   try {
-    const response = await api.get('/auth/users/')
+    const response = await api.get('/users/')
     projectUsers.value = response.data.results || response.data || []
     console.log('All users:', projectUsers.value)
   } catch (error) {
@@ -326,10 +414,21 @@ const showTestcaseSelector = () => {
     ElMessage.warning(t('reviewForm.selectProjectFirst'))
     return
   }
+  // 打开弹框时初始化分页并加载第一页
+  dialogPage.value = 1
+  testcaseSearchInDialog.value = ''
+  // 同步已选用例到临时选择
+  tempSelectedTestcases.value = [...selectedTestcases.value]
   testcaseSelectorVisible.value = true
+  // 清除 el-table 旧选中状态（reserve-selection 会跨弹框保留，需手动清除）
+  nextTick(() => {
+    dialogTableRef.value?.clearSelection()
+    loadDialogTestcases()
+  })
 }
 
 const handleTestcaseSelection = (selection) => {
+  // reserve-selection 启用时，selection 包含所有页的选中项
   tempSelectedTestcases.value = selection
 }
 
@@ -339,9 +438,21 @@ const confirmTestcaseSelection = () => {
   testcaseSelectorVisible.value = false
 }
 
+const clearAllTestcases = () => {
+  selectedTestcases.value = []
+  form.testcases = []
+  // 同步清除弹框中的临时选中状态
+  tempSelectedTestcases.value = []
+  nextTick(() => {
+    dialogTableRef.value?.clearSelection()
+  })
+}
+
 const removeTestcase = (id) => {
   selectedTestcases.value = selectedTestcases.value.filter(tc => tc.id !== id)
   form.testcases = selectedTestcases.value.map(tc => tc.id)
+  // 同步移除弹框中的临时选中
+  tempSelectedTestcases.value = tempSelectedTestcases.value.filter(tc => tc.id !== id)
 }
 
 const onReviewersChange = () => {
@@ -487,10 +598,6 @@ const searchTestcases = () => {
   // 搜索用例的逻辑
 }
 
-const searchTestcasesInDialog = () => {
-  // 在对话框中搜索用例的逻辑
-}
-
 onMounted(async () => {
   await fetchProjects()
   fetchProjectUsers() // 页面加载时就获取所有用户
@@ -544,6 +651,20 @@ onMounted(async () => {
     min-height: 80px;
     padding: 8px;
 
+    .selected-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+      padding-bottom: 4px;
+      border-bottom: 1px solid #ebeef5;
+
+      .selected-count {
+        font-size: 13px;
+        color: #606266;
+      }
+    }
+
     .testcase-tag {
       margin: 4px;
     }
@@ -560,6 +681,12 @@ onMounted(async () => {
   .el-input {
     margin-bottom: 16px;
   }
+}
+
+.dialog-pagination {
+  margin-top: 16px;
+  display: flex;
+  justify-content: flex-end;
 }
 
 .priority-tag {

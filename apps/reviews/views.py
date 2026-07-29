@@ -26,7 +26,17 @@ class TestCaseReviewViewSet(viewsets.ModelViewSet):
         queryset = TestCaseReview.objects.select_related('creator').prefetch_related(
             'projects', 'testcases', 'reviewers', 'comments', 'reviewassignment_set__reviewer'
         )
-        
+
+        # 对象级鉴权：仅创建者/评审人/所属项目成员可访问；管理员可见全部
+        user = self.request.user
+        if not (user.is_staff or user.is_superuser):
+            queryset = queryset.filter(
+                Q(creator=user)
+                | Q(reviewers=user)
+                | Q(projects__owner=user)
+                | Q(projects__members=user)
+            ).distinct()
+
         # 过滤参数
         project_id = self.request.query_params.get('project', None)
         status_param = self.request.query_params.get('status', None)
@@ -118,6 +128,54 @@ class TestCaseReviewViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(reviews, many=True)
         return Response(serializer.data)
 
+    @action(detail=True, methods=['post'], url_path='auto-approve')
+    def auto_approve(self, request, pk=None):
+        """自动通过评审（pipeline 使用）。
+
+        以指定用户（默认 request.user）作为评审人，
+        直接将所有 ReviewAssignment 标记为 approved，
+        并将 TestCaseReview 状态设为 approved + completed_at。
+
+        注意：reviewers 是 M2M through ReviewAssignment，
+        调用 review.reviewers.add() 会自动创建 ReviewAssignment。
+
+        可选参数:
+        - reviewer_id: 指定评审人 ID（默认使用 request.user）
+        """
+        review = self.get_object()
+        reviewer_id = request.data.get('reviewer_id', request.user.id)
+
+        # 确保评审人存在
+        try:
+            reviewer = User.objects.get(id=reviewer_id)
+        except User.DoesNotExist:
+            return Response(
+                {'error': f'评审人 ID={reviewer_id} 不存在'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # 确保评审人已加入（reviewers.add 会自动创建 ReviewAssignment）
+        if not ReviewAssignment.objects.filter(review=review, reviewer=reviewer).exists():
+            review.reviewers.add(reviewer)
+
+        # 将所有 ReviewAssignment 标记为 approved
+        ReviewAssignment.objects.filter(review=review).update(
+            status='approved',
+            comment='Pipeline 自动通过',
+            reviewed_at=timezone.now(),
+        )
+
+        # 整体评审设为 approved
+        review.status = 'approved'
+        review.completed_at = timezone.now()
+        review.save()
+
+        return Response({
+            'message': '评审自动通过',
+            'review_id': review.id,
+            'status': review.status,
+        })
+
 
 class TestCaseReviewCommentViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
@@ -127,20 +185,46 @@ class TestCaseReviewCommentViewSet(viewsets.ModelViewSet):
             return TestCaseReviewCommentCreateSerializer
         return TestCaseReviewCommentSerializer
     
+    def _visible_reviews_q(self, user):
+        """当前用户可见的评审范围：创建人 / 评审人 / 关联项目的负责人或成员（管理员全量）。"""
+        return (
+            Q(review__creator=user)
+            | Q(review__reviewers=user)
+            | Q(review__projects__owner=user)
+            | Q(review__projects__members=user)
+        )
+
     def get_queryset(self):
         review_id = self.request.query_params.get('review', None)
         testcase_id = self.request.query_params.get('testcase', None)
-        
+
         queryset = TestCaseReviewComment.objects.select_related('author', 'testcase', 'review')
-        
+
+        # 归属过滤（review P3-2）：普通用户仅能看到自己可见评审下的评论
+        user = self.request.user
+        if not (user.is_staff or user.is_superuser):
+            queryset = queryset.filter(self._visible_reviews_q(user)).distinct()
+
         if review_id:
             queryset = queryset.filter(review_id=review_id)
         if testcase_id:
             queryset = queryset.filter(testcase_id=testcase_id)
-            
+
         return queryset
-    
+
     def perform_create(self, serializer):
+        # 创建校验（review P3-2）：仅允许对自己可见的评审发表评论，防伪造
+        from rest_framework.exceptions import PermissionDenied
+        user = self.request.user
+        review = serializer.validated_data.get('review')
+        if review is not None and not (user.is_staff or user.is_superuser):
+            visible = TestCaseReview.objects.filter(
+                Q(creator=user) | Q(reviewers=user)
+                | Q(projects__owner=user) | Q(projects__members=user),
+                id=review.id,
+            ).exists()
+            if not visible:
+                raise PermissionDenied('无权限评论该评审')
         serializer.save(author=self.request.user)
 
 

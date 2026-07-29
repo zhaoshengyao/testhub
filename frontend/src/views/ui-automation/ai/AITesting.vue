@@ -136,7 +136,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, nextTick, computed } from 'vue'
+import { ref, reactive, nextTick, computed, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { VideoPlay, DocumentAdd, CircleCheckFilled, CircleCheck, Loading, SwitchButton } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
@@ -145,7 +145,7 @@ import {
   createAICase,
   getAIExecutionRecordDetail,
   stopAITask
-} from '@/api/ui_automation'
+} from '@/api/ui-automation'
 
 const { t } = useI18n()
 
@@ -217,11 +217,20 @@ const handleStop = async () => {
   }
 }
 
+// 轮询日志（模块级句柄，便于组件卸载时清理，避免定时器泄漏）
+let logsPollInterval = null
+
 // 轮询日志
 const pollLogs = () => {
-  const pollInterval = setInterval(async () => {
+  // 若已有轮询在跑，先清掉再启动，防止重复
+  if (logsPollInterval) {
+    clearInterval(logsPollInterval)
+    logsPollInterval = null
+  }
+  logsPollInterval = setInterval(async () => {
     if (!currentExecutionId.value) {
-      clearInterval(pollInterval)
+      clearInterval(logsPollInterval)
+      logsPollInterval = null
       return
     }
     
@@ -245,7 +254,8 @@ const pollLogs = () => {
       })
       
       if (record.status === 'passed' || record.status === 'failed' || record.status === 'stopped') {
-        clearInterval(pollInterval)
+        clearInterval(logsPollInterval)
+        logsPollInterval = null
         running.value = false
         analyzing.value = false // 确保结束时必然取消分析状态
         if (record.status === 'passed') {
@@ -262,6 +272,14 @@ const pollLogs = () => {
     }
   }, 2000) // 每2秒轮询一次
 }
+
+// 组件卸载时清理轮询定时器，避免泄漏
+onBeforeUnmount(() => {
+  if (logsPollInterval) {
+    clearInterval(logsPollInterval)
+    logsPollInterval = null
+  }
+})
 
 // 保存为用例
 const handleSaveAsCase = () => {

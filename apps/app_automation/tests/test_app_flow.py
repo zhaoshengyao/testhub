@@ -13,6 +13,31 @@ from apps.app_automation.runners.ui_flow_runner import UiFlowRunner
 logger = logging.getLogger(__name__)
 
 
+def _make_log_callback(execution_id):
+    """
+    创建日志回调函数，在 pytest 子进程中直接写入 AppExecutionLog。
+    """
+    if not execution_id:
+        return None
+
+    def callback(level, step_name, step_index, message, screenshot=None, extra=None):
+        try:
+            from apps.app_automation.models import AppExecutionLog
+            AppExecutionLog.objects.create(
+                execution_id=execution_id,
+                level=level,
+                step_name=step_name or '',
+                step_index=step_index,
+                message=message,
+                screenshot=screenshot or '',
+                extra_data=extra or {},
+            )
+        except Exception as e:
+            logger.debug(f"写入APP执行日志失败: {e}")
+
+    return callback
+
+
 def _make_progress_callback(execution_id):
     """
     创建进度回调函数，在 pytest 子进程中直接更新数据库和 WebSocket。
@@ -110,7 +135,8 @@ class TestAppFlow:
             )
         
         # 执行 UI Flow
-        runner = UiFlowRunner(username=username)
+        log_callback = _make_log_callback(execution_id)
+        runner = UiFlowRunner(username=username, execution_id=execution_id, log_callback=log_callback)
         
         if isinstance(test_case.ui_flow, list):
             ui_flow = test_case.ui_flow

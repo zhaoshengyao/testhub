@@ -209,7 +209,7 @@ export class CodeGenerator {
   private static buildUrl(model: RequestModel): string {
     try {
       const url = new URL(model.baseURL + model.path)
-      model.query.forEach(param => {
+      ;(model.query || []).forEach(param => {
         if (param.enabled && param.key) {
           url.searchParams.append(param.key, param.value)
         }

@@ -1,7 +1,7 @@
 /**
  * APP自动化测试 API
  */
-import request from '../utils/api'
+import request from '@/utils/api'
 
 // ========== 项目管理 ==========
 
@@ -408,6 +408,17 @@ export function stopExecution(id) {
   return request({
     url: `/app-automation/executions/${id}/stop/`,
     method: 'post'
+  })
+}
+
+/**
+ * 获取执行记录的步骤日志
+ */
+export function getExecutionLogs(id, params) {
+  return request({
+    url: `/app-automation/executions/${id}/logs/`,
+    method: 'get',
+    params
   })
 }
 

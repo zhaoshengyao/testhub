@@ -2,7 +2,10 @@ from django.db import models
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 import json
+import logging
 import uuid
+
+logger = logging.getLogger(__name__)
 
 User = get_user_model()
 
@@ -627,6 +630,8 @@ class TestCaseStep(models.Model):
         ('isVisible', '元素可见'),
         ('exists', '元素存在'),
         ('hasAttribute', '属性值'),
+        ('urlContains', 'URL包含'),
+        ('urlEquals', 'URL等于'),
     ]
 
     test_case = models.ForeignKey(TestCase, on_delete=models.CASCADE, related_name='steps', verbose_name='测试用例')
@@ -897,7 +902,8 @@ class UiScheduledTask(models.Model):
             try:
                 iter = croniter(self.cron_expression, now)
                 return iter.get_next(datetime)
-            except Exception:
+            except Exception as exc:
+                logger.warning("计算下次运行时间失败（cron 表达式无效）: %s", exc, exc_info=True)
                 return None
 
         elif self.trigger_type == 'INTERVAL' and self.interval_seconds:

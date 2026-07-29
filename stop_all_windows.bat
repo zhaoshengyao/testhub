@@ -29,7 +29,7 @@ powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { (
 echo ==============================================
 echo Stop commands finished.
 echo ==============================================
-pause
+call :maybe_pause
 exit /b 0
 
 :kill_port
@@ -39,4 +39,11 @@ for /f "tokens=5" %%p in ('netstat -ano ^| findstr /r /c:":%_PORT% "') do (
     echo Killing PID %%p on port %_PORT% ^(%_NAME%^)
     taskkill /PID %%p /F >nul 2>&1
 )
+exit /b 0
+
+:maybe_pause
+if defined CI exit /b 0
+if /i "%CODEX_NONINTERACTIVE%"=="1" exit /b 0
+echo Press any key to continue . . .
+pause
 exit /b 0

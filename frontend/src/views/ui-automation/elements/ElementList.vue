@@ -226,7 +226,7 @@ import {
   deleteElement,
   getElementDetail,
   getLocatorStrategies
-} from '@/api/ui_automation'
+} from '@/api/ui-automation'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()

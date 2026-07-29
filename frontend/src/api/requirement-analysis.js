@@ -147,3 +147,21 @@ export function deletePromptConfig(id) {
     method: 'delete'
   })
 }
+
+// ==================== 文档解析引擎 ====================
+
+// 获取解析引擎状态
+export function getParserStatus() {
+  return request({
+    url: '/requirement-analysis/documents/parser_status/',
+    method: 'get'
+  })
+}
+
+// 获取支持的文件格式
+export function getSupportedFormats() {
+  return request({
+    url: '/requirement-analysis/documents/supported_formats/',
+    method: 'get'
+  })
+}

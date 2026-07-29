@@ -86,6 +86,10 @@ export default {
     // Cards
     aiCaseGeneration: 'AI Case Generation',
     aiCaseGenerationDesc: 'Intelligently analyze requirements, auto-generate test cases',
+    testCaseManagement: 'Test Cases & Defects',
+    testCaseManagementDesc: 'Full lifecycle management of test cases and defects',
+    testCaseAndDefectManagement: 'Test Cases & Defects',
+    testCaseAndDefectManagementDesc: 'Full lifecycle management of test cases and defects',
     apiTesting: 'API Testing',
     apiTestingDesc: 'Efficient API automation testing and management',
     uiAutomation: 'UI Automation Testing',
@@ -94,10 +98,14 @@ export default {
     dataFactoryDesc: 'Flexible test data construction and management',
     aiIntelligentMode: 'AI Intelligent Mode',
     aiIntelligentModeDesc: 'Natural language-based intelligent test execution',
-    aiEvaluator: 'AI Evaluator',
-    aiEvaluatorDesc: 'Professional software testing Q&A based on evaluator knowledge base',
+    aiEvaluator: 'AI Assistant',
+    aiEvaluatorDesc: 'Multi-provider intelligent chat, supports OpenAI/Anthropic/Dify/DeepSeek/Ollama etc.',
     configCenter: 'Configuration Center',
     configCenterDesc: 'System environment, AI model and notification configuration',
+    mockServer: 'Mock Server',
+    mockServerDesc: 'Simulate API responses with path params, template variables and proxy forwarding',
+    pipeline: 'AI Test Pipeline',
+    pipelineDesc: 'Requirement → Cases → Review full-chain automation',
 
     // Messages
     featureInDevelopment: 'Feature is under development......'

@@ -1,1 +1,2 @@
-default_app_config = 'apps.app_automation.apps.AppAutomationConfig'
+# AppAutomationConfig is registered directly in INSTALLED_APPS as:
+#   'apps.app_automation.apps.AppAutomationConfig'

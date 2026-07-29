@@ -3,13 +3,15 @@ import logging
 import re
 import os  # Added import
 import json
+from .case_parser import parse_test_cases_content, parse_table_format, parse_text_format, extract_field_value, map_priority, split_steps_text
 import time
 from rest_framework import viewsets, status
 from django.conf import settings  # Added import
 from rest_framework.decorators import action, permission_classes
 from rest_framework.response import Response
 from rest_framework.renderers import BaseRenderer
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from apps.assistant.views_config import IsAdminForWrite
 
 
 class PassThroughRenderer(BaseRenderer):
@@ -54,6 +56,17 @@ class RequirementDocumentViewSet(viewsets.ModelViewSet):
     queryset = RequirementDocument.objects.all()
     serializer_class = RequirementDocumentSerializer
     parser_classes = [MultiPartParser, FormParser]
+
+    def get_queryset(self):
+        # 对象级鉴权：仅上传者或所属项目成员可访问；管理员可见全部
+        user = self.request.user
+        if user.is_staff or user.is_superuser:
+            return RequirementDocument.objects.all()
+        return RequirementDocument.objects.filter(
+            models.Q(uploaded_by=user)
+            | models.Q(project__owner=user)
+            | models.Q(project__members=user)
+        ).distinct()
 
     def get_serializer_class(self):
         if self.action == 'create':
@@ -169,12 +182,14 @@ class RequirementDocumentViewSet(viewsets.ModelViewSet):
         try:
             if not document.extracted_text:
                 text = DocumentProcessor.extract_text(document)
-                document.extracted_text = text
-                document.save()
+                # DocumentProcessor 现在会自动保存 extracted_text, parse_method 等
 
             return Response({
                 'extracted_text': document.extracted_text,
-                'text_length': len(document.extracted_text)
+                'text_length': len(document.extracted_text),
+                'parse_method': document.parse_method,
+                'ocr_used': document.ocr_used,
+                'page_count': document.page_count,
             }, status=status.HTTP_200_OK)
 
         except Exception as e:
@@ -184,11 +199,36 @@ class RequirementDocumentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
+    @action(detail=False, methods=['get'])
+    def parser_status(self, request):
+        """获取文档解析引擎状态"""
+        from .document_parser import DocumentParserEngine
+        status_info = DocumentParserEngine.get_engine_status()
+        return Response(status_info)
+
+    @action(detail=False, methods=['get'])
+    def supported_formats(self, request):
+        """获取支持的文件格式列表"""
+        from .document_parser import DocumentParserEngine
+        formats = DocumentParserEngine.get_supported_formats()
+        return Response(formats)
+
 
 class RequirementAnalysisViewSet(viewsets.ReadOnlyModelViewSet):
     """需求分析视图集"""
     queryset = RequirementAnalysis.objects.all()
     serializer_class = RequirementAnalysisSerializer
+
+    def get_queryset(self):
+        # 对象级鉴权：随所属文档的归属（上传者/项目成员）过滤；管理员可见全部
+        user = self.request.user
+        if user.is_staff or user.is_superuser:
+            return RequirementAnalysis.objects.all()
+        return RequirementAnalysis.objects.filter(
+            models.Q(document__uploaded_by=user)
+            | models.Q(document__project__owner=user)
+            | models.Q(document__project__members=user)
+        ).distinct()
 
     @action(detail=True, methods=['get'])
     def requirements(self, request, pk=None):
@@ -205,7 +245,16 @@ class BusinessRequirementViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = BusinessRequirementSerializer
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        # 对象级鉴权：仅所属文档上传者或项目成员可见；管理员可见全部
+        if self.request.user.is_staff or self.request.user.is_superuser:
+            base = BusinessRequirement.objects.all()
+        else:
+            base = BusinessRequirement.objects.filter(
+                models.Q(analysis__document__uploaded_by=self.request.user)
+                | models.Q(analysis__document__project__owner=self.request.user)
+                | models.Q(analysis__document__project__members=self.request.user)
+            ).distinct()
+        queryset = base
         analysis_id = self.request.query_params.get('analysis_id')
         if analysis_id:
             queryset = queryset.filter(analysis_id=analysis_id)
@@ -456,7 +505,16 @@ class GeneratedTestCaseViewSet(viewsets.ModelViewSet):
     http_method_names = ['get', 'patch']  # 只允许GET和PATCH方法
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        # 对象级鉴权：仅所属文档上传者或项目成员可见；管理员可见全部
+        if self.request.user.is_staff or self.request.user.is_superuser:
+            base = GeneratedTestCase.objects.all()
+        else:
+            base = GeneratedTestCase.objects.filter(
+                models.Q(requirement__analysis__document__uploaded_by=self.request.user)
+                | models.Q(requirement__analysis__document__project__owner=self.request.user)
+                | models.Q(requirement__analysis__document__project__members=self.request.user)
+            ).distinct()
+        queryset = base
 
         # 按需求ID过滤
         requirement_id = self.request.query_params.get('requirement_id')
@@ -489,8 +547,8 @@ class GeneratedTestCaseViewSet(viewsets.ModelViewSet):
             # 同步执行评审
             def run_review():
                 try:
-                    # 获取测试用例
-                    test_cases = GeneratedTestCase.objects.filter(id__in=test_case_ids)
+                    # 获取测试用例（受对象级鉴权约束，仅可操作自己可见的用例）
+                    test_cases = self.get_queryset().filter(id__in=test_case_ids)
 
                     passed_count = 0
                     reviewed_cases = []
@@ -553,7 +611,16 @@ class AnalysisTaskViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = AnalysisTaskSerializer
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        # 对象级鉴权：仅所属文档上传者或项目成员可见；管理员可见全部
+        if self.request.user.is_staff or self.request.user.is_superuser:
+            base = AnalysisTask.objects.all()
+        else:
+            base = AnalysisTask.objects.filter(
+                models.Q(document__uploaded_by=self.request.user)
+                | models.Q(document__project__owner=self.request.user)
+                | models.Q(document__project__members=self.request.user)
+            ).distinct()
+        queryset = base
         document_id = self.request.query_params.get('document_id')
         if document_id:
             queryset = queryset.filter(document_id=document_id)
@@ -572,13 +639,12 @@ class AnalysisTaskViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from django.views.decorators.csrf import csrf_exempt
 
 
-@csrf_exempt
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 def upload_and_analyze(request):
     """上传文档并立即开始分析"""
     try:
@@ -670,103 +736,8 @@ def upload_and_analyze(request):
         return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
-@csrf_exempt
 @api_view(['POST'])
-@permission_classes([AllowAny])
-def analyze_text(request):
-    """直接分析文本内容"""
-    try:
-        title = request.data.get('title', '')
-        description = request.data.get('description', '')
-        project_id = request.data.get('project')
-
-        if not title or not description:
-            return Response({'error': '标题和描述不能为空'}, status=status.HTTP_400_BAD_REQUEST)
-
-        # 创建一个虚拟的需求文档记录
-        document = RequirementDocument.objects.create(
-            title=title,
-            document_type='txt',
-            status='analyzing',
-            uploaded_by_id=1,  # 使用默认用户ID，或者从request.user获取
-            project_id=project_id if project_id else None,
-            extracted_text=description
-        )
-
-        def run_analysis():
-            try:
-                # 创建模拟分析结果
-                analysis_result = {
-                    'analysis_report': f'对需求"{title}"的分析已完成。\n\n需求描述：{description[:200]}...\n\n识别到若干功能性需求。',
-                    'requirements_count': 2,
-                    'requirements': [
-                        {
-                            'requirement_id': 'REQ001',
-                            'requirement_name': '基础功能需求',
-                            'requirement_type': 'functional',
-                            'module': '核心模块',
-                            'requirement_level': 'high',
-                            'estimated_hours': 8,
-                            'description': f'基于需求描述识别的功能需求：{description[:100]}...',
-                            'acceptance_criteria': '功能正常运行，满足用户需求'
-                        },
-                        {
-                            'requirement_id': 'REQ002',
-                            'requirement_name': '用户交互需求',
-                            'requirement_type': 'usability',
-                            'module': '前端模块',
-                            'requirement_level': 'medium',
-                            'estimated_hours': 6,
-                            'description': '用户界面和交互相关需求',
-                            'acceptance_criteria': '界面友好，操作简单'
-                        }
-                    ]
-                }
-
-                # 创建分析记录
-                analysis = RequirementAnalysis.objects.create(
-                    document=document,
-                    analysis_report=analysis_result['analysis_report'],
-                    requirements_count=analysis_result['requirements_count'],
-                    analysis_time=1.5
-                )
-
-                # 保存需求数据
-                for req_data in analysis_result['requirements']:
-                    BusinessRequirement.objects.create(
-                        analysis=analysis,
-                        **req_data
-                    )
-
-                # 更新文档状态
-                document.status = 'analyzed'
-                document.save()
-
-                return analysis
-
-            except Exception as e:
-                logger.error(f"分析失败: {e}")
-                document.status = 'failed'
-                document.save()
-                raise e
-
-        analysis = run_analysis()
-
-        return Response({
-            'message': '文本分析完成',
-            'document_id': document.id,
-            'analysis_id': analysis.id,
-            'requirements_count': analysis.requirements_count
-        })
-
-    except Exception as e:
-        logger.error(f"文本分析失败: {e}")
-        return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-
-@csrf_exempt
-@api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 def analyze_text(request):
     """分析手动输入的需求文本"""
     try:
@@ -783,7 +754,7 @@ def analyze_text(request):
             file=None,  # 手动输入没有文件
             document_type='txt',
             status='analyzing',
-            uploaded_by_id=1,  # 使用默认用户ID，或者从request.user获取
+            uploaded_by=request.user,
             project_id=project_id if project_id else None,
             extracted_text=description
         )
@@ -905,9 +876,18 @@ class AIModelConfigViewSet(viewsets.ModelViewSet):
     """AI模型配置视图集"""
     queryset = AIModelConfig.objects.all()
     serializer_class = AIModelConfigSerializer
+    permission_classes = [IsAdminForWrite]
 
     def get_queryset(self):
         queryset = super().get_queryset()
+
+        # 对象级鉴权：仅创建者或所属平台（管理员创建）可见；管理员可见全部
+        # 防止普通用户越权读/改他人配置，或把自己的配置设为平台全局激活造成出网劫持
+        user = self.request.user
+        if not (user.is_staff or user.is_superuser):
+            queryset = queryset.filter(
+                models.Q(created_by=user) | models.Q(created_by__is_staff=True)
+            )
 
         # 按模型类型过滤
         model_type = self.request.query_params.get('model_type')
@@ -939,8 +919,8 @@ class AIModelConfigViewSet(viewsets.ModelViewSet):
             logger.info(f"模型类型: {config.model_type}")
             logger.info(f"模型名称: {config.model_name}")
             logger.info(f"API URL: {config.base_url}")
-            logger.info(
-                f"API Key前缀: {config.api_key[:10]}..." if len(config.api_key) > 10 else f"API Key: {config.api_key}")
+            # 注意：api_key 为加密字段，读取即解密明文，严禁写入日志
+            logger.info(f"API Key长度: {len(config.api_key) if config.api_key else 0}")
 
             # 准备测试消息
             test_messages = [
@@ -979,8 +959,8 @@ class AIModelConfigViewSet(viewsets.ModelViewSet):
                     finally:
                         try:
                             loop.run_until_complete(loop.shutdown_asyncgens())
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.warning("asyncgen 关闭异常: %s", e, exc_info=True)
                         finally:
                             loop.close()
 
@@ -1048,9 +1028,17 @@ class PromptConfigViewSet(viewsets.ModelViewSet):
     """提示词配置视图集"""
     queryset = PromptConfig.objects.all()
     serializer_class = PromptConfigSerializer
+    permission_classes = [IsAdminForWrite]
 
     def get_queryset(self):
         queryset = super().get_queryset()
+
+        # 对象级鉴权：仅创建者或平台（管理员创建）可见；管理员可见全部
+        user = self.request.user
+        if not (user.is_staff or user.is_superuser):
+            queryset = queryset.filter(
+                models.Q(created_by=user) | models.Q(created_by__is_staff=True)
+            )
 
         # 按提示词类型过滤
         prompt_type = self.request.query_params.get('prompt_type')
@@ -1196,9 +1184,10 @@ class PromptConfigViewSet(viewsets.ModelViewSet):
 
 
 class GenerationConfigViewSet(viewsets.ModelViewSet):
-    """生成行为配置视图集"""
+    """生成行为配置视图集（全局平台配置，无 created_by；写仅管理员，读允许已登录用户）"""
     queryset = GenerationConfig.objects.all()
     serializer_class = GenerationConfigSerializer
+    permission_classes = [IsAdminForWrite]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -1274,7 +1263,16 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
     lookup_field = 'task_id'  # 使用task_id作为查找字段
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        # 对象级鉴权：仅创建者或所属项目成员可见；管理员可见全部
+        if self.request.user.is_staff or self.request.user.is_superuser:
+            base = TestCaseGenerationTask.objects.all()
+        else:
+            base = TestCaseGenerationTask.objects.filter(
+                models.Q(created_by=self.request.user)
+                | models.Q(project__owner=self.request.user)
+                | models.Q(project__members=self.request.user)
+            ).distinct()
+        queryset = base
 
         # 安全检查：确保request有query_params属性
         if not hasattr(self.request, 'query_params'):
@@ -1902,7 +1900,9 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
         methods=['get'],
         url_path='stream_progress',
         renderer_classes=[PassThroughRenderer],
-        permission_classes=[]  # 允许访问，task_id本身就是安全标识
+        # 使用全局 IsAuthenticated 认证。
+        # EventSource 不支持自定义 headers，但通过 SessionAuthentication（settings 中已配置）
+        # 和前端 withCredentials:true 可发送 session cookie 完成认证。
     )
     def stream_progress_sse(self, request, task_id=None):
         """
@@ -1919,25 +1919,13 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
             # 动态获取CORS origin - 使用 Django 配置优先
             def get_allowed_origin(origin):
-                """获取允许的CORS origin，优先使用 settings 配置"""
-                if getattr(settings, 'CORS_ALLOW_ALL_ORIGINS', False):
-                    return origin or '*'
-
+                """严格白名单：仅当 origin 在 CORS_ALLOWED_ORIGINS（或本地开发默认）中才回显，
+                避免反射任意 origin 与 Allow-Credentials: true 组合导致的跨域凭据滥用。"""
                 allowed_origins = getattr(settings, 'CORS_ALLOWED_ORIGINS', []) or []
-                if origin in allowed_origins:
-                    return origin
-
-                # 兼容未配置时的本地开发默认
                 local_defaults = ['http://localhost:3000', 'http://127.0.0.1:3000']
-                if origin in local_defaults:
+                if origin in allowed_origins or origin in local_defaults:
                     return origin
-
-                # 如果未匹配，优先返回第一个允许的 origin（避免返回错误的 localhost）
-                if allowed_origins:
-                    return allowed_origins[0]
-
-                # 最后兜底：返回请求 origin（若存在）
-                return origin or 'http://localhost:3000'
+                return None
 
             cors_origin = get_allowed_origin(request_origin)
 
@@ -1945,7 +1933,8 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
             if request.method == 'OPTIONS':
                 from django.http import HttpResponse
                 response = HttpResponse()
-                response['Access-Control-Allow-Origin'] = cors_origin
+                if cors_origin:
+                    response['Access-Control-Allow-Origin'] = cors_origin
                 response['Access-Control-Allow-Methods'] = 'GET, OPTIONS'
                 response['Access-Control-Allow-Headers'] = 'Content-Type'
                 response['Access-Control-Allow-Credentials'] = 'true'
@@ -1963,7 +1952,23 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                     status=404,
                     content_type='application/json'
                 )
-                response['Access-Control-Allow-Origin'] = cors_origin
+                if cors_origin:
+                    response['Access-Control-Allow-Origin'] = cors_origin
+                response['Access-Control-Allow-Credentials'] = 'true'
+                return response
+
+            # 对象级鉴权：仅任务创建者或管理员可订阅其进度流，防止越权窥探他人生成过程
+            user = request.user
+            if not (user.is_staff or user.is_superuser or task.created_by_id == user.id):
+                logger.warning(f"SSE连接被拒绝: 非任务创建者, task_id={task_id}, user={user}")
+                from django.http import HttpResponse
+                response = HttpResponse(
+                    json.dumps({'error': '无权访问该任务'}),
+                    status=403,
+                    content_type='application/json'
+                )
+                if cors_origin:
+                    response['Access-Control-Allow-Origin'] = cors_origin
                 response['Access-Control-Allow-Credentials'] = 'true'
                 return response
 
@@ -2157,7 +2162,8 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                 response['Connection'] = 'keep-alive'
 
             # 设置CORS头部 - 使用动态计算的cors_origin
-            response['Access-Control-Allow-Origin'] = cors_origin
+            if cors_origin:
+                response['Access-Control-Allow-Origin'] = cors_origin
             response['Access-Control-Allow-Credentials'] = 'true'
             response['Access-Control-Allow-Headers'] = 'Content-Type, Cache-Control'
 
@@ -2173,21 +2179,13 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
             request_origin = request.META.get('HTTP_ORIGIN', 'unknown')
 
             def get_allowed_origin(origin):
-                if getattr(settings, 'CORS_ALLOW_ALL_ORIGINS', False):
-                    return origin or '*'
-
+                """严格白名单：仅当 origin 在 CORS_ALLOWED_ORIGINS（或本地开发默认）中才回显，
+                避免反射任意 origin 与 Allow-Credentials: true 组合导致的跨域凭据滥用。"""
                 allowed_origins = getattr(settings, 'CORS_ALLOWED_ORIGINS', []) or []
-                if origin in allowed_origins:
-                    return origin
-
                 local_defaults = ['http://localhost:3000', 'http://127.0.0.1:3000']
-                if origin in local_defaults:
+                if origin in allowed_origins or origin in local_defaults:
                     return origin
-
-                if allowed_origins:
-                    return allowed_origins[0]
-
-                return origin or 'http://localhost:3000'
+                return None
 
             cors_origin = get_allowed_origin(request_origin)
             response = HttpResponse(
@@ -2195,7 +2193,8 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                 status=500,
                 content_type='application/json'
             )
-            response['Access-Control-Allow-Origin'] = cors_origin
+            if cors_origin:
+                response['Access-Control-Allow-Origin'] = cors_origin
             response['Access-Control-Allow-Credentials'] = 'true'
             return response
 
@@ -2396,7 +2395,7 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
             # 导入到testcases应用（使用与单条采纳相同的逻辑）
             try:
-                from apps.testcases.models import TestCase
+                from apps.testcases.models import TestCase, TestCaseStep
                 from apps.projects.models import Project
                 from django.db import models
 
@@ -2418,20 +2417,16 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                         try:
                             project = accessible_projects.get(id=project_id)
                         except Project.DoesNotExist:
-                            # 如果指定项目不存在或无权限，使用第一个可访问的项目
                             project = accessible_projects.first()
                             if not project:
-                                # 如果用户没有任何项目，创建默认项目
                                 project = Project.objects.create(
                                     name="默认项目",
                                     owner=user,
                                     description='系统自动创建的默认项目'
                                 )
                     else:
-                        # 没有指定项目，使用第一个可访问的项目
                         project = accessible_projects.first()
                         if not project:
-                            # 如果用户没有任何项目，创建默认项目
                             project = Project.objects.create(
                                 name="默认项目",
                                 owner=user,
@@ -2440,18 +2435,29 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
                 adopted_count = 0
                 for test_case in test_cases:
-                    TestCase.objects.create(
-                        project=project,  # 使用统一的项目选择逻辑
+                    tc = TestCase.objects.create(
+                        project=project,
                         author=task.created_by,
                         title=test_case.get('scenario', '测试用例'),
-                        description=test_case.get('scenario', ''),  # 使用scenario作为描述
+                        description=test_case.get('scenario', ''),
                         preconditions=test_case.get('precondition', ''),
                         steps=test_case.get('steps', ''),
                         expected_result=test_case.get('expected', ''),
-                        priority=self._map_priority(test_case.get('priority', '中')),
+                        priority=map_priority(test_case.get('priority', '中')),
                         test_type='functional',
                         status='draft'
                     )
+                    # 写结构化步骤（从扁平 steps 文本拆分）
+                    steps_text = test_case.get('steps', '')
+                    if steps_text:
+                        parsed_steps = split_steps_text(steps_text)
+                        for step_data in parsed_steps:
+                            TestCaseStep.objects.create(
+                                testcase=tc,
+                                step_number=step_data['step_number'],
+                                action=step_data['action'],
+                                expected=step_data.get('expected', '')
+                            )
                     adopted_count += 1
 
                 return Response({
@@ -2489,7 +2495,7 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
             # 导入到testcases应用
             try:
-                from apps.testcases.models import TestCase
+                from apps.testcases.models import TestCase, TestCaseStep
                 from apps.projects.models import Project
                 from django.db import models
 
@@ -2498,33 +2504,27 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                     project = task.project
                     logger.info(f"使用任务关联的项目: {project.name}")
                 else:
-                    # 回退到项目选择逻辑
                     user = task.created_by
                     accessible_projects = Project.objects.filter(
                         models.Q(owner=user) | models.Q(members=user)
                     ).distinct()
 
-                    # 尝试从前端获取项目ID
                     project_id = request.data.get('project_id')
 
                     if project_id:
                         try:
                             project = accessible_projects.get(id=project_id)
                         except Project.DoesNotExist:
-                            # 如果指定项目不存在或无权限，使用第一个可访问的项目
                             project = accessible_projects.first()
                             if not project:
-                                # 如果用户没有任何项目，创建默认项目
                                 project = Project.objects.create(
                                     name="默认项目",
                                     owner=user,
                                     description='系统自动创建的默认项目'
                                 )
                     else:
-                        # 没有指定项目，使用第一个可访问的项目
                         project = accessible_projects.first()
                         if not project:
-                            # 如果用户没有任何项目，创建默认项目
                             project = Project.objects.create(
                                 name="默认项目",
                                 owner=user,
@@ -2533,8 +2533,8 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
                 adopted_count = 0
                 for case_data in test_cases_data:
-                    TestCase.objects.create(
-                        project=project,  # 使用统一的项目选择逻辑
+                    tc = TestCase.objects.create(
+                        project=project,
                         author=task.created_by,
                         title=case_data.get('title', '测试用例'),
                         description=case_data.get('description', ''),
@@ -2545,6 +2545,17 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                         test_type=case_data.get('test_type', 'functional'),
                         status=case_data.get('status', 'draft')
                     )
+                    # 写结构化步骤
+                    steps_text = case_data.get('steps', '')
+                    if steps_text:
+                        parsed_steps = split_steps_text(steps_text)
+                        for step_data in parsed_steps:
+                            TestCaseStep.objects.create(
+                                testcase=tc,
+                                step_number=step_data['step_number'],
+                                action=step_data['action'],
+                                expected=step_data.get('expected', '')
+                            )
                     adopted_count += 1
 
                 return Response({
@@ -2754,157 +2765,20 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
             )
 
     def _parse_test_cases_content(self, content):
-        """解析测试用例内容 - 支持多种格式"""
-        if not content:
-            return []
-
-        # 去除markdown加粗标记，保留纯净文本
-        import re
-        clean_content = re.sub(r'\*\*([^*]+)\*\*', r'\1', content)
-
-        logger.info(f"开始解析测试用例内容，内容长度: {len(clean_content)}")
-        logger.info(f"内容前200字符: {clean_content[:200]}")
-
-        # 尝试表格格式解析
-        if '|' in clean_content:
-            return self._parse_table_format(clean_content)
-
-        # 尝试结构化文本格式解析
-        return self._parse_text_format(clean_content)
+        """解析测试用例内容 - 代理到 case_parser 模块级函数"""
+        return parse_test_cases_content(content)
 
     def _parse_table_format(self, content):
-        """解析表格格式的测试用例"""
-        lines = [line.strip() for line in content.split('\n') if line.strip()]
-        test_cases = []
-        table_data = []
-
-        # 提取表格数据
-        for line in lines:
-            if '|' in line and not line.startswith('|-'):
-                # 针对内容中可能包含转义后的 \| 进行预处理
-                # 先把 \| 替换为一个临时占位符，分割完后再替换回来
-                temp_placeholder = "___PIPE___"
-                processed_line = line.replace(r'\|', temp_placeholder)
-
-                # 移除首尾的 |
-                if processed_line.startswith('|'):
-                    processed_line = processed_line[1:]
-                if processed_line.endswith('|'):
-                    processed_line = processed_line[:-1]
-
-                cells = []
-                for cell in processed_line.split('|'):
-                    # 恢复原来的转义管道符，并清理空格
-                    cell_content = cell.replace(temp_placeholder, '|').replace('&#124;', '|').strip()
-                    cells.append(cell_content)
-
-                if len(cells) > 1:
-                    table_data.append(cells)
-
-        if len(table_data) < 2:
-            return []
-
-        # 解析表头和数据
-        headers = [h.lower() for h in table_data[0]]
-        logger.debug(f"表格标题: {headers}")
-
-        for row in table_data[1:]:
-            if len(row) < len(headers):
-                continue
-
-            test_case = {}
-            for i, header in enumerate(headers):
-                value = row[i] if i < len(row) else ''
-
-                if any(keyword in header for keyword in ['编号', 'id', '序号', '用例id']):
-                    test_case['caseId'] = value
-                elif any(keyword in header for keyword in ['场景', '标题', '名称', 'title', 'scenario', '测试目标']):
-                    test_case['scenario'] = value
-                elif any(keyword in header for keyword in ['前置', '前提', 'precondition']):
-                    test_case['precondition'] = value
-                elif any(keyword in header for keyword in ['步骤', 'step', '测试步骤', '操作步骤']):
-                    test_case['steps'] = value
-                elif any(keyword in header for keyword in ['预期', '结果', 'expected', 'result']):
-                    test_case['expected'] = value
-                elif any(keyword in header for keyword in ['优先级', 'priority']):
-                    test_case['priority'] = value
-
-            if test_case.get('scenario') or test_case.get('steps'):
-                test_cases.append(test_case)
-                logger.debug(f"解析出表格测试用例: {test_case}")
-
-        return test_cases
+        """解析表格格式 - 代理到 case_parser"""
+        return parse_table_format(content)
 
     def _parse_text_format(self, content):
-        """解析文本格式的测试用例"""
-        lines = content.split('\n')
-        test_cases = []
-        current_case = {}
-
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-
-            logger.debug(f"处理行: {line}")
-
-            # 检测测试用例开始
-            is_case_start = (
-                    '测试用例' in line or
-                    'Test Case' in line or
-                    line.startswith(('1.', '2.', '3.', '4.', '5.', '6.', '7.', '8.', '9.', '10.')) or
-                    line.startswith(('一、', '二、', '三、', '四、', '五、')) or
-                    bool(re.match(r'^\d+[\.\)、]', line))
-            )
-
-            if is_case_start:
-                if current_case:
-                    logger.debug(f"添加测试用例: {current_case}")
-                    test_cases.append(current_case)
-
-                # 清理标题
-                scenario = line
-                scenario = scenario.replace('测试用例', '').replace('Test Case', '')
-                scenario = scenario.replace(':', '').replace('：', '')
-                scenario = re.sub(r'^\d+[\.\)、]\s*', '', scenario)
-                scenario = scenario.strip()
-
-                current_case = {'scenario': scenario}
-
-            elif current_case:  # 只有在已经开始一个测试用例后才处理字段
-                # 检测各个字段
-                if any(keyword in line for keyword in ['前置条件', '前提条件', '前置', '前提']):
-                    current_case['precondition'] = self._extract_field_value(line)
-                elif any(keyword in line for keyword in ['测试步骤', '操作步骤', '执行步骤', '步骤']):
-                    current_case['steps'] = self._extract_field_value(line)
-                elif any(keyword in line for keyword in ['预期结果', '期望结果', '预期']):
-                    current_case['expected'] = self._extract_field_value(line)
-                elif '优先级' in line:
-                    current_case['priority'] = self._extract_field_value(line)
-
-        if current_case:
-            logger.debug(f"添加最后一个测试用例: {current_case}")
-            test_cases.append(current_case)
-
-        logger.info(f"解析完成，共解析出 {len(test_cases)} 个测试用例")
-        for i, case in enumerate(test_cases):
-            logger.debug(f"测试用例 {i + 1}: {case}")
-
-        return test_cases
+        """解析文本格式 - 代理到 case_parser"""
+        return parse_text_format(content)
 
     def _extract_field_value(self, line):
-        """提取字段值"""
-        # 尝试多种分隔符
-        for sep in [':', '：', '】', '】:', '】：']:
-            if sep in line:
-                return line.split(sep, 1)[-1].strip()
-
-        # 如果没有分隔符，移除常见的前缀
-        for prefix in ['前置条件', '测试步骤', '操作步骤', '预期结果', '优先级']:
-            if line.startswith(prefix):
-                return line[len(prefix):].strip()
-
-        return line.strip()
+        """提取字段值 - 代理到 case_parser"""
+        return extract_field_value(line)
 
     def _reconstruct_test_cases_content(self, test_cases):
         """重新构建测试用例内容 - 保持原有格式和编号"""
@@ -3007,18 +2881,8 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
         return "\n".join(content_lines)
 
     def _map_priority(self, priority_str):
-        """映射优先级"""
-        priority_map = {
-            '最高': 'critical',
-            '高': 'high',
-            '中': 'medium',
-            '低': 'low',
-            'P0': 'critical',
-            'P1': 'high',
-            'P2': 'medium',
-            'P3': 'low'
-        }
-        return priority_map.get(priority_str, 'medium')
+        """映射优先级 - 代理到 case_parser"""
+        return map_priority(priority_str)
 
     @action(detail=False, methods=['get'])
     def statistics(self, request):
@@ -3079,7 +2943,7 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
 class ConfigStatusViewSet(viewsets.ViewSet):
     """配置状态检查视图集"""
-    permission_classes = []  # 允许未认证用户访问
+    permission_classes = [IsAuthenticated]
 
     @action(detail=False, methods=['get'])
     def check(self, request):

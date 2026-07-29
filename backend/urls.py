@@ -9,6 +9,8 @@ from drf_spectacular.views import (
     SpectacularRedocView,
     SpectacularSwaggerView,
 )
+from apps.users.urls import auth_urlpatterns, user_urlpatterns
+from apps.mock_server.views import mock_handler as mock_handler_view
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -16,22 +18,37 @@ urlpatterns = [
     path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
     path('api/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
     
-    path('api/auth/', include('apps.users.urls')),
+    # 认证端点: login/register/logout/token/me
+    path('api/auth/', include((auth_urlpatterns, 'auth'))),
+    # 用户管理端点: 列表/详情/profile
+    path('api/users/', include((user_urlpatterns, 'users'))),
     path('api/projects/', include('apps.projects.urls')),
     path('api/testcases/', include('apps.testcases.urls')),
-    path('api/testsuites/', include('apps.testsuites.urls')),
+
     path('api/executions/', include('apps.executions.urls')),
     path('api/reports/', include('apps.reports.urls')),
     path('api/reviews/', include('apps.reviews.urls')),
     path('api/versions/', include('apps.versions.urls')),
     path('api/assistant/', include('apps.assistant.urls')),
-    path('api/users/', include('apps.users.urls')),
     path('api/requirement-analysis/', include('apps.requirement_analysis.urls')),
     path('api/ui-automation/', include('apps.ui_automation.urls')),
     path('api/app-automation/', include('apps.app_automation.urls')),  # APP自动化测试
     path('api/', include('apps.api_testing.urls')),
     path('api/core/', include('apps.core.urls')),
     path('api/data-factory/', include('apps.data_factory.urls')),
+    path('api/defects/', include('apps.defects.urls')),
+    path('api/variables/', include('apps.variables.urls')),
+    # Mock服务器管理API
+    path('api/mock-server/', include('apps.mock_server.urls')),
+    # AI测试流水线
+    path('api/pipeline/', include('apps.pipeline.urls')),
+    # Mock服务器请求处理（无需认证）
+    path('mock/<str:project_key>/<path:sub_path>', csrf_exempt(
+        mock_handler_view
+    ), name='mock-handler'),
+    path('mock/<str:project_key>', csrf_exempt(
+        mock_handler_view
+    ), kwargs={'sub_path': ''}, name='mock-handler-root'),
 ]
 
 if settings.DEBUG:

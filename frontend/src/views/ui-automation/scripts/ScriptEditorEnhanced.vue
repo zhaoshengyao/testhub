@@ -185,7 +185,7 @@ import {
   getElementTree,
   getElementGroupTree,
   validateElementLocator
-} from '@/api/ui_automation'
+} from '@/api/ui-automation'
 
 // i18n
 const { t } = useI18n()

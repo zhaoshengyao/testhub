@@ -1,2 +1,2 @@
-default_app_config = 'apps.core.apps.CoreConfig'
-
+# CoreConfig is registered directly in INSTALLED_APPS as:
+#   'apps.core.apps.CoreConfig'

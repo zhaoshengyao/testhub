@@ -101,7 +101,7 @@ class DeviceManager:
                         try:
                             device_info.update(self.get_device_info(device_id))
                         except Exception:
-                            pass
+                            logger.warning("获取设备 %s 详细信息失败，跳过", device_id, exc_info=True)
                     
                     devices.append(device_info)
             

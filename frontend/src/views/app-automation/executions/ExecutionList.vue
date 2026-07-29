@@ -94,8 +94,16 @@
             {{ row.finished_at ? formatDateTime(row.finished_at) : '-' }}
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="180" fixed="right">
+        <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
+            <el-button
+              type="primary"
+              size="small"
+              text
+              @click="viewLogs(row)"
+            >
+              查看日志
+            </el-button>
             <el-button
               v-if="row.status === 'running'"
               type="warning"
@@ -161,6 +169,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getExecutionList,
@@ -169,6 +178,7 @@ import {
 } from '@/api/app-automation'
 import { Search, Refresh } from '@element-plus/icons-vue'
 import { getExecutionStatusType, getExecutionStatusText, getDisplayStatus, formatDateTime } from '@/utils/app-automation-helpers'
+import { safeOpenUrl } from '@/utils/safeOpen'
 
 const loading = ref(false)
 const executions = ref([])
@@ -182,6 +192,11 @@ const total = ref(0)
 
 const errorDialogVisible = ref(false)
 const currentError = ref('')
+const router = useRouter()
+
+const viewLogs = (row) => {
+  router.push(`/app-automation/executions/${row.id}`)
+}
 
 let refreshTimer = null
 
@@ -235,10 +250,14 @@ const viewReport = (execution) => {
     return
   }
   
-  const reportUrl = `/api/app-automation/executions/${execution.id}/report/`
-  
-  // 在新标签页打开报告
-  window.open(reportUrl, '_blank')
+  // 报告经签名 URL 访问（后端返回 report_url，含短时 token）
+  const reportUrl = execution.report_url
+  if (!reportUrl) {
+    ElMessage.warning('该记录没有可访问的报告')
+    return
+  }
+  // 在新标签页打开报告（scheme 校验 review P3-14）
+  safeOpenUrl(reportUrl)
 }
 
 const viewError = (execution) => {

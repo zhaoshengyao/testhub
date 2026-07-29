@@ -90,10 +90,12 @@ class AppDeviceViewSet(viewsets.ModelViewSet):
             })
         except Exception as e:
             logger.error(f"发现设备失败: {str(e)}")
+            # ADB 未安装/无设备属于预期环境状态，返回 200 + 空列表，避免服务端 500
             return Response({
                 'success': False,
-                'message': f'发现设备失败: {str(e)}'
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+                'message': f'未发现可用设备（ADB 未就绪）：{str(e)}',
+                'devices': []
+            }, status=status.HTTP_200_OK)
     
     @action(detail=True, methods=['post'])
     def lock(self, request, pk=None):

@@ -131,7 +131,7 @@ import { ref, reactive, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete } from '@element-plus/icons-vue'
-import { getAIExecutionRecords, batchDeleteAIExecutionRecords } from '@/api/ui_automation'
+import { getAIExecutionRecords, batchDeleteAIExecutionRecords } from '@/api/ui-automation'
 import AIExecutionReport from './AIExecutionReport.vue'
 
 const { t } = useI18n()

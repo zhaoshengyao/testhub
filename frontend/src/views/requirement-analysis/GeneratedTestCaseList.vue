@@ -237,11 +237,11 @@
           </div>
           <div class="detail-item">
             <label>{{ $t('generatedTestCases.testSteps') }}</label>
-            <p class="test-steps" v-html="selectedTestCaseDetail.test_steps"></p>
+            <p class="test-steps" style="white-space: pre-wrap;">{{ selectedTestCaseDetail.test_steps }}</p>
           </div>
           <div class="detail-item">
             <label>{{ $t('generatedTestCases.expectedResult') }}</label>
-            <p v-html="selectedTestCaseDetail.expected_result"></p>
+            <p style="white-space: pre-wrap;">{{ selectedTestCaseDetail.expected_result }}</p>
           </div>
           <div class="detail-item" v-if="selectedTestCaseDetail.review_comments">
             <label>{{ $t('generatedTestCases.reviewComments') }}</label>
@@ -703,7 +703,7 @@ export default {
           name: 'TaskDetail',
           params: { taskId: task.task_id }
         }).href
-        window.open(url, '_blank')
+        window.open(url, '_blank', 'noopener')
       }
     },
 
@@ -1194,7 +1194,7 @@ export default {
 .testcases-table {
   border: 1px solid #ddd;
   border-radius: 8px;
-  overflow: hidden;
+  overflow-x: auto;
 }
 
 .table-header {
@@ -1321,10 +1321,33 @@ export default {
 .action-cell {
   min-width: 200px;
   flex-shrink: 0;
+  position: sticky;
+  right: 0;
+  background: inherit;
+  z-index: 1;
+  box-shadow: -2px 0 4px rgba(0, 0, 0, 0.06);
+}
+
+.header-cell.action-cell {
+  background: #f8f9fa;
+  z-index: 2;
+}
+
+.table-row:hover .body-cell.action-cell {
+  background: #f8f9fa;
+}
+
+.table-row.selected .body-cell.action-cell {
+  background: #e3f2fd;
+}
+
+.table-row.selected:hover .body-cell.action-cell {
+  background: #bbdefb;
 }
 
 .body-cell.action-cell {
   justify-content: flex-start;
+  background: white;
 }
 
 .action-buttons {

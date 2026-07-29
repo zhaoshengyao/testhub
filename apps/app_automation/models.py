@@ -2,8 +2,11 @@
 from django.db import models
 from django.contrib.auth import get_user_model
 from django.utils import timezone
+import logging
 
 from .constants import DeviceStatus, ExecutionStatus, ExecutionResult, ElementType
+
+logger = logging.getLogger(__name__)
 
 User = get_user_model()
 
@@ -752,7 +755,8 @@ class AppScheduledTask(models.Model):
             try:
                 cron = croniter(self.cron_expression, now)
                 return cron.get_next(type(now))
-            except Exception:
+            except Exception as exc:
+                logger.warning("计算下次运行时间失败（cron 表达式无效）: %s", exc, exc_info=True)
                 return None
         elif self.trigger_type == 'INTERVAL' and self.interval_seconds:
             return now + timedelta(seconds=self.interval_seconds)
@@ -832,3 +836,45 @@ class AppNotificationLog(models.Model):
 
     def get_retry_status(self):
         return f"已重试 {self.retry_count} 次" if self.is_retried else "未重试"
+
+
+class AppExecutionLog(models.Model):
+    """APP测试执行步骤日志"""
+    LEVEL_CHOICES = [
+        ('DEBUG', '调试'),
+        ('INFO', '信息'),
+        ('WARN', '警告'),
+        ('ERROR', '错误'),
+    ]
+
+    execution = models.ForeignKey(
+        AppTestExecution,
+        on_delete=models.CASCADE,
+        related_name='logs',
+        verbose_name='执行记录'
+    )
+    timestamp = models.DateTimeField(auto_now_add=True, verbose_name='日志时间')
+    level = models.CharField(
+        max_length=10,
+        choices=LEVEL_CHOICES,
+        default='INFO',
+        verbose_name='日志级别'
+    )
+    step_name = models.CharField(max_length=200, blank=True, default='', verbose_name='步骤名称')
+    step_index = models.IntegerField(default=0, verbose_name='步骤序号')
+    message = models.TextField(verbose_name='日志内容')
+    screenshot = models.CharField(max_length=500, blank=True, default='', verbose_name='截图路径')
+    extra_data = models.JSONField(default=dict, blank=True, verbose_name='扩展数据')
+
+    class Meta:
+        db_table = 'app_execution_logs'
+        verbose_name = 'APP执行日志'
+        verbose_name_plural = 'APP执行日志'
+        ordering = ['timestamp', 'id']
+        indexes = [
+            models.Index(fields=['execution', 'level']),
+            models.Index(fields=['execution', 'timestamp']),
+        ]
+
+    def __str__(self):
+        return f"[{self.level}] {self.execution_id} - {self.step_name}"

@@ -15,7 +15,11 @@
           <el-icon><Download /></el-icon>
           {{ $t('testcase.exportExcel') }}
         </el-button>
-        <el-button type="primary" @click="$router.push('/ai-generation/testcases/create')">
+        <el-button type="warning" @click="openImportDialog">
+          <el-icon><Upload /></el-icon>
+          {{ $t('testcase.importExcel') }}
+        </el-button>
+        <el-button type="primary" @click="$router.push('/testcases/create')">
           <el-icon><Plus /></el-icon>
           {{ $t('testcase.newCase') }}
         </el-button>
@@ -137,16 +141,158 @@
         />
       </div>
     </div>
+
+    <!-- 导入对话框 -->
+    <el-dialog
+      v-model="importDialogVisible"
+      :title="$t('testcase.importTitle')"
+      width="800px"
+      :close-on-click-modal="false"
+      @close="resetImportState"
+    >
+      <!-- 步骤 1：上传文件 + 选择项目 -->
+      <div v-if="importStep === 1" class="import-step-1">
+        <el-form label-width="100px">
+          <el-form-item :label="$t('testcase.importProject')" required>
+            <el-select
+              v-model="importProjectId"
+              :placeholder="$t('testcase.selectProject')"
+              style="width: 100%"
+            >
+              <el-option
+                v-for="project in projects"
+                :key="project.id"
+                :label="project.name"
+                :value="project.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="$t('testcase.importMode')">
+            <el-radio-group v-model="importMode">
+              <el-radio value="add">
+                {{ $t('testcase.importModeAdd') }}
+                <span class="import-mode-desc">{{ $t('testcase.importModeAddDesc') }}</span>
+              </el-radio>
+              <el-radio value="skip_existing">
+                {{ $t('testcase.importModeSkip') }}
+                <span class="import-mode-desc">{{ $t('testcase.importModeSkipDesc') }}</span>
+              </el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item :label="$t('testcase.importSelectFile')" required>
+            <el-upload
+              ref="importUploadRef"
+              :auto-upload="false"
+              :limit="1"
+              :on-change="handleImportFileChange"
+              :on-remove="handleImportFileRemove"
+              accept=".xlsx,.csv"
+              :file-list="importFileList"
+            >
+              <el-button type="primary">{{ $t('testcase.importSelectFile') }}</el-button>
+              <template #tip>
+                <div class="el-upload__tip">{{ $t('testcase.importFileTip') }}</div>
+              </template>
+            </el-upload>
+          </el-form-item>
+          <el-form-item>
+            <el-button link type="primary" @click="downloadImportTemplate">
+              <el-icon><Download /></el-icon>
+              {{ $t('testcase.importDownloadTemplate') }}
+            </el-button>
+          </el-form-item>
+        </el-form>
+      </div>
+
+      <!-- 步骤 2：预览数据 -->
+      <div v-if="importStep === 2" class="import-step-2">
+        <!-- 统计信息 -->
+        <div class="import-stats">
+          <el-tag type="info" size="large">
+            {{ $t('testcase.importTotalCount') }}: {{ importPreviewData.total }}
+          </el-tag>
+          <el-tag type="success" size="large">
+            {{ $t('testcase.importValidCount') }}: {{ importPreviewData.valid }}
+          </el-tag>
+          <el-tag v-if="importPreviewData.invalid > 0" type="danger" size="large">
+            {{ $t('testcase.importInvalidCount') }}: {{ importPreviewData.invalid }}
+          </el-tag>
+        </div>
+
+        <!-- 错误列表 -->
+        <div v-if="importPreviewData.errors && importPreviewData.errors.length > 0" class="import-errors-section">
+          <h4>{{ $t('testcase.importInvalidCount') }} ({{ importPreviewData.errors.length }})</h4>
+          <el-table :data="importPreviewData.errors" max-height="150" size="small" border>
+            <el-table-column prop="row" :label="$t('testcase.importPreviewRow')" width="80" />
+            <el-table-column prop="reason" :label="$t('testcase.importErrorReason')" min-width="200" />
+          </el-table>
+        </div>
+
+        <!-- 有效数据预览 -->
+        <div v-if="importPreviewData.preview && importPreviewData.preview.length > 0" class="import-preview-section">
+          <h4>{{ $t('testcase.importValidCount') }} ({{ importPreviewData.preview.length }})</h4>
+          <el-table :data="importPreviewData.preview" max-height="300" size="small" border>
+            <el-table-column prop="row" :label="$t('testcase.importPreviewRow')" width="60" />
+            <el-table-column prop="title" :label="$t('testcase.importPreviewTitle')" min-width="150" show-overflow-tooltip />
+            <el-table-column prop="priority" :label="$t('testcase.importPreviewPriority')" width="80">
+              <template #default="{ row }">
+                <el-tag :class="`priority-tag ${row.priority}`" size="small">{{ getPriorityText(row.priority) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="test_type" :label="$t('testcase.importPreviewType')" width="90">
+              <template #default="{ row }">
+                {{ getTypeText(row.test_type) }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="status" :label="$t('testcase.importPreviewStatus')" width="80">
+              <template #default="{ row }">
+                {{ getStatusText(row.status) }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="steps" :label="$t('testcase.importPreviewSteps')" min-width="120" show-overflow-tooltip />
+            <el-table-column prop="expected_result" :label="$t('testcase.importPreviewResult')" min-width="120" show-overflow-tooltip />
+          </el-table>
+        </div>
+      </div>
+
+      <!-- 底部按钮 -->
+      <template #footer>
+        <div v-if="importStep === 1">
+          <el-button @click="importDialogVisible = false">{{ $t('common.cancel') }}</el-button>
+          <el-button
+            type="primary"
+            :disabled="!importProjectId || !importFile"
+            :loading="importParsingLoading"
+            @click="handleImportPreview"
+          >
+            {{ $t('testcase.importPreview') }}
+          </el-button>
+        </div>
+        <div v-if="importStep === 2">
+          <el-button @click="importStep = 1">{{ $t('common.back') }}</el-button>
+          <el-button @click="importDialogVisible = false">{{ $t('common.cancel') }}</el-button>
+          <el-button
+            type="primary"
+            :loading="importBatchLoading"
+            :disabled="importPreviewData.valid === 0"
+            @click="handleImportConfirm"
+          >
+            {{ $t('testcase.importConfirm') }} ({{ importPreviewData.valid }})
+          </el-button>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Search, Download, Delete } from '@element-plus/icons-vue'
+import { Plus, Search, Download, Delete, Upload } from '@element-plus/icons-vue'
 import api from '@/utils/api'
+import { importPreview, importBatch } from '@/api/testcases'
 import dayjs from 'dayjs'
 import * as XLSX from 'xlsx'
 
@@ -164,6 +310,141 @@ const priorityFilter = ref('')
 const selectedTestCases = ref([])
 const isDeleting = ref(false)
 
+// ==================== 导入相关状态 ====================
+const importDialogVisible = ref(false)
+const importStep = ref(1)  // 1: 上传+设置, 2: 预览
+const importProjectId = ref('')
+const importMode = ref('add')
+const importFile = ref(null)
+const importFileList = ref([])
+const importUploadRef = ref(null)
+const importParsingLoading = ref(false)
+const importBatchLoading = ref(false)
+const importPreviewData = ref({
+  total: 0,
+  valid: 0,
+  invalid: 0,
+  preview: [],
+  errors: []
+})
+
+// ==================== 导入功能 ====================
+const openImportDialog = () => {
+  importDialogVisible.value = true
+  importStep.value = 1
+}
+
+const resetImportState = () => {
+  importStep.value = 1
+  importProjectId.value = ''
+  importMode.value = 'add'
+  importFile.value = null
+  importFileList.value = []
+  importPreviewData.value = { total: 0, valid: 0, invalid: 0, preview: [], errors: [] }
+  importParsingLoading.value = false
+  importBatchLoading.value = false
+}
+
+const handleImportFileChange = (file) => {
+  importFile.value = file.raw
+}
+
+const handleImportFileRemove = () => {
+  importFile.value = null
+}
+
+const handleImportPreview = async () => {
+  if (!importProjectId.value) {
+    ElMessage.warning(t('testcase.importNoProject'))
+    return
+  }
+  if (!importFile.value) {
+    ElMessage.warning(t('testcase.importPreviewEmpty'))
+    return
+  }
+
+  importParsingLoading.value = true
+  try {
+    const response = await importPreview(importFile.value)
+    importPreviewData.value = response.data
+    importStep.value = 2
+
+    if (importPreviewData.value.valid > 0) {
+      ElMessage.success(t('testcase.importPreviewSuccess'))
+    } else {
+      ElMessage.warning(t('testcase.importPreviewFailed'))
+    }
+  } catch (error) {
+    const msg = error.response?.data?.detail || error.message || t('common.error')
+    ElMessage.error(t('testcase.importPreviewFailed') + ': ' + msg)
+  } finally {
+    importParsingLoading.value = false
+  }
+}
+
+const handleImportConfirm = async () => {
+  if (importPreviewData.value.valid === 0) {
+    ElMessage.warning(t('testcase.importPreviewEmpty'))
+    return
+  }
+
+  importBatchLoading.value = true
+  try {
+    const response = await importBatch(
+      importProjectId.value,
+      importMode.value,
+      importPreviewData.value.preview
+    )
+    const result = response.data
+
+    if (result.failed === 0) {
+      ElMessage.success(t('testcase.importSuccess', { created: result.created }))
+    } else {
+      ElMessage.warning(t('testcase.importPartialSuccess', {
+        created: result.created,
+        skipped: result.skipped,
+        failed: result.failed
+      }))
+    }
+
+    importDialogVisible.value = false
+    resetImportState()
+    fetchTestCases()
+  } catch (error) {
+    const msg = error.response?.data?.detail || error.message || t('common.error')
+    ElMessage.error(t('testcase.importFailed') + ': ' + msg)
+  } finally {
+    importBatchLoading.value = false
+  }
+}
+
+const downloadImportTemplate = () => {
+  const workbook = XLSX.utils.book_new()
+  const headers = [
+    '标题', '描述', '前置条件', '操作步骤', '预期结果',
+    '优先级', '测试类型', '标签', '状态'
+  ]
+  const exampleRow = [
+    '登录功能测试', '验证用户登录流程', '用户已注册账号',
+    '1. 打开登录页面\n2. 输入用户名和密码\n3. 点击登录按钮',
+    '成功登录并跳转到主页', '高', '功能测试', '登录,冒烟', '草稿'
+  ]
+  const worksheetData = [headers, exampleRow]
+  const worksheet = XLSX.utils.aoa_to_sheet(worksheetData)
+
+  // 设置列宽
+  worksheet['!cols'] = [
+    { wch: 20 }, { wch: 20 }, { wch: 15 },
+    { wch: 40 }, { wch: 30 }, { wch: 10 },
+    { wch: 12 }, { wch: 15 }, { wch: 8 }
+  ]
+
+  XLSX.utils.book_append_sheet(workbook, worksheet, t('testcase.excelSheetName'))
+  const fileName = t('testcase.importDownloadTemplate') + '.xlsx'
+  XLSX.writeFile(workbook, fileName)
+}
+
+// ==================== 列表功能 ====================
 const fetchTestCases = async () => {
   loading.value = true
   try {
@@ -204,11 +485,11 @@ const handleSizeChange = () => {
 }
 
 const goToTestCase = (id) => {
-  router.push(`/ai-generation/testcases/${id}`)
+  router.push(`/testcases/${id}`)
 }
 
 const editTestCase = (testcase) => {
-  router.push(`/ai-generation/testcases/${testcase.id}/edit`)
+  router.push(`/testcases/${testcase.id}/edit`)
 }
 
 const deleteTestCase = async (testcase) => {
@@ -319,6 +600,15 @@ const getTypeText = (type) => {
   return textMap[type] || '-'
 }
 
+const getStatusText = (status) => {
+  const textMap = {
+    draft: t('testcase.draft'),
+    active: t('testcase.active'),
+    deprecated: t('testcase.deprecated')
+  }
+  return textMap[status] || '-'
+}
+
 const formatDate = (dateString) => {
   return dayjs(dateString).format('YYYY-MM-DD HH:mm')
 }
@@ -341,11 +631,9 @@ const exportToExcel = async () => {
     let testCasesToExport = []
 
     if (selectedTestCases.value.length > 0) {
-      // 如果有勾选，导出勾选的数据
       testCasesToExport = selectedTestCases.value
     } else {
-      // 如果没有勾选，分页获取所有数据
-      const pageSize = 100  // 使用后端允许的最大值
+      const pageSize = 100
       let page = 1
       let hasMore = true
       let allData = []
@@ -364,8 +652,6 @@ const exportToExcel = async () => {
         const results = response.data.results || []
         allData.push(...results)
 
-        // 检查是否还有更多数据
-        // 如果返回的数据少于pageSize，说明已经是最后一页
         if (results.length < pageSize) {
           hasMore = false
         } else {
@@ -414,50 +700,14 @@ const exportToExcel = async () => {
     const worksheet = XLSX.utils.aoa_to_sheet(worksheetData)
     
     // 设置列宽
-    const colWidths = [
-      { wch: 15 }, // Test case number
-      { wch: 30 }, // Case title
-      { wch: 20 }, // Related project
-      { wch: 25 }, // Related versions
-      { wch: 30 }, // Preconditions
-      { wch: 40 }, // Steps
-      { wch: 30 }, // Expected result
-      { wch: 10 }, // Priority
-      { wch: 15 }, // Test type
-      { wch: 15 }, // Author
-      { wch: 20 }  // Created at
+    worksheet['!cols'] = [
+      { wch: 15 }, { wch: 30 }, { wch: 20 }, { wch: 25 },
+      { wch: 30 }, { wch: 40 }, { wch: 30 }, { wch: 10 },
+      { wch: 15 }, { wch: 15 }, { wch: 20 }
     ]
-    worksheet['!cols'] = colWidths
-    
-    // 设置表头样式
-    for (let col = 0; col < worksheetData[0].length; col++) {
-      const cellAddress = XLSX.utils.encode_cell({ r: 0, c: col })
-      if (!worksheet[cellAddress]) continue
-      worksheet[cellAddress].s = {
-        font: { bold: true },
-        alignment: { horizontal: 'center', vertical: 'center', wrapText: true }
-      }
-    }
-    
-    // 设置其他行的样式
-    for (let row = 1; row < worksheetData.length; row++) {
-      for (let col = 0; col < worksheetData[row].length; col++) {
-        const cellAddress = XLSX.utils.encode_cell({ r: row, c: col })
-        if (worksheet[cellAddress]) {
-          worksheet[cellAddress].s = {
-            alignment: { vertical: 'top', wrapText: true }
-          }
-        }
-      }
-    }
 
-    // Add worksheet to workbook
     XLSX.utils.book_append_sheet(workbook, worksheet, t('testcase.excelSheetName'))
-
-    // Generate filename
     const fileName = t('testcase.excelFileName', { date: new Date().toISOString().slice(0, 10) })
-
-    // Export file
     XLSX.writeFile(workbook, fileName)
 
     ElMessage.success(t('testcase.exportSuccess'))
@@ -574,6 +824,42 @@ onMounted(() => {
   color: #909399;
   font-size: 12px;
   font-style: italic;
+}
+
+// 导入对话框样式
+.import-step-1,
+.import-step-2 {
+  padding: 10px 0;
+}
+
+.import-mode-desc {
+  color: #909399;
+  font-size: 12px;
+  margin-left: 4px;
+}
+
+.import-stats {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.import-errors-section {
+  margin-bottom: 16px;
+
+  h4 {
+    margin: 0 0 8px;
+    color: #f56c6c;
+    font-size: 14px;
+  }
+}
+
+.import-preview-section {
+  h4 {
+    margin: 0 0 8px;
+    color: #67c23a;
+    font-size: 14px;
+  }
 }
 
 @media (max-width: 1200px) {

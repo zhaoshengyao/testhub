@@ -8,6 +8,44 @@ class TestCaseStepSerializer(serializers.ModelSerializer):
         model = TestCaseStep
         fields = '__all__'
 
+class TestCaseStepWriteSerializer(serializers.ModelSerializer):
+    """用于嵌套写入步骤（pipeline bulk-create 使用）"""
+    class Meta:
+        model = TestCaseStep
+        fields = ['step_number', 'action', 'expected']
+        extra_kwargs = {
+            'expected': {'allow_blank': True, 'required': False},
+            'action': {'allow_blank': True},
+        }
+
+class TestCaseWithStepsSerializer(serializers.ModelSerializer):
+    """批量创建用例（含嵌套步骤），pipeline 和 case_parser 采纳使用。
+
+    注意:
+    - TestCase.author 是必填 FK（on_delete=CASCADE，无 null），必须纳入字段并在写入时提供
+    - TestCase.title / expected_result 没有 blank=True，DRF 默认 allow_blank=False，
+      extra_kwargs 放宽为允许空字符串以兼容 AI 生成可能缺值的场景
+    """
+    step_details = TestCaseStepWriteSerializer(many=True, required=False)
+
+    class Meta:
+        model = TestCase
+        fields = ['id', 'project', 'author', 'title', 'description', 'preconditions',
+                  'expected_result', 'priority', 'test_type', 'status', 'step_details']
+        extra_kwargs = {
+            'title': {'allow_blank': True},
+            'expected_result': {'allow_blank': True, 'required': False},
+            'description': {'required': False, 'allow_blank': True},
+            'preconditions': {'required': False, 'allow_blank': True},
+        }
+
+    def create(self, validated_data):
+        steps_data = validated_data.pop('step_details', [])
+        tc = TestCase.objects.create(**validated_data)
+        for step_data in steps_data:
+            TestCaseStep.objects.create(testcase=tc, **step_data)
+        return tc
+
 class TestCaseAttachmentSerializer(serializers.ModelSerializer):
     uploaded_by = UserSerializer(read_only=True)
     

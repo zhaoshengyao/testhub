@@ -8,6 +8,22 @@ export function getDashboardStats() {
   })
 }
 
+// 一键执行采集集合并生成 Allure 报告（Phase 2 闭环，异步）
+export function executeCollectionAndReport(collectionId) {
+  return request({
+    url: `/api-testing/collections/${collectionId}/execute-and-report/`,
+    method: 'post'
+  })
+}
+
+// 轮询采集集合异步执行结果（返回 TestExecution 详情，含 status / report_url）
+export function getTestExecution(id) {
+  return request({
+    url: `/api-testing/test-executions/${id}/`,
+    method: 'get'
+  })
+}
+
 // 获取定时任务列表
 export function getScheduledTasks(params) {
   return request({
@@ -160,7 +176,7 @@ export function batchDeleteRequestHistory(ids) {
 // 获取用户列表
 export function getUsers(params) {
   return request({
-    url: '/api-testing/users/',
+    url: '/users/',
     method: 'get',
     params
   })
@@ -173,3 +189,31 @@ export function getOperationLogs(params) {
     params
   })
 }
+
+// 获取通知列表
+export function getNotificationLogs(params) {
+  return request({
+    url: '/api-testing/notification-logs/',
+    method: 'get',
+    params
+  })
+}
+
+// 获取通知详情
+export function getNotificationLogDetail(id) {
+  return request({
+    url: `/api-testing/notification-logs/${id}/detail/`,
+    method: 'get'
+  })
+}
+
+// 批量导入预览
+export const importPreview = (data) => request.post('/api-testing/requests/import-preview/', data)
+
+// 批量导入确认
+export const importBatchConfirm = (data) => request.post('/api-testing/requests/import-batch/', data)
+
+// 性能监控 API
+export const getPerformanceOverview = (params) => request.get('/api-testing/performance-stats/overview/', { params })
+export const getPerformanceTrend = (params) => request.get('/api-testing/performance-stats/trend/', { params })
+export const getPerformanceByEndpoint = (params) => request.get('/api-testing/performance-stats/by-endpoint/', { params })
