@@ -297,12 +297,10 @@ async function fetchGroups() {
 }
 
 function handleGroupSelect(row) {
+  if (!row) return
+  if (selectedGroup.value?.id === row.id) return
   selectedGroup.value = row
-  if (row) {
-    fetchVariables()
-  } else {
-    variables.value = []
-  }
+  fetchVariables()
 }
 
 // 变量组弹窗
@@ -468,12 +466,13 @@ async function submitVarForm() {
       await updateVariable(editingVar.value.id, payload)
       ElMessage.success(t('variables.updateSuccess'))
     } else {
-      await createVariable(payload)
+      const res = await createVariable(payload)
+      variables.value.unshift(res.data)
       ElMessage.success(t('variables.createSuccess'))
     }
     varDialogVisible.value = false
-    fetchVariables()
-    fetchGroups() // 更新 variable_count
+    await fetchVariables()
+    await fetchGroups() // 更新 variable_count
   } catch (e) {
     const msg = e.response?.data?.key?.[0] || e.response?.data?.detail || e.message
     ElMessage.error(msg)
