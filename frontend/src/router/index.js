@@ -471,12 +471,6 @@ const routes = [
             meta: { title: 'AI智能模式配置' }
           },
           {
-            path: 'scheduled-task',
-            name: 'ConfigScheduledTask',
-            component: () => import('@/views/ui-automation/notification/NotificationConfigs.vue'),
-            meta: { title: '定时任务配置' }
-          },
-          {
             path: 'dify',
             name: 'DifyConfig',
             component: () => import('@/views/assistant/AssistantConfig.vue'),

@@ -255,10 +255,6 @@
               <el-icon><MagicStick /></el-icon>
               <span>{{ $t('menu.aiModeConfig') }}</span>
             </el-menu-item>
-            <el-menu-item index="/configuration/scheduled-task">
-              <el-icon><Timer /></el-icon>
-              <span>{{ $t('menu.scheduledTaskConfig') }}</span>
-            </el-menu-item>
             <el-menu-item index="/configuration/dify">
               <el-icon><ChatDotRound /></el-icon>
               <span>{{ $t('menu.difyConfig') }}</span>
@@ -510,7 +506,6 @@ const breadcrumbTitle = computed(() => {
     '/configuration/generation-config': t('menu.generationConfig'),
     '/configuration/ui-env': t('menu.uiEnvConfig'),
     '/configuration/ai-mode': t('menu.aiModeConfig'),
-    '/configuration/scheduled-task': t('menu.scheduledTaskConfig'),
     '/configuration/dify': t('menu.difyConfig'),
     '/configuration/variables': t('menu.variableManagement'),
     '/configuration/variable-groups': t('menu.variableGroups'),

@@ -69,7 +69,6 @@ export default {
     uiEnvConfig: 'UI环境配置',
     appEnvConfig: 'APP环境配置',
     aiModeConfig: 'AI智能模式配置',
-    scheduledTaskConfig: '定时任务配置',
     difyConfig: 'AI评测师配置',
     variableManagement: '变量管理',
     variableGroups: '变量组管理',
