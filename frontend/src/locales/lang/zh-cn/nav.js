@@ -72,6 +72,7 @@ export default {
     difyConfig: 'AI评测师配置',
     variableManagement: '变量管理',
     variableGroups: '变量组管理',
+    notificationConfig: '通知配置',
 
     // APP自动化
     deviceManagement: '设备管理',

@@ -295,6 +295,12 @@ const routes = [
         meta: { title: '通知列表' }
       },
       {
+        path: 'notification-configs',
+        name: 'ApiNotificationConfigs',
+        component: () => import('@/views/notification/NotificationConfigs.vue'),
+        meta: { title: '通知配置' }
+      },
+      {
         path: 'performance',
         name: 'ApiPerformanceDashboard',
         component: () => import('@/views/api-testing/PerformanceDashboard.vue'),
@@ -487,6 +493,12 @@ const routes = [
             name: 'VariableGroupManagement',
             component: () => import('@/views/variables/VariableGroupManagement.vue'),
             meta: { title: '变量组管理' }
+          },
+          {
+            path: 'notification-configs',
+            name: 'ConfigNotificationConfigs',
+            component: () => import('@/views/notification/NotificationConfigs.vue'),
+            meta: { title: '通知配置' }
           },
         ]
       }

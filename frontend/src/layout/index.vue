@@ -267,6 +267,10 @@
               <el-icon><Coin /></el-icon>
               <span>{{ $t('menu.variableGroups') }}</span>
             </el-menu-item>
+            <el-menu-item index="/configuration/notification-configs">
+              <el-icon><Bell /></el-icon>
+              <span>{{ $t('menu.notificationConfig') }}</span>
+            </el-menu-item>
           </template>
 
           <!-- Mock服务器模块菜单 -->
@@ -509,6 +513,7 @@ const breadcrumbTitle = computed(() => {
     '/configuration/dify': t('menu.difyConfig'),
     '/configuration/variables': t('menu.variableManagement'),
     '/configuration/variable-groups': t('menu.variableGroups'),
+    '/configuration/notification-configs': t('menu.notificationConfig'),
 
     // Mock服务器
     '/mock-server/projects': t('mockServer.projectManagement'),

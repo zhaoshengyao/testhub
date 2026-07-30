@@ -71,6 +71,7 @@ export default {
     difyConfig: 'Dify Configuration',
     variableManagement: 'Variable Management',
     variableGroups: 'Variable Groups',
+    notificationConfig: 'Notification Configuration',
 
     // APP Automation
     deviceManagement: 'Device Management',
