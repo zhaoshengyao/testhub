@@ -287,7 +287,12 @@ async function submitForm() {
   await formRef.value.validate()
   try {
     const data = { ...formData }
-    data.response_headers = JSON.parse(data.response_headers_str || '{}')
+    try {
+      data.response_headers = JSON.parse(data.response_headers_str || '{}')
+    } catch (je) {
+      ElMessage.error('响应头格式错误：必须为合法 JSON')
+      return
+    }
     delete data.response_headers_str
     if (isEdit.value) {
       await updateMockRoute(currentRouteId.value, data)

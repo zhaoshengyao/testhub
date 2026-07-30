@@ -11,6 +11,7 @@
 - 越权隔离（其他用户 404）
 """
 import os
+import re
 import shutil
 import tempfile
 from django.test import TestCase, override_settings
@@ -194,11 +195,18 @@ class ApiTestExecutionReportAuthTests(TestCase):
         self.assertEqual(resp.status_code, 403)
 
     def test_valid_token_grants_access(self):
-        resp = self.client.get(self.url, {'token': self._token()})
+        token = self._token()
+        resp = self.client.get(self.url, {'token': token})
         self.assertEqual(resp.status_code, 200)
         self.assertIn(b'\xe6\x9f\xa5\xe7\x9c\x8b\xe5\xae\x8c\xe6\x95\xb4', resp.content)  # 「查看完整」
-        # 按钮链接被注入 token
-        self.assertIn(f'index.html?token={self._token()}'.encode(), resp.content)
+        # 注入的链接携带一个对该 execution 有效的签名 token（不依赖壁钟秒级对齐，避免 flaky）
+        m = re.search(rb'index\.html\?token=([^"\s<]+)', resp.content)
+        self.assertIsNotNone(m, '响应未注入带 token 的报告链接')
+        from apps.core.security import verify_report_token
+        self.assertTrue(
+            verify_report_token(m.group(1).decode(), self.execution.id, scope='api'),
+            '注入的 token 未通过签名校验',
+        )
 
     def test_wrong_token_forbidden(self):
         resp = self.client.get(self.url, {'token': '12345.deadbeef'})

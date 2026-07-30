@@ -574,7 +574,7 @@ export default {
     initialValue: '初始值',
     currentValue: '当前值',
     addVariable: '添加变量',
-    globalVarTip: '提示：可在变量值中使用 {{var.xxx}} 引用全局变量',
+    globalVarTip: '提示：可在变量值中使用 {var.xxx} 引用全局变量',
     healthStatus: '健康状态',
     healthy: '健康',
     unhealthy: '异常',
