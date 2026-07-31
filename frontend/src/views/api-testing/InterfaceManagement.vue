@@ -140,6 +140,19 @@
                 />
               </el-select>
 
+              <el-select
+                v-model="requestProtocol"
+                class="protocol-select"
+                :placeholder="$t('apiTesting.interface.protocol')"
+              >
+                <el-option
+                  v-for="p in protocolOptions"
+                  :key="p"
+                  :label="p"
+                  :value="p"
+                />
+              </el-select>
+
               <el-input
                 v-model="requestUrl"
                 :placeholder="$t('apiTesting.interface.inputRequestUrl')"
@@ -1266,9 +1279,11 @@ const extractedVariables = ref({})
 const runtimeVariables = ref({})
 
 const runtimeVariablesStorageKey = computed(() => {
+  // 调试态运行时变量只按项目隔离，不再按环境隔离：
+  // 提取的变量来自真实响应，跨环境调试时切换环境不应清空已提取的变量，
+  // 否则下一个接口引用时会报 "Variable not found"。
   const projectId = selectedProject.value ?? 'global'
-  const environmentId = selectedEnvironment.value ?? 'none'
-  return `api-testing-runtime-vars:${projectId}:${environmentId}`
+  return `api-testing-runtime-vars:${projectId}`
 })
 
 const loadRuntimeVariables = () => {
@@ -1933,12 +1948,44 @@ const requestMethod = computed({
   }
 })
 
+// 去除 URL 中所有前导 scheme://（用于分离协议下拉与 URL 输入框）
+const stripUrlScheme = (url) => {
+  let v = url || ''
+  while (true) {
+    const m = v.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/)
+    if (!m) break
+    v = m[2]
+  }
+  return v
+}
+
 const requestUrl = computed({
-  get: () => selectedRequest.value?.url || '',
+  // URL 输入框只显示 host/path，不显示协议
+  get: () => stripUrlScheme(selectedRequest.value?.url || ''),
   set: (value) => {
-    if (selectedRequest.value) {
-      selectedRequest.value.url = value
-    }
+    if (!selectedRequest.value) return
+    const proto = requestProtocol.value
+    const body = stripUrlScheme(value || '')
+    selectedRequest.value.url = proto + '://' + body
+  }
+})
+
+const protocolOptions = computed(() => {
+  const isWs = selectedRequest.value?.request_type === 'WEBSOCKET'
+  return isWs ? ['ws', 'wss'] : ['http', 'https']
+})
+
+const requestProtocol = computed({
+  get: () => {
+    const url = selectedRequest.value?.url || ''
+    const m = url.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//)
+    if (m) return m[1].toLowerCase()
+    return selectedRequest.value?.request_type === 'WEBSOCKET' ? 'wss' : 'https'
+  },
+  set: (proto) => {
+    if (!selectedRequest.value) return
+    const body = stripUrlScheme(selectedRequest.value.url || '')
+    selectedRequest.value.url = proto + '://' + body
   }
 })
 
@@ -2084,7 +2131,8 @@ const sendRequest = async () => {
     
     ElMessage.success('请求成功')
   } catch (error) {
-    ElMessage.error('请求失败')
+    const msg = error.response?.data?.error || '请求失败'
+    ElMessage.error(msg)
     console.error('请求失败:', error)
   } finally {
     sending.value = false
@@ -3653,6 +3701,11 @@ const closeBatchImportDialog = () => {
 .url-input {
   flex: 1;
   min-width: 200px;
+}
+
+.protocol-select {
+  width: 110px;
+  flex-shrink: 0;
 }
 
 .url-input .el-input {
