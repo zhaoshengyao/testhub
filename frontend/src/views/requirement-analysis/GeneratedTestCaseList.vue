@@ -799,7 +799,7 @@ export default {
         title: testCase.title,
         description: testCase.title, // 用标题作为描述的默认值
         project_id: null,
-        priority: 'low', // 设置默认值为"低"
+        priority: this.mapAiPriority(testCase.priority), // 按 AI 用例优先级映射（P0→critical ...）
         test_type: 'functional',
         status: 'draft',
         preconditions: testCase.precondition || '',
@@ -840,10 +840,9 @@ export default {
         return
       }
 
-      if (!this.adoptForm.version_id) {
-        alert(this.$t('generatedTestCases.selectVersionRequired'))
-        return
-      }
+      // 版本为可选项：后端 perform_create 不强制要求版本，
+      // 多数项目未创建版本，强制要求会导致采纳永远被拦截（无法保存）。
+      // 仅当已选了版本时才校验其归属，未选则允许直接采纳。
 
       if (!this.adoptForm.title.trim()) {
         alert(this.$t('generatedTestCases.enterCaseTitle'))
@@ -869,7 +868,8 @@ export default {
           preconditions: this.adoptForm.preconditions,
           steps: this.adoptForm.steps,
           expected_result: this.adoptForm.expected_result,
-          version_ids: this.adoptForm.version_id ? [this.adoptForm.version_id] : []
+          version_ids: this.adoptForm.version_id ? [this.adoptForm.version_id] : [],
+          tags: ['AI生成']
         }
         
         // 确保优先级有默认值
@@ -900,6 +900,16 @@ export default {
       } finally{
         this.isAdopting = false
       }
+    },
+
+    // AI 用例优先级(P0~P3 / 中文) → TestCase.priority 取值，与后端 map_priority 保持一致
+    mapAiPriority(p) {
+      const map = {
+        P0: 'critical', P1: 'high', P2: 'medium', P3: 'low',
+        '最高': 'critical', '高': 'high', '中': 'medium', '低': 'low',
+        critical: 'critical', high: 'high', medium: 'medium', low: 'low'
+      }
+      return map[p] || 'medium'
     },
 
     // 弃用测试用例

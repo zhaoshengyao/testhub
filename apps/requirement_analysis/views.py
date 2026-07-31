@@ -2256,41 +2256,36 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
             # 解析并导入测试用例到测试用例管理系统
             test_cases = self._parse_test_cases_content(task.final_test_cases)
 
-            if test_cases:
-                try:
-                    from apps.testcases.models import TestCase
-                    from apps.projects.models import Project
-                    from django.db import models
+            if not test_cases:
+                return Response(
+                    {'error': '未能从生成内容中解析出任何测试用例，请检查生成结果的格式'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
 
-                    # 优先使用任务关联的项目
-                    if task.project:
-                        project = task.project
-                        logger.info(f"使用任务关联的项目: {project.name}")
-                    else:
-                        # 回退到项目选择逻辑
-                        user = task.created_by
-                        accessible_projects = Project.objects.filter(
-                            models.Q(owner=user) | models.Q(members=user)
-                        ).distinct()
+            try:
+                from apps.testcases.models import TestCase, TestCaseStep
+                from apps.projects.models import Project
+                from django.db import models, transaction
 
-                        # 尝试从前端获取项目ID
-                        project_id = request.data.get('project_id')
+                # 优先使用任务关联的项目
+                if task.project:
+                    project = task.project
+                    logger.info(f"使用任务关联的项目: {project.name}")
+                else:
+                    # 回退到项目选择逻辑
+                    user = task.created_by
+                    accessible_projects = Project.objects.filter(
+                        models.Q(owner=user) | models.Q(members=user)
+                    ).distinct()
 
-                        if project_id:
-                            try:
-                                project = accessible_projects.get(id=project_id)
-                            except Project.DoesNotExist:
-                                # 如果指定项目不存在或无权限，使用第一个可访问的项目
-                                project = accessible_projects.first()
-                                if not project:
-                                    # 如果用户没有任何项目，创建默认项目
-                                    project = Project.objects.create(
-                                        name="默认项目",
-                                        owner=user,
-                                        description='系统自动创建的默认项目'
-                                    )
-                        else:
-                            # 没有指定项目，使用第一个可访问的项目
+                    # 尝试从前端获取项目ID
+                    project_id = request.data.get('project_id')
+
+                    if project_id:
+                        try:
+                            project = accessible_projects.get(id=project_id)
+                        except Project.DoesNotExist:
+                            # 如果指定项目不存在或无权限，使用第一个可访问的项目
                             project = accessible_projects.first()
                             if not project:
                                 # 如果用户没有任何项目，创建默认项目
@@ -2299,10 +2294,21 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                                     owner=user,
                                     description='系统自动创建的默认项目'
                                 )
+                    else:
+                        # 没有指定项目，使用第一个可访问的项目
+                        project = accessible_projects.first()
+                        if not project:
+                            # 如果用户没有任何项目，创建默认项目
+                            project = Project.objects.create(
+                                name="默认项目",
+                                owner=user,
+                                description='系统自动创建的默认项目'
+                            )
 
-                    adopted_count = 0
+                adopted_count = 0
+                with transaction.atomic():
                     for test_case in test_cases:
-                        TestCase.objects.create(
+                        tc = TestCase.objects.create(
                             project=project,
                             author=task.created_by,
                             title=test_case.get('scenario', '测试用例'),
@@ -2312,26 +2318,42 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                             expected_result=test_case.get('expected', ''),
                             priority=self._map_priority(test_case.get('priority', '中')),
                             test_type='functional',
-                            status='draft'
+                            status='draft',
+                            tags=['AI生成', f'source:{task.task_id}']
                         )
+                        # 写结构化步骤（从扁平 steps 文本拆分），与 batch_adopt 保持一致的模板
+                        steps_text = test_case.get('steps', '')
+                        if steps_text:
+                            for step_data in split_steps_text(steps_text):
+                                TestCaseStep.objects.create(
+                                    testcase=tc,
+                                    step_number=step_data['step_number'],
+                                    action=step_data['action'],
+                                    expected=step_data.get('expected', '')
+                                )
                         adopted_count += 1
 
-                    logger.info(f"成功导入 {adopted_count} 条测试用例到项目 {project.name}")
+                logger.info(f"成功导入 {adopted_count} 条测试用例到项目 {project.name}")
 
-                except Exception as import_error:
-                    logger.error(f"导入测试用例失败: {import_error}")
-                    # 即使导入失败，仍然标记为已保存
+            except Exception as import_error:
+                logger.error(f"导入测试用例失败: {import_error}")
+                # 导入失败：返回真实错误，且不要标记为已保存
+                # （避免「界面显示成功、实际零入库」的静默失败）
+                return Response(
+                    {'error': f'导入测试用例失败: {str(import_error)}'},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
 
-            # 标记任务为已保存
+            # 仅当真实导入成功时才标记已保存
             task.is_saved_to_records = True
             task.saved_at = timezone.now()
             task.save(update_fields=['is_saved_to_records', 'saved_at'])
 
             return Response({
-                'message': '测试用例已成功保存到AI生成用例记录并导入到测试用例管理系统',
+                'message': f'已成功导入 {adopted_count} 条测试用例到测试用例管理系统',
                 'task_id': task.task_id,
                 'saved_at': task.saved_at,
-                'imported_count': adopted_count if test_cases else 0
+                'imported_count': adopted_count
             }, status=status.HTTP_200_OK)
 
         except Exception as e:
@@ -2445,7 +2467,8 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                         expected_result=test_case.get('expected', ''),
                         priority=map_priority(test_case.get('priority', '中')),
                         test_type='functional',
-                        status='draft'
+                        status='draft',
+                        tags=['AI生成', f'source:{task.task_id}']
                     )
                     # 写结构化步骤（从扁平 steps 文本拆分）
                     steps_text = test_case.get('steps', '')
@@ -2541,9 +2564,10 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                         preconditions=case_data.get('preconditions', ''),
                         steps=case_data.get('steps', ''),
                         expected_result=case_data.get('expected_result', ''),
-                        priority=case_data.get('priority', 'medium'),
+                        priority=map_priority(case_data.get('priority', 'P2')),
                         test_type=case_data.get('test_type', 'functional'),
-                        status=case_data.get('status', 'draft')
+                        status=case_data.get('status', 'draft'),
+                        tags=['AI生成', f'source:{task.task_id}']
                     )
                     # 写结构化步骤
                     steps_text = case_data.get('steps', '')

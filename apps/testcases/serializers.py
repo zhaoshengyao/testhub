@@ -125,13 +125,30 @@ class TestCaseCreateSerializer(serializers.ModelSerializer):
         version_ids = validated_data.pop('version_ids', [])
         # project_id会在视图的perform_create中处理
         validated_data.pop('project_id', None)
-        
+
         testcase = super().create(validated_data)
-        
+
         # 设置版本关联
         if version_ids:
             testcase.versions.set(version_ids)
-        
+
+        # 若只提供了扁平步骤文本，自动拆分为结构化步骤，
+        # 使 AI 采纳（直写）与后端批量采纳产出一致的用例模板
+        steps_text = validated_data.get('steps', '')
+        if steps_text:
+            try:
+                from apps.requirement_analysis.case_parser import split_steps_text
+                for step_data in split_steps_text(steps_text):
+                    TestCaseStep.objects.create(
+                        testcase=testcase,
+                        step_number=step_data['step_number'],
+                        action=step_data['action'],
+                        expected=step_data.get('expected', '')
+                    )
+            except Exception:
+                # 步骤拆分失败不应阻断用例创建
+                pass
+
         return testcase
 
 class TestCaseUpdateSerializer(serializers.ModelSerializer):
