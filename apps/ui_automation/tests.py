@@ -17,8 +17,9 @@ from django.conf import settings
 from django.test import TestCase, override_settings
 from django.contrib.auth import get_user_model
 
+from apps.projects.models import Project
 from apps.ui_automation.models import (
-    UiProject, TestSuite, TestExecution, TestCase as UITestCase,
+    TestSuite, TestExecution, TestCase as UITestCase,
     TestCaseStep, TestCaseExecution, Element, LocatorStrategy
 )
 from apps.ui_automation.test_executor import TestExecutor
@@ -362,9 +363,11 @@ class AllureReportApiTestCase(TestCase):
 
     def setUp(self):
         self.user = User.objects.create_user(username='allureuser', password='testpass123')
-        self.project = UiProject.objects.create(
+        self.project = Project.objects.create(
             name='Allure Project',
-            base_url='https://example.com',
+            category='ui',
+            status='active',
+            ui_base_url='https://example.com',
             owner=self.user,
         )
         self.suite = TestSuite.objects.create(
@@ -498,3 +501,108 @@ class AllureReportApiTestCase(TestCase):
 
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class KeyPressStepTestCase(TestCase):
+    """keyPress 动作（键盘录制/回放）单元测试。
+
+    背景：登录常用「输入账号密码后直接敲 Enter」，此前录制器只监听 click/input/change，
+    导致这一步丢失、后续步骤整体错位（点菜单时菜单还没渲染 -> 定位超时）。
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='kp_user', password='x')
+        self.project = Project.objects.create(
+            name='kp_proj', category='ui', status='active', owner=self.user
+        )
+        self.strategy, _ = LocatorStrategy.objects.get_or_create(
+            name='css', defaults={'description': 'CSS'})
+        self.element = Element.objects.create(
+            project=self.project, name='密码框', locator_strategy=self.strategy,
+            locator_value='input[name="password"]', created_by=self.user,
+        )
+        self.case = UITestCase.objects.create(
+            name='kp_case', project=self.project, created_by=self.user)
+
+    def test_key_press_action_is_registered(self):
+        """keyPress 必须在动作类型枚举中，否则前端下拉和校验都取不到。"""
+        self.assertIn('keyPress', dict(TestCaseStep.ACTION_TYPE_CHOICES))
+
+    def test_step_persists_key_value(self):
+        step = TestCaseStep.objects.create(
+            test_case=self.case, step_number=1, action_type='keyPress',
+            element=self.element, key_value='Enter', description='按下 Enter')
+        step.refresh_from_db()
+        self.assertEqual(step.action_type, 'keyPress')
+        self.assertEqual(step.key_value, 'Enter')
+
+    def test_prepare_steps_data_passes_key_value(self):
+        """回放前的数据准备必须透传 key_value，否则引擎拿不到按键。"""
+        from apps.ui_automation.execution_orchestrator import prepare_steps_data
+        TestCaseStep.objects.create(
+            test_case=self.case, step_number=1, action_type='keyPress',
+            element=self.element, key_value='Enter')
+        data = prepare_steps_data(self.case)
+        self.assertEqual(data[0]['key_value'], 'Enter')
+        self.assertEqual(data[0]['action_type'], 'keyPress')
+
+    def test_recording_event_type_registered(self):
+        from apps.ui_automation.models import RecordingEvent
+        self.assertIn('key_press', dict(RecordingEvent.EVENT_TYPE_CHOICES))
+
+    def test_recorder_script_listens_keydown(self):
+        """录制脚本必须监听 keydown 并过滤浏览器隐式提交的合成 click。"""
+        from apps.ui_automation.recording_engine import RECORDER_INIT_SCRIPT
+        self.assertIn("addEventListener('keydown'", RECORDER_INIT_SCRIPT)
+        self.assertIn('key_press', RECORDER_INIT_SCRIPT)
+        self.assertIn('flushPendingInputs', RECORDER_INIT_SCRIPT)
+        self.assertIn('e.detail === 0', RECORDER_INIT_SCRIPT)
+
+    def test_selenium_keys_mapping(self):
+        from apps.ui_automation.step_executor_utils import selenium_keys_for, normalize_key_value
+        from selenium.webdriver.common.keys import Keys
+        self.assertEqual(normalize_key_value(''), 'Enter')
+        self.assertEqual(normalize_key_value(None, default='Escape'), 'Escape')
+        seq, ok = selenium_keys_for('Enter')
+        self.assertTrue(ok)
+        self.assertEqual(seq, [Keys.ENTER])
+        seq2, ok2 = selenium_keys_for('Control+Enter')
+        self.assertTrue(ok2)
+        self.assertEqual(seq2, [Keys.CONTROL, Keys.ENTER])
+
+
+class LocatorCandidateAsyncTestCase(TestCase):
+    """候选定位链回退：异步 count 未 await 的历史 bug 回归。"""
+
+    def test_sync_chooser_ignores_unawaited_coroutine(self):
+        """同步版收到协程时按 0 处理，绝不能把协程当成有效匹配数。"""
+        from apps.ui_automation.locator_candidates import choose_locator
+
+        async def _fake_count():
+            return 1
+
+        def count_fn(s, v):
+            if v == '.good':
+                return 1
+            return _fake_count()  # 模拟忘记 await 的调用
+
+        self.assertEqual(
+            choose_locator('css', '.bad', [{'strategy': 'css', 'value': '.good'}], count_fn),
+            ('css', '.good'))
+
+    def test_async_chooser_awaits_count(self):
+        import asyncio
+        from apps.ui_automation.locator_candidates import choose_locator_async
+
+        async def count_fn(s, v):
+            return 1 if v == '.good' else 0
+
+        result = asyncio.run(choose_locator_async(
+            'css', '.bad', [{'strategy': 'css', 'value': '.good'}], count_fn))
+        self.assertEqual(result, ('css', '.good'))
+
+    def test_normalize_count_rejects_non_int(self):
+        from apps.ui_automation.locator_candidates import normalize_count
+        self.assertEqual(normalize_count(object()), 0)
+        self.assertEqual(normalize_count(-3), 0)
+        self.assertEqual(normalize_count(2), 2)

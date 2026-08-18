@@ -14,12 +14,7 @@
       <el-form :inline="true" :model="filters" class="filter-form">
         <el-form-item :label="$t('reviewList.project')">
           <el-select v-model="filters.project" :placeholder="$t('reviewList.selectProject')" clearable @change="fetchReviews">
-            <el-option
-              v-for="project in projects"
-              :key="project.id"
-              :label="project.name"
-              :value="project.id"
-            />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('reviewList.status')">
@@ -156,6 +151,7 @@ import { Plus } from '@element-plus/icons-vue'
 import api from '@/utils/api'
 import dayjs from 'dayjs'
 import { useUserStore } from '@/stores/user'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const router = useRouter()
 const userStore = useUserStore()

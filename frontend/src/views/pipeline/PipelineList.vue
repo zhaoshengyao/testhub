@@ -66,10 +66,16 @@
           {{ formatDate(row.created_at) }}
         </template>
       </el-table-column>
-      <el-table-column :label="$t('pipeline.actions')" width="160" fixed="right">
+      <el-table-column :label="$t('pipeline.actions')" width="200" fixed="right">
         <template #default="{ row }">
           <el-button type="primary" link size="small" @click="viewDetail(row)">
             {{ $t('pipeline.viewDetail') }}
+          </el-button>
+          <el-button
+            v-if="row.status === 'failed' || row.status === 'created' || row.status === 'completed'"
+            type="warning" link size="small" @click="handleRetry(row)"
+          >
+            {{ $t('pipeline.rerun') }}
           </el-button>
           <el-button type="danger" link size="small" @click="handleDelete(row)">
             {{ $t('pipeline.delete') }}
@@ -91,7 +97,7 @@
         </el-form-item>
         <el-form-item :label="$t('pipeline.selectProject')" prop="project_id">
           <el-select v-model="createForm.project_id" :placeholder="$t('pipeline.selectProjectPlaceholder')" filterable style="width: 100%">
-            <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('pipeline.requirementSource')" prop="source">
@@ -111,6 +117,36 @@
             :rows="6"
             :placeholder="$t('pipeline.requirementTextPlaceholder')"
           />
+          <div v-if="docRecognized" style="color: #67c23a; font-size: 12px; margin-top: 4px">{{ $t('pipeline.filledFromDoc') }}</div>
+        </el-form-item>
+        <el-form-item
+          v-if="createForm.source === 'text'"
+          :label="$t('pipeline.requirementDoc')"
+        >
+          <div style="display: flex; align-items: center; gap: 12px; width: 100%">
+            <el-input
+              :model-value="documentFileName"
+              :placeholder="$t('pipeline.requirementDocPlaceholder')"
+              readonly
+              style="flex: 1"
+            />
+            <el-upload
+              action="#"
+              :auto-upload="false"
+              :show-file-list="false"
+              :on-change="onDocumentChange"
+              :disabled="recognizing"
+            >
+              <el-button>{{ $t('pipeline.selectDoc') }}</el-button>
+            </el-upload>
+            <el-button
+              type="primary"
+              :loading="recognizing"
+              :disabled="!documentFile"
+              @click="recognizeDocument"
+            >{{ $t('pipeline.recognizeDoc') }}</el-button>
+          </div>
+          <div style="color: #909399; font-size: 12px; margin-top: 4px">{{ $t('pipeline.requirementDocTip') }}</div>
         </el-form-item>
         <el-form-item
           v-if="createForm.source === 'ai_recognition'"
@@ -141,7 +177,7 @@
         <template v-if="createForm.api_scan_enabled">
           <el-form-item :label="$t('pipeline.selectApiProject')" prop="api_project_id">
             <el-select v-model="createForm.api_project_id" :placeholder="$t('pipeline.selectApiProjectPlaceholder')" filterable style="width: 100%">
-              <el-option v-for="p in apiProjects" :key="p.id" :label="p.name" :value="p.id" />
+              <ProjectOptions :projects="apiProjects" />
             </el-select>
           </el-form-item>
 
@@ -196,6 +232,18 @@
             </el-form-item>
           </template>
         </template>
+
+        <!-- UI 自动化用例生成（方案A 轻量映射） -->
+        <el-divider content-position="left">{{ $t('pipeline.uiAutomation') }}</el-divider>
+        <el-form-item :label="$t('pipeline.enableUiAutomation')">
+          <el-switch v-model="createForm.ui_automation_enabled" />
+          <span style="margin-left: 8px; color: #909399; font-size: 13px">{{ $t('pipeline.uiAutomationDesc') }}</span>
+        </el-form-item>
+        <el-form-item v-if="createForm.ui_automation_enabled" :label="$t('pipeline.selectUiProject')" prop="ui_project_id">
+          <el-select v-model="createForm.ui_project_id" :placeholder="$t('pipeline.selectUiProjectPlaceholder')" filterable style="width: 100%">
+            <ProjectOptions :projects="projects" />
+          </el-select>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createDialogVisible = false">{{ $t('common.cancel') }}</el-button>
@@ -210,9 +258,11 @@ import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { getPipelineRuns, createPipelineRun, deletePipelineRun, discoverSwagger } from '@/api/pipeline'
+import { getPipelineRuns, createPipelineRun, deletePipelineRun, retryPipelineRun, discoverSwagger } from '@/api/pipeline'
 import { getProjects } from '@/api/projects'
+import request from '@/utils/api'
 import { getApiProjects } from '@/api/api-testing'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -246,14 +296,22 @@ const createForm = reactive({
   api_goal: '',
   api_domains: '',
   swagger_url: '',
+  ui_automation_enabled: false,
+  ui_project_id: '',
 })
+
+// 文本需求 - 文档识别（复用 requirement_analysis 文档解析链路）
+const documentFile = ref(null)
+const documentFileName = ref('')
+const recognizing = ref(false)
+const docRecognized = ref(false)
 
 const createRules = computed(() => ({
   name: [{ required: true, message: t('pipeline.pipelineNameRequired'), trigger: 'blur' }],
   project_id: [{ required: true, message: t('pipeline.selectProjectRequired'), trigger: 'change' }],
   source: [{ required: true, message: t('pipeline.requirementSourceRequired'), trigger: 'change' }],
   requirement_text: [{
-    required: createForm.source === 'text',
+    required: createForm.source === 'text' && !docRecognized.value,
     message: t('pipeline.requirementTextRequired'),
     trigger: 'blur',
   }],
@@ -335,12 +393,71 @@ async function loadApiProjects() {
 function showCreateDialog() {
   Object.assign(createForm, {
     name: '', project_id: '', source: 'text', requirement_text: '', target_url: '',
-    ai_instruction: '', auto_review: true,
+    ai_instruction: t('pipeline.defaultAiInstruction'), auto_review: true,
     api_scan_enabled: false, api_project_id: '', api_strategy: 'crawl', api_account: '', api_password: '',
     reuse_storage_state: false, api_mode: 'crawl', api_goal: '', api_domains: '', swagger_url: '',
+    ui_automation_enabled: false, ui_project_id: '',
   })
+  documentFile.value = null
+  documentFileName.value = ''
+  docRecognized.value = false
   createDialogVisible.value = true
 }
+
+// 选择文档（el-upload on-change：file.raw 为原生 File）
+function onDocumentChange(uploadFile) {
+  const f = uploadFile?.raw || (uploadFile instanceof File ? uploadFile : null)
+  if (!f) return
+  documentFile.value = f
+  documentFileName.value = f.name
+}
+
+// 上传并识别文档文本，填入需求文本
+async function recognizeDocument() {
+  if (!documentFile.value) {
+    ElMessage.error(t('pipeline.selectDocFirst'))
+    return
+  }
+  recognizing.value = true
+  try {
+    const formData = new FormData()
+    formData.append('title', documentFileName.value || 'pipeline-requirement')
+    formData.append('file', documentFile.value)
+    if (createForm.project_id) {
+      formData.append('project', Number(createForm.project_id))
+    }
+    ElMessage.info(t('pipeline.extractingContent'))
+    const uploadResp = await request({
+      url: '/requirement-analysis/documents/',
+      method: 'post',
+      data: formData,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    const docId = uploadResp?.data?.id
+    if (!docId) {
+      ElMessage.error(t('pipeline.documentProcessingFailed'))
+      return
+    }
+    const extractResp = await request({
+      url: `/requirement-analysis/documents/${docId}/extract_text/`,
+      method: 'get',
+    })
+    const extracted = extractResp?.data?.extracted_text
+    if (!extracted || !extracted.trim()) {
+      ElMessage.error(t('pipeline.extractionFailed'))
+      return
+    }
+    createForm.requirement_text = extracted
+    docRecognized.value = true
+    ElMessage.success(t('pipeline.recognizeSuccess'))
+  } catch (e) {
+    console.error('文档识别失败', e)
+    ElMessage.error(t('pipeline.documentProcessingFailed') + ': ' + (e?.response?.data?.error || e?.message))
+  } finally {
+    recognizing.value = false
+  }
+}
+
 
     async function handleDiscoverSwagger() {
   if (!createForm.swagger_url) {
@@ -372,6 +489,11 @@ async function handleCreate() {
   }
   if (createForm.api_scan_enabled && createForm.api_strategy === 'swagger' && !createForm.swagger_url) {
     ElMessage.error(t('pipeline.swaggerUrlRequired'))
+    submitting.value = false
+    return
+  }
+  if (createForm.ui_automation_enabled && !createForm.ui_project_id) {
+    ElMessage.error(t('pipeline.selectUiProjectRequired'))
     submitting.value = false
     return
   }
@@ -411,6 +533,12 @@ async function handleCreate() {
       }
       data.api_scan = scan
     }
+    if (createForm.ui_automation_enabled) {
+      data.ui_automation = {
+        enabled: true,
+        ui_project_id: Number(createForm.ui_project_id),
+      }
+    }
     await createPipelineRun(data)
     ElMessage.success(t('pipeline.createSuccess'))
     createDialogVisible.value = false
@@ -422,7 +550,11 @@ async function handleCreate() {
 }
 
 function viewDetail(row) {
-  router.push(`/pipeline/runs/${row.id}`)
+  if (!row || !row.id) {
+    ElMessage.error(t('pipeline.rowIdMissing'))
+    return
+  }
+  router.push({ name: 'PipelineDetail', params: { id: row.id } })
 }
 
 async function handleDelete(row) {
@@ -442,6 +574,38 @@ async function handleDelete(row) {
   }
 }
 
+async function handleRetry(row) {
+  if (!row || !row.id) {
+    ElMessage.error(t('pipeline.rowIdMissing'))
+    return
+  }
+  try {
+    const confirmMsg = row.status === 'completed'
+      ? t('pipeline.rerunConfirmCompleted')
+      : t('pipeline.rerunConfirm')
+    await ElMessageBox.confirm(confirmMsg, t('common.tips'), {
+      confirmButtonText: t('common.confirm'),
+      cancelButtonText: t('common.cancel'),
+      type: 'warning',
+    })
+  } catch (e) {
+    return
+  }
+  try {
+    await retryPipelineRun(row.id)
+    ElMessage.success(t('pipeline.rerunSuccess'))
+    loadRuns()
+    startListPolling() // 重新运行后恢复进度轮询
+  } catch (e) {
+    const msg = e?.response?.data?.detail || ''
+    if (msg) {
+      ElMessage.error(msg)
+    } else {
+      ElMessage.error(t('pipeline.rerunFailed'))
+    }
+  }
+}
+
 // 列表页条件轮询：存在运行中任务时每 5 秒刷新，全部终态后停止（P2-1）
 let pollTimer = null
 
@@ -449,7 +613,7 @@ function startListPolling() {
   if (pollTimer) return
   pollTimer = setInterval(() => {
     const hasRunning = runs.value.some(r =>
-      ['created', 'analyzing', 'writing_cases', 'reviewing', 'api_scanning', 'api_importing', 'api_analyzing'].includes(r.status)
+      ['created', 'analyzing', 'writing_cases', 'reviewing', 'api_scanning', 'api_importing', 'api_analyzing', 'generating_ui_cases'].includes(r.status)
     )
     if (hasRunning) {
       loadRuns()

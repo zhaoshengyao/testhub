@@ -23,14 +23,15 @@ from pathlib import Path
 from datetime import datetime, timedelta
 
 from .models import (
-    ApiProject, ApiCollection, ApiRequest, Environment,
+    ApiCollection, ApiRequest, Environment,
     RequestHistory, TestSuite, TestExecution, TestSuiteRequest,
     ScheduledTask, TaskExecutionLog, NotificationLog,
     TaskNotificationSetting, OperationLog, AIServiceConfig,
 )
+from apps.projects.models import Project
 
 from .serializers import (
-    ApiProjectSerializer, ApiCollectionSerializer, ApiRequestSerializer,
+    ApiCollectionSerializer, ApiRequestSerializer,
     EnvironmentSerializer, RequestHistorySerializer, TestSuiteSerializer,
     TestSuiteRequestSerializer, TestExecutionSerializer,
     ScheduledTaskSerializer, TaskExecutionLogSerializer,
@@ -68,7 +69,7 @@ def _accessible_api_requests(user):
     规则：接口所属集合的项目为用户所有/参与，或无集合但由用户创建。
     供按 body 传 id 直查 ApiRequest 的 action 使用，防止 IDOR。
     """
-    accessible_projects = ApiProject.objects.filter(
+    accessible_projects = Project.objects.filter(
         models.Q(owner=user) | models.Q(members=user)
     )
     return ApiRequest.objects.filter(
@@ -83,197 +84,8 @@ import copy
 from apps.core.pagination import StandardPagination
 
 
-class ApiProjectViewSet(viewsets.ModelViewSet):
-    queryset = ApiProject.objects.all()
-    serializer_class = ApiProjectSerializer
-    permission_classes = [IsAuthenticated]
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['project_type', 'status', 'owner']
-    search_fields = ['name', 'description']
-    ordering_fields = ['created_at', 'name', 'start_date']
-    ordering = ['-created_at']
-    
-    def get_queryset(self):
-        user = self.request.user
-        return ApiProject.objects.filter(
-            models.Q(owner=user) | models.Q(members=user)
-        ).select_related('owner').prefetch_related('members').distinct()
-    
-    def perform_create(self, serializer):
-        """创建项目时记录日志"""
-        instance = serializer.save()
-        log_operation(
-            operation_type='create',
-            resource_type='project',
-            resource_id=instance.id,
-            resource_name=instance.name,
-            user=self.request.user
-        )
-    
-    def perform_update(self, serializer):
-        """更新项目时记录日志"""
-        instance = serializer.save()
-        log_operation(
-            operation_type='edit',
-            resource_type='project',
-            resource_id=instance.id,
-            resource_name=instance.name,
-            user=self.request.user
-        )
-    
-    def perform_destroy(self, instance):
-        """删除项目时记录日志"""
-        log_operation(
-            operation_type='delete',
-            resource_type='project',
-            resource_id=instance.id,
-            resource_name=instance.name,
-            user=self.request.user
-        )
-        instance.delete()
-    
-    @action(detail=False, methods=['post'], url_path='create-sample')
-    def create_sample_project(self, request):
-        """创建示例项目（宠物店）"""
-        if ApiProject.objects.filter(name='宠物店API示例项目').exists():
-            return Response({'message': '示例项目已存在'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # 创建示例项目
-        project = ApiProject.objects.create(
-            name='宠物店API示例项目',
-            description='参考Apifox宠物店示例，包含用户管理、宠物管理、订单管理等接口',
-            project_type='HTTP',
-            status='IN_PROGRESS',
-            owner=request.user,
-            start_date=datetime.now().date()
-        )
-        
-        # 创建示例数据
-        self._create_sample_data(project, request.user)
-        
-        serializer = self.get_serializer(project)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
-
-    @action(detail=False, methods=['post'], url_path='discover-swagger')
-    def discover_swagger(self, request):
-        """探测站点常见路径下的 Swagger/OpenAPI 规范文档。
-
-        入参 ``base_url``（站点根域名或文档地址均可）；命中返回解析出的
-        ``swagger_url``、标题、版本与接口数量，供前端自动填充导入入口。
-        """
-        base_url = (request.data.get('base_url') or '').strip()
-        if not base_url:
-            return Response({'error': 'base_url 不能为空'}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            from apps.api_testing.openapi_fetch import discover_openapi_spec
-            url, spec = discover_openapi_spec(base_url)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning('Swagger 探测失败 base_url=%s: %s', base_url, exc)
-            return Response({'error': f'探测失败：{exc}'}, status=status.HTTP_400_BAD_REQUEST)
-
-        info = spec.get('info') if isinstance(spec.get('info'), dict) else {}
-        return Response({
-            'swagger_url': url,
-            'title': info.get('title', ''),
-            'version': info.get('version', ''),
-            'path_count': len(spec.get('paths', {}) or {}),
-        })
-
-    def _create_sample_data(self, project, user):
-        """创建示例数据"""
-        # 用户管理集合
-        user_collection = ApiCollection.objects.create(
-            project=project,
-            name='用户管理',
-            description='用户注册、登录、信息管理相关接口',
-            order=1
-        )
-        
-        # 用户注册接口
-        ApiRequest.objects.create(
-            collection=user_collection,
-            name='用户注册',
-            description='新用户注册接口',
-            method='POST',
-            url='{{base_url}}/api/users/register',
-            headers={'Content-Type': 'application/json'},
-            body={
-                'type': 'json',
-                'data': {
-                    'username': 'testuser',
-                    'email': 'test@example.com',
-                    'password': 'password123'
-                }
-            },
-            created_by=user,
-            order=1
-        )
-        
-        # 用户登录接口
-        ApiRequest.objects.create(
-            collection=user_collection,
-            name='用户登录',
-            description='用户登录获取token',
-            method='POST',
-            url='{{base_url}}/api/users/login',
-            headers={'Content-Type': 'application/json'},
-            body={
-                'type': 'json',
-                'data': {
-                    'username': 'testuser',
-                    'password': 'password123'
-                }
-            },
-            created_by=user,
-            order=2
-        )
-        
-        # 宠物管理集合
-        pet_collection = ApiCollection.objects.create(
-            project=project,
-            name='宠物管理',
-            description='宠物信息增删改查接口',
-            order=2
-        )
-        
-        # 获取宠物列表
-        ApiRequest.objects.create(
-            collection=pet_collection,
-            name='获取宠物列表',
-            description='分页获取宠物列表',
-            method='GET',
-            url='{{base_url}}/api/pets',
-            headers={'Authorization': 'Bearer {{token}}'},
-            params={'page': '1', 'limit': '10'},
-            created_by=user,
-            order=1
-        )
-        
-        # 创建宠物
-        ApiRequest.objects.create(
-            collection=pet_collection,
-            name='创建宠物',
-            description='添加新宠物信息',
-            method='POST',
-            url='{{base_url}}/api/pets',
-            headers={
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer {{token}}'
-            },
-            body={
-                'type': 'json',
-                'data': {
-                    'name': '小白',
-                    'category': 'dog',
-                    'age': 2,
-                    'price': 1000
-                }
-            },
-            created_by=user,
-            order=2
-        )
-
-
+# 方案 B Phase 2：ApiProject 已并入主项目表 apps.projects.models.Project（category='api'）。
+# 原 ApiProjectViewSet 的 discover-swagger / create-sample 两个自定义 action 已迁移至 ApiRequestViewSet。
 class ApiCollectionViewSet(viewsets.ModelViewSet):
     queryset = ApiCollection.objects.all()
     serializer_class = ApiCollectionSerializer
@@ -284,7 +96,7 @@ class ApiCollectionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return ApiCollection.objects.filter(
-            project__in=ApiProject.objects.filter(
+            project__in=Project.objects.filter(
                 models.Q(owner=user) | models.Q(members=user)
             )
         ).select_related('project', 'parent').prefetch_related('children').distinct()
@@ -411,7 +223,7 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         user = self.request.user
-        accessible_projects = ApiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         )
 
@@ -467,6 +279,142 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
             user=self.request.user
         )
         instance.delete()
+
+    # ===== 以下两个 action 原属已删除的 ApiProjectViewSet（方案 B Phase 2 迁移而来）=====
+    @action(detail=False, methods=['post'], url_path='discover-swagger')
+    def discover_swagger(self, request):
+        """探测站点常见路径下的 Swagger/OpenAPI 规范文档。
+
+        入参 ``base_url``（站点根域名或文档地址均可）；命中返回解析出的
+        ``swagger_url``、标题、版本与接口数量，供前端自动填充导入入口。
+        """
+        base_url = (request.data.get('base_url') or '').strip()
+        if not base_url:
+            return Response({'error': 'base_url 不能为空'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            from apps.api_testing.openapi_fetch import discover_openapi_spec
+            url, spec = discover_openapi_spec(base_url)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('Swagger 探测失败 base_url=%s: %s', base_url, exc)
+            return Response({'error': f'探测失败：{exc}'}, status=status.HTTP_400_BAD_REQUEST)
+
+        info = spec.get('info') if isinstance(spec.get('info'), dict) else {}
+        return Response({
+            'swagger_url': url,
+            'title': info.get('title', ''),
+            'version': info.get('version', ''),
+            'path_count': len(spec.get('paths', {}) or {}),
+        })
+
+    @action(detail=False, methods=['post'], url_path='create-sample')
+    def create_sample_project(self, request):
+        """创建示例项目（宠物店）— 统一后写入主 Project(category='api')"""
+        if Project.objects.filter(name='宠物店API示例项目', category='api').exists():
+            return Response({'message': '示例项目已存在'}, status=status.HTTP_400_BAD_REQUEST)
+
+        project = Project.objects.create(
+            name='宠物店API示例项目',
+            description='参考Apifox宠物店示例，包含用户管理、宠物管理、订单管理等接口',
+            project_type='HTTP',
+            status='active',
+            owner=request.user,
+            category='api',
+            start_date=datetime.now().date(),
+        )
+
+        self._create_sample_data(project, request.user)
+        return Response({'id': project.id, 'name': project.name, 'message': '示例项目已创建'},
+                        status=status.HTTP_201_CREATED)
+
+    def _create_sample_data(self, project, user):
+        """创建示例数据（宠物店示例）"""
+        # 用户管理集合
+        user_collection = ApiCollection.objects.create(
+            project=project,
+            name='用户管理',
+            description='用户注册、登录、信息管理相关接口',
+            order=1
+        )
+
+        ApiRequest.objects.create(
+            collection=user_collection,
+            name='用户注册',
+            description='新用户注册接口',
+            method='POST',
+            url='{{base_url}}/api/users/register',
+            headers={'Content-Type': 'application/json'},
+            body={
+                'type': 'json',
+                'data': {
+                    'username': 'testuser',
+                    'email': 'test@example.com',
+                    'password': 'password123'
+                }
+            },
+            created_by=user,
+            order=1
+        )
+
+        ApiRequest.objects.create(
+            collection=user_collection,
+            name='用户登录',
+            description='用户登录获取token',
+            method='POST',
+            url='{{base_url}}/api/users/login',
+            headers={'Content-Type': 'application/json'},
+            body={
+                'type': 'json',
+                'data': {
+                    'username': 'testuser',
+                    'password': 'password123'
+                }
+            },
+            created_by=user,
+            order=2
+        )
+
+        # 宠物管理集合
+        pet_collection = ApiCollection.objects.create(
+            project=project,
+            name='宠物管理',
+            description='宠物信息增删改查接口',
+            order=2
+        )
+
+        ApiRequest.objects.create(
+            collection=pet_collection,
+            name='获取宠物列表',
+            description='分页获取宠物列表',
+            method='GET',
+            url='{{base_url}}/api/pets',
+            headers={'Authorization': 'Bearer {{token}}'},
+            params={'page': '1', 'limit': '10'},
+            created_by=user,
+            order=1
+        )
+
+        ApiRequest.objects.create(
+            collection=pet_collection,
+            name='创建宠物',
+            description='添加新宠物信息',
+            method='POST',
+            url='{{base_url}}/api/pets',
+            headers={
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer {{token}}'
+            },
+            body={
+                'type': 'json',
+                'data': {
+                    'name': '小白',
+                    'category': 'dog',
+                    'age': 2,
+                    'price': 1000
+                }
+            },
+            created_by=user,
+            order=2
+        )
 
     @action(detail=True, methods=['post'])
     def copy(self, request, *args, **kwargs):
@@ -567,6 +515,12 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
                 'request_info': result.get('rendered'),
             })
 
+        except Http404:
+            logger.warning(f'执行接口失败: 接口不存在或未保存, pk={pk}')
+            return Response(
+                {'error': '接口不存在或未保存，请先在接口管理页保存该接口后再执行'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         except Exception as e:
             logger.error(f'执行接口失败: {str(e)}\n{traceback.format_exc()}')
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
@@ -585,7 +539,7 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
             if not project_id:
                 return Response({'error': '项目ID不能为空'}, status=status.HTTP_400_BAD_REQUEST)
 
-            project = ApiProject.objects.filter(id=project_id).first()
+            project = Project.objects.filter(id=project_id).first()
             if not project:
                 return Response({'error': '项目不存在'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -657,7 +611,7 @@ class ApiRequestViewSet(viewsets.ModelViewSet):
             if not project_id:
                 return Response({'error': '项目ID不能为空'}, status=status.HTTP_400_BAD_REQUEST)
 
-            project = ApiProject.objects.filter(id=project_id).first()
+            project = Project.objects.filter(id=project_id).first()
             if not project:
                 return Response({'error': '项目不存在'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -850,7 +804,7 @@ class EnvironmentViewSet(viewsets.ModelViewSet):
             models.Q(scope='GLOBAL') |
             models.Q(
                 scope='LOCAL',
-                project__in=ApiProject.objects.filter(
+                project__in=Project.objects.filter(
                     models.Q(owner=user) | models.Q(members=user)
                 )
             )
@@ -1058,7 +1012,7 @@ class RequestHistoryViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return RequestHistory.objects.filter(
-            request__collection__project__in=ApiProject.objects.filter(
+            request__collection__project__in=Project.objects.filter(
                 models.Q(owner=user) | models.Q(members=user)
             )
         ).select_related(
@@ -1087,7 +1041,7 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return TestSuite.objects.filter(
-            project__in=ApiProject.objects.filter(
+            project__in=Project.objects.filter(
                 models.Q(owner=user) | models.Q(members=user)
             )
         ).distinct()
@@ -1203,7 +1157,7 @@ class TestSuiteRequestViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return TestSuiteRequest.objects.filter(
-            test_suite__project__in=ApiProject.objects.filter(
+            test_suite__project__in=Project.objects.filter(
                 models.Q(owner=user) | models.Q(members=user)
             )
         ).select_related('test_suite', 'request', 'request__collection').distinct()
@@ -1229,7 +1183,7 @@ class TestExecutionViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return TestExecution.objects.filter(
-            test_suite__project__in=ApiProject.objects.filter(
+            test_suite__project__in=Project.objects.filter(
                 models.Q(owner=user) | models.Q(members=user)
             )
         ).select_related('test_suite', 'test_suite__project', 'executed_by').distinct()
@@ -1941,11 +1895,11 @@ class NotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
         # 修复查询逻辑：通过任务的创建者或相关项目过滤通知日志
         return NotificationLog.objects.filter(
             models.Q(
-                task__test_suite__project__in=ApiProject.objects.filter(
+                task__test_suite__project__in=Project.objects.filter(
                     models.Q(owner=user) | models.Q(members=user)
                 )
             ) | models.Q(
-                task__api_request__collection__project__in=ApiProject.objects.filter(
+                task__api_request__collection__project__in=Project.objects.filter(
                     models.Q(owner=user) | models.Q(members=user)
                 )
             ) | models.Q(
@@ -1974,11 +1928,11 @@ class TaskNotificationSettingViewSet(viewsets.ModelViewSet):
         user = self.request.user
         return TaskNotificationSetting.objects.filter(
             models.Q(
-                task__test_suite__project__in=ApiProject.objects.filter(
+                task__test_suite__project__in=Project.objects.filter(
                     models.Q(owner=user) | models.Q(members=user)
                 )
             ) | models.Q(
-                task__api_request__collection__project__in=ApiProject.objects.filter(
+                task__api_request__collection__project__in=Project.objects.filter(
                     models.Q(owner=user) | models.Q(members=user)
                 )
             ) | models.Q(
@@ -2028,7 +1982,7 @@ class ApiDashboardViewSet(viewsets.ViewSet):
         user = request.user
         
         # 获取用户可访问的项目ID列表
-        accessible_projects = ApiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         project_ids = accessible_projects.values_list('id', flat=True)

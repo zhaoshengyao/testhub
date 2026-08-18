@@ -1,13 +1,8 @@
 from django.contrib import admin
-from .models import MockProject, MockRoute, MockLog
+from .models import MockRoute, MockLog
 
-
-@admin.register(MockProject)
-class MockProjectAdmin(admin.ModelAdmin):
-    list_display = ['name', 'project_key', 'status', 'owner', 'cors_enabled', 'created_at', 'updated_at']
-    list_filter = ['status', 'created_at']
-    search_fields = ['name', 'description', 'project_key']
-    filter_horizontal = ['members']
+# 方案 B：Mock 项目已并入主 projects.Project（category='mock'），
+# 项目管理入口统一在 projects 应用，此处不再注册 MockProjectAdmin。
 
 
 @admin.register(MockRoute)

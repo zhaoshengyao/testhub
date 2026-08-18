@@ -5,7 +5,7 @@
       <div class="toolbar-left">
         <el-select v-model="projectId" :placeholder="t('apiTesting.performance.projectFilter')" clearable style="width: 200px" @change="fetchAllData">
           <el-option :label="t('apiTesting.performance.allProjects')" value="" />
-          <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
+          <ProjectOptions :projects="projects" />
         </el-select>
         <el-select v-model="timeRange" :placeholder="t('apiTesting.performance.timeRange')" style="width: 160px; margin-left: 12px" @change="fetchAllData">
           <el-option :label="t('apiTesting.performance.last1h')" value="1h" />
@@ -111,6 +111,7 @@ import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Refresh } from '@element-plus/icons-vue'
 import * as echarts from 'echarts'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import {
   getPerformanceOverview,
   getPerformanceTrend,

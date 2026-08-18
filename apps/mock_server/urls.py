@@ -6,7 +6,9 @@ from .views import (
 )
 
 router = DefaultRouter()
-router.register(r'projects', MockProjectViewSet)
+# basename 显式指定：底层 queryset 已是主 projects.Project，避免与 projects 应用的
+# 'project-*' 反向名冲突（方案 B 统一后）
+router.register(r'projects', MockProjectViewSet, basename='mock-project')
 router.register(r'routes', MockRouteViewSet)
 router.register(r'logs', MockLogViewSet)
 

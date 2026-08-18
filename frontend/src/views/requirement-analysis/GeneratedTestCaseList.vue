@@ -289,12 +289,10 @@
             <div class="form-row">
               <div class="form-group">
                 <label>{{ $t('generatedTestCases.belongsToProject') }} <span class="required">*</span></label>
-                <select v-model="adoptForm.project_id" @change="onAdoptProjectChange">
-                  <option value="">{{ $t('generatedTestCases.selectProject') }}</option>
-                  <option v-for="project in projects" :key="project.id" :value="project.id">
-                    {{ project.name }}
-                  </option>
-                </select>
+                <el-select v-model="adoptForm.project_id" :placeholder="$t('generatedTestCases.selectProject')" clearable style="width: 100%" @change="onAdoptProjectChange">
+                  <el-option :label="$t('generatedTestCases.selectProject')" value="" />
+                  <ProjectOptions :projects="projects" />
+                </el-select>
               </div>
               <div class="form-group">
                 <label>{{ $t('generatedTestCases.relatedVersion') }} <span class="required">*</span></label>
@@ -382,6 +380,7 @@
 <script>
 import api from '@/utils/api'
 import { ElMessage } from 'element-plus'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 export default {
   name: 'GeneratedTestCaseList',

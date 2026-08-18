@@ -12,13 +12,13 @@ from apps.api_testing.importers.har import HarImporter
 from apps.api_testing.importers.postman import PostmanImporter
 from apps.api_testing.models import (
     ApiCollection,
-    ApiProject,
     ApiRequest,
     Environment,
     RequestHistory,
     TestSuite,
     TestSuiteRequest,
 )
+from apps.projects.models import Project
 
 
 User = get_user_model()
@@ -37,11 +37,11 @@ def build_response(status_code=200, body=None, headers=None):
 class ApiExecutionEngineTestCase(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='tester', password='secret123')
-        self.project = ApiProject.objects.create(
+        self.project = Project.objects.create(category='api', 
             name='API Project',
             description='',
             project_type='HTTP',
-            status='IN_PROGRESS',
+            status='active',
             owner=self.user,
         )
         self.collection = ApiCollection.objects.create(
@@ -285,11 +285,11 @@ HAR_DATA = {
 class ImporterTestCase(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='importer', password='secret123')
-        self.project = ApiProject.objects.create(
+        self.project = Project.objects.create(category='api', 
             name='Import Project',
             description='',
             project_type='HTTP',
-            status='IN_PROGRESS',
+            status='active',
             owner=self.user,
         )
         self.collection = ApiCollection.objects.create(
@@ -390,10 +390,10 @@ class ImportBatchApiTestCase(TestCase):
         self.user = User.objects.create_user(username='api_importer', password='secret123')
         self.client = Client()
         self.client.force_login(self.user)
-        self.project = ApiProject.objects.create(
+        self.project = Project.objects.create(category='api', 
             name='API Import Project',
             project_type='HTTP',
-            status='IN_PROGRESS',
+            status='active',
             owner=self.user,
         )
         self.url = reverse('apirequest-import-batch')
@@ -509,10 +509,10 @@ class VariableCryptoTestCase(TestCase):
 class EnvironmentVariableTypeTestCase(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='env_tester', password='secret123')
-        self.project = ApiProject.objects.create(
+        self.project = Project.objects.create(category='api', 
             name='Env Project',
             project_type='HTTP',
-            status='IN_PROGRESS',
+            status='active',
             owner=self.user,
         )
 
@@ -615,10 +615,10 @@ class EnvironmentHealthCheckTestCase(TestCase):
         self.user = User.objects.create_user(username='health_tester', password='secret123')
         self.client = Client()
         self.client.force_login(self.user)
-        self.project = ApiProject.objects.create(
+        self.project = Project.objects.create(category='api', 
             name='Health Project',
             project_type='HTTP',
-            status='IN_PROGRESS',
+            status='active',
             owner=self.user,
         )
 
@@ -813,8 +813,8 @@ class EnvironmentHealthCheckTestCase(TestCase):
         """批量健康检查按 project_id 过滤"""
         from django.http import HttpResponse
 
-        other_project = ApiProject.objects.create(
-            name='Other Project', project_type='HTTP', status='IN_PROGRESS', owner=self.user,
+        other_project = Project.objects.create(category='api', 
+            name='Other Project', project_type='HTTP', status='active', owner=self.user,
         )
         Environment.objects.create(
             name='In Project', scope='LOCAL', project=self.project,
@@ -845,8 +845,8 @@ class ExecutionContextFromEnvironmentTestCase(TestCase):
 
     def setUp(self):
         self.user = User.objects.create_user(username='ctx_tester', password='secret123')
-        self.project = ApiProject.objects.create(
-            name='Ctx Project', project_type='HTTP', status='IN_PROGRESS', owner=self.user,
+        self.project = Project.objects.create(category='api', 
+            name='Ctx Project', project_type='HTTP', status='active', owner=self.user,
         )
 
     def test_from_environment_resolves_variables(self):
@@ -887,8 +887,8 @@ class RelativeUrlResolutionTestCase(TestCase):
 
     def setUp(self):
         self.user = User.objects.create_user(username='url_tester', password='secret123')
-        self.project = ApiProject.objects.create(
-            name='URL Project', project_type='HTTP', status='IN_PROGRESS', owner=self.user,
+        self.project = Project.objects.create(category='api', 
+            name='URL Project', project_type='HTTP', status='active', owner=self.user,
         )
         self.collection = ApiCollection.objects.create(
             name='URL Collection', project=self.project,
@@ -990,8 +990,8 @@ class EnvironmentFilterTestCase(TestCase):
         self.user = User.objects.create_user(username='filter_tester', password='secret123')
         self.client = Client()
         self.client.force_login(self.user)
-        self.project = ApiProject.objects.create(
-            name='Filter Project', project_type='HTTP', status='IN_PROGRESS', owner=self.user,
+        self.project = Project.objects.create(category='api', 
+            name='Filter Project', project_type='HTTP', status='active', owner=self.user,
         )
         self.healthy_env = Environment.objects.create(
             name='Healthy', scope='LOCAL', project=self.project,
@@ -1325,8 +1325,8 @@ class SwaggerImporterTestCase(TestCase):
 
     def setUp(self):
         self.user = User.objects.create_user(username='swaggeruser', password='testpass123')
-        self.project = ApiProject.objects.create(
-            name='Swagger Project', project_type='HTTP', status='IN_PROGRESS', owner=self.user
+        self.project = Project.objects.create(category='api', 
+            name='Swagger Project', project_type='HTTP', status='active', owner=self.user
         )
 
     def _get_swagger2_spec(self):
@@ -1748,8 +1748,8 @@ class ApiRequestResponseSchemaFieldTestCase(TestCase):
 
     def setUp(self):
         self.user = User.objects.create_user(username='schemafield', password='testpass123')
-        self.project = ApiProject.objects.create(
-            name='Schema Project', project_type='HTTP', status='IN_PROGRESS', owner=self.user
+        self.project = Project.objects.create(category='api', 
+            name='Schema Project', project_type='HTTP', status='active', owner=self.user
         )
         self.collection = ApiCollection.objects.create(
             project=self.project, name='Test Collection'
@@ -1869,10 +1869,10 @@ class ImportPreviewApiTestCase(TestCase):
         self.user = User.objects.create_user(username='preview_user', password='secret123')
         self.client = Client()
         self.client.force_login(self.user)
-        self.project = ApiProject.objects.create(
+        self.project = Project.objects.create(category='api', 
             name='Preview Project',
             project_type='HTTP',
-            status='IN_PROGRESS',
+            status='active',
             owner=self.user,
         )
         self.collection = ApiCollection.objects.create(

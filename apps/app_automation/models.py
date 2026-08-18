@@ -11,39 +11,6 @@ logger = logging.getLogger(__name__)
 User = get_user_model()
 
 
-class AppProject(models.Model):
-    """APP自动化测试项目"""
-    STATUS_CHOICES = [
-        ('NOT_STARTED', '未开始'),
-        ('IN_PROGRESS', '进行中'),
-        ('COMPLETED', '已结束'),
-    ]
-
-    name = models.CharField(max_length=200, verbose_name='项目名称')
-    description = models.TextField(blank=True, default='', verbose_name='项目描述')
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='IN_PROGRESS', verbose_name='项目状态')
-    start_date = models.DateField(null=True, blank=True, verbose_name='开始日期')
-    end_date = models.DateField(null=True, blank=True, verbose_name='结束日期')
-    owner = models.ForeignKey(
-        User, on_delete=models.CASCADE,
-        related_name='owned_app_projects', verbose_name='负责人'
-    )
-    members = models.ManyToManyField(
-        User, blank=True,
-        related_name='app_projects', verbose_name='团队成员'
-    )
-    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
-    updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
-
-    class Meta:
-        db_table = 'app_projects'
-        verbose_name = 'APP自动化项目'
-        verbose_name_plural = 'APP自动化项目'
-        ordering = ['-created_at']
-
-    def __str__(self):
-        return self.name
-
 
 class AppTestConfig(models.Model):
     """APP自动化测试配置"""
@@ -153,9 +120,9 @@ class AppElement(models.Model):
     ]
 
     project = models.ForeignKey(
-        AppProject, on_delete=models.CASCADE,
+        'projects.Project', on_delete=models.CASCADE,
         null=True, blank=True,
-        related_name='elements', verbose_name='所属项目'
+        related_name='app_elements', verbose_name='所属项目'
     )
     
     # 基础信息
@@ -409,9 +376,9 @@ class AppTestSuite(models.Model):
     ]
 
     project = models.ForeignKey(
-        AppProject, on_delete=models.CASCADE,
+        'projects.Project', on_delete=models.CASCADE,
         null=True, blank=True,
-        related_name='test_suites', verbose_name='所属项目'
+        related_name='app_test_suites', verbose_name='所属项目'
     )
     name = models.CharField(max_length=200, verbose_name='套件名称')
     description = models.TextField(blank=True, default='', verbose_name='套件描述')
@@ -496,9 +463,9 @@ class AppTestSuiteCase(models.Model):
 class AppTestCase(models.Model):
     """APP测试用例"""
     project = models.ForeignKey(
-        AppProject, on_delete=models.CASCADE,
+        'projects.Project', on_delete=models.CASCADE,
         null=True, blank=True,
-        related_name='test_cases', verbose_name='所属项目'
+        related_name='app_test_cases', verbose_name='所属项目'
     )
     name = models.CharField(max_length=200, verbose_name='用例名称')
     description = models.TextField(blank=True, default='', verbose_name='用例描述')
@@ -683,9 +650,9 @@ class AppScheduledTask(models.Model):
     ]
 
     project = models.ForeignKey(
-        'AppProject', on_delete=models.CASCADE,
+        'projects.Project', on_delete=models.CASCADE,
         null=True, blank=True,
-        related_name='scheduled_tasks', verbose_name='所属项目'
+        related_name='app_scheduled_tasks', verbose_name='所属项目'
     )
     name = models.CharField(max_length=200, verbose_name='任务名称')
     description = models.TextField(blank=True, default='', verbose_name='任务描述')

@@ -14,12 +14,7 @@
       <el-form :inline="true" :model="filters" class="filter-form">
         <el-form-item :label="$t('reviewTemplate.project')">
           <el-select v-model="filters.project" :placeholder="$t('reviewTemplate.selectProject')" clearable @change="fetchTemplates">
-            <el-option
-              v-for="project in projects"
-              :key="project.id"
-              :label="project.name"
-              :value="project.id"
-            />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </el-form-item>
       </el-form>
@@ -128,12 +123,7 @@
           <el-col :span="12">
             <el-form-item :label="$t('reviewTemplate.associatedProject')" prop="project">
               <el-select v-model="templateForm.project" :placeholder="$t('reviewTemplate.selectProject')" @change="onProjectChange">
-                <el-option
-                  v-for="project in projects"
-                  :key="project.id"
-                  :label="project.name"
-                  :value="project.id"
-                />
+                <ProjectOptions :projects="projects" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -205,6 +195,7 @@ import { ElMessage } from 'element-plus'
 import { Plus, Delete } from '@element-plus/icons-vue'
 import api from '@/utils/api'
 import dayjs from 'dayjs'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const router = useRouter()
 const { t } = useI18n()

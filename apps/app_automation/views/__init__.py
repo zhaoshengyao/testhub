@@ -2,7 +2,6 @@
 """
 APP自动化测试 Views 包
 """
-from .project_views import AppProjectViewSet
 from .config_views import AppConfigViewSet
 from .device_views import AppDeviceViewSet
 from .element_views import AppElementViewSet
@@ -21,9 +20,6 @@ from .scheduled_task_views import AppScheduledTaskViewSet, AppNotificationLogVie
 from .dashboard_views import AppDashboardViewSet
 
 __all__ = [
-    # 项目管理
-    'AppProjectViewSet',
-    
     # 配置管理
     'AppConfigViewSet',
     

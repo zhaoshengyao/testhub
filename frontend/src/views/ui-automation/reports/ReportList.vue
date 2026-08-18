@@ -4,7 +4,7 @@
       <h3>{{ $t('uiAutomation.report.title') }}</h3>
       <div class="actions">
         <el-select v-model="selectedProject" :placeholder="$t('uiAutomation.common.selectProject')" style="width: 200px; margin-right: 15px" @change="onProjectChange">
-          <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
+          <ProjectOptions :projects="projects" />
         </el-select>
         <el-button type="primary" @click="refreshReports">
           <el-icon><Refresh /></el-icon>
@@ -295,6 +295,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, Document, Delete, WarningFilled } from '@element-plus/icons-vue'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import {
   getUiProjects,
   getTestExecutions,

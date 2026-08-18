@@ -48,7 +48,8 @@ export default {
     failed: 'Failed',
     extract: 'Extract',
     import: 'Import',
-    export: 'Export'
+    export: 'Export',
+    copyText: 'Copy Text'
   },
 
   // Dashboard
@@ -294,12 +295,22 @@ export default {
       contains: 'Contains Text',
       jsonPath: 'JSON Path',
       header: 'Response Header',
-      equals: 'Exact Match'
+      equals: 'Exact Match',
+      jsonSchema: 'JSON Schema'
     },
     expectedStatusCode: 'Expected Status Code',
     maxResponseTime: 'Max Response Time(ms)',
     jsonPathExtract: 'JSONPath Extract',
     format: 'Format',
+    copy: 'Copy',
+    copyResult: 'Copy Result',
+    paramName: 'Parameter Name',
+    paramValue: 'Parameter Value',
+    headerName: 'Header Name',
+    headerValue: 'Header Value',
+    key: 'Key',
+    value: 'Value',
+    inputRequestBody: 'Enter request body',
     requestInfo: 'Request Info',
     requestHeaders: 'Request Headers',
     requestParams: 'Request Params',
@@ -361,6 +372,7 @@ export default {
     assertionCount: '{n}',
     extractorCount: '{n}',
     assertions: 'Assertions',
+    assertion: 'Assertion',
     noAssertions: 'No assertions configured',
     editAssertion: 'Edit Assertion',
     editAssertions: 'Edit Assertions',
@@ -391,6 +403,8 @@ export default {
     extractorsHelp: 'Extract response values into runtime variables for downstream steps.',
     extractor: 'Extractor',
     remove: 'Remove',
+    confirmRemove: 'Confirm Remove',
+    noEnvironment: 'No environment',
     executionHistory: 'Execution History',
     totalRequests: 'Total Requests',
     passedCount: 'Passed',
@@ -786,6 +800,7 @@ export default {
         datetime: 'Date & Time',
         crontab: 'Crontab',
         uncategorized: 'Uncategorized',
+        randomString: 'Random String',
         // English category name mapping (for API returned English category names)
         'random numbers': 'Random Numbers',
         'test data': 'Test Data',
@@ -940,7 +955,12 @@ export default {
       taskUpdated: 'Task updated successfully',
       taskDeleted: 'Task deleted successfully',
       taskPaused: 'Task paused',
-      taskActivated: 'Task activated'
+      taskActivated: 'Task activated',
+      addSuccess: 'Added successfully',
+      removeSuccess: 'Removed successfully',
+      suiteCreated: 'Test suite created successfully',
+      suiteUpdated: 'Test suite updated successfully',
+      updateSuccess: 'Updated successfully'
     },
     error: {
       loadFailed: 'Failed to load',
@@ -984,7 +1004,13 @@ export default {
       executionLogsFailed: 'Failed to load execution logs',
       batchDeleteFailed: 'Batch delete failed',
       formatFailed: 'Failed to format',
-      requestFailed: 'Request failed'
+      requestFailed: 'Request failed',
+      addFailed: 'Failed to add',
+      executeSuite: 'Failed to execute test suite',
+      loadExecutionHistory: 'Failed to load execution history',
+      loadRequestTree: 'Failed to load request tree',
+      refreshSuiteFailed: 'Failed to refresh test suite',
+      removeFailed: 'Failed to remove'
     },
     warning: {
       pleaseConnect: 'Please establish WebSocket connection first',
@@ -994,7 +1020,8 @@ export default {
       pleaseSelectEnvironment: 'Please select an environment',
       pleaseSelectProject: 'Please select a project first',
       pleaseCreateCollection: 'Please create a collection first',
-      websocketNotInSuite: 'WebSocket projects do not support test suite functionality'
+      websocketNotInSuite: 'WebSocket projects do not support test suite functionality',
+      selectAtLeastOneRequest: 'Please select at least one request'
     },
     info: {
       websocketClosed: 'WebSocket connection closed',

@@ -5,7 +5,7 @@
       <el-row :gutter="20">
         <el-col :span="4">
           <el-select v-model="projectFilter" placeholder="全部项目" clearable filterable @change="loadExecutions">
-            <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+            <ProjectOptions :projects="projectList" />
           </el-select>
         </el-col>
         <el-col :span="8">
@@ -179,6 +179,7 @@ import {
 import { Search, Refresh } from '@element-plus/icons-vue'
 import { getExecutionStatusType, getExecutionStatusText, getDisplayStatus, formatDateTime } from '@/utils/app-automation-helpers'
 import { safeOpenUrl } from '@/utils/safeOpen'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const loading = ref(false)
 const executions = ref([])

@@ -31,6 +31,16 @@
               <el-option :label="$t('project.archived')" value="archived" />
             </el-select>
           </el-col>
+          <el-col :span="4">
+            <el-select v-model="categoryFilter" :placeholder="$t('project.categoryFilter')" clearable @change="handleFilter">
+              <el-option :label="$t('project.categoryAll')" value="" />
+              <el-option :label="$t('project.categoryCore')" value="core" />
+              <el-option :label="$t('project.categoryApi')" value="api" />
+              <el-option :label="$t('project.categoryUi')" value="ui" />
+              <el-option :label="$t('project.categoryApp')" value="app" />
+              <el-option :label="$t('project.categoryMock')" value="mock" />
+            </el-select>
+          </el-col>
         </el-row>
       </div>
       
@@ -104,6 +114,40 @@
             <el-option :label="$t('project.archived')" value="archived" />
           </el-select>
         </el-form-item>
+        <el-form-item :label="$t('project.category')" prop="category">
+          <el-select v-model="form.category" :placeholder="$t('project.selectCategory')">
+            <el-option :label="$t('project.categoryCore')" value="core" />
+            <el-option :label="$t('project.categoryApi')" value="api" />
+            <el-option :label="$t('project.categoryUi')" value="ui" />
+            <el-option :label="$t('project.categoryApp')" value="app" />
+            <el-option :label="$t('project.categoryMock')" value="mock" />
+          </el-select>
+        </el-form-item>
+
+        <!-- 方案 B：按项目类型展示专属字段 -->
+        <el-form-item v-if="form.category === 'api'" :label="$t('project.projectType')" prop="project_type">
+          <el-select v-model="form.project_type" :placeholder="$t('project.selectCategory')">
+            <el-option label="HTTP" value="HTTP" />
+            <el-option label="WebSocket" value="WEBSOCKET" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="form.category === 'ui'" :label="$t('project.uiBaseUrl')" prop="ui_base_url">
+          <el-input v-model="form.ui_base_url" placeholder="https://..." />
+        </el-form-item>
+        <template v-if="form.category === 'mock'">
+          <el-form-item :label="$t('project.mockBaseUrl')" prop="mock_base_url">
+            <el-input v-model="form.mock_base_url" :placeholder="$t('project.mockBaseUrl')" />
+          </el-form-item>
+          <el-form-item :label="$t('project.corsEnabled')">
+            <el-switch v-model="form.cors_enabled" />
+          </el-form-item>
+          <el-form-item :label="$t('project.isPublic')">
+            <el-switch v-model="form.is_public" />
+          </el-form-item>
+          <el-form-item v-if="isEdit && form.project_key" :label="$t('project.projectKey')">
+            <el-input :model-value="form.project_key" readonly />
+          </el-form-item>
+        </template>
       </el-form>
 
       <template #footer>
@@ -118,13 +162,14 @@
 
 <script setup>
 import { ref, reactive, onMounted, computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/utils/api'
 import dayjs from 'dayjs'
 
 const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 const loading = ref(false)
 const submitting = ref(false)
@@ -138,12 +183,21 @@ const pageSize = ref(20)
 const total = ref(0)
 const searchText = ref('')
 const statusFilter = ref('')
+const categoryFilter = ref('')
 
 const form = reactive({
   id: null,
   name: '',
   description: '',
-  status: 'active'
+  status: 'active',
+  category: 'core',
+  // 方案 B：各测试类型专属字段
+  project_type: '',
+  ui_base_url: '',
+  mock_base_url: '',
+  cors_enabled: true,
+  is_public: true,
+  project_key: ''
 })
 
 const rules = {
@@ -162,7 +216,8 @@ const fetchProjects = async () => {
     const params = {
       page: currentPage.value,
       search: searchText.value,
-      status: statusFilter.value
+      status: statusFilter.value,
+      category: categoryFilter.value
     }
     const response = await api.get('/projects/', { params })
     projects.value = response.data.results
@@ -189,7 +244,7 @@ const handlePageChange = () => {
 }
 
 const goToProject = (id) => {
-  router.push(`/ai-generation/projects/${id}`)
+  router.push(`/projects/${id}`)
 }
 
 const handleCreateProject = () => {
@@ -203,6 +258,13 @@ const editProject = (project) => {
   form.name = project.name
   form.description = project.description
   form.status = project.status
+  form.category = project.category || 'core'
+  form.project_type = project.project_type || ''
+  form.ui_base_url = project.ui_base_url || ''
+  form.mock_base_url = project.mock_base_url || ''
+  form.cors_enabled = project.cors_enabled !== undefined ? project.cors_enabled : true
+  form.is_public = project.is_public !== undefined ? project.is_public : true
+  form.project_key = project.project_key || ''
   showCreateDialog.value = true
 }
 
@@ -215,11 +277,36 @@ const resetForm = () => {
   form.name = ''
   form.description = ''
   form.status = 'active'
+  form.category = 'core'
+  form.project_type = ''
+  form.ui_base_url = ''
+  form.mock_base_url = ''
+  form.cors_enabled = true
+  form.is_public = true
+  form.project_key = ''
   isEdit.value = false
   // 清除表单验证错误
   if (formRef.value) {
     formRef.value.clearValidate()
   }
+}
+
+// 仅提交与当前项目类型相关的字段，避免向 DRF 发送空字符串触发 choice 校验失败
+const buildPayload = () => {
+  const payload = {
+    name: form.name,
+    description: form.description,
+    status: form.status,
+    category: form.category
+  }
+  if (form.category === 'api') payload.project_type = form.project_type || ''
+  if (form.category === 'ui') payload.ui_base_url = form.ui_base_url || ''
+  if (form.category === 'mock') {
+    payload.mock_base_url = form.mock_base_url || ''
+    payload.cors_enabled = form.cors_enabled
+    payload.is_public = form.is_public
+  }
+  return payload
 }
 
 const handleSubmit = async () => {
@@ -230,10 +317,10 @@ const handleSubmit = async () => {
       submitting.value = true
       try {
         if (isEdit.value) {
-          await api.put(`/projects/${form.id}/`, form)
+          await api.put(`/projects/${form.id}/`, buildPayload())
           ElMessage.success(t('project.updateSuccess'))
         } else {
-          await api.post('/projects/', form)
+          await api.post('/projects/', buildPayload())
           ElMessage.success(t('project.createSuccess'))
         }
         showCreateDialog.value = false
@@ -291,6 +378,9 @@ const formatDate = (dateString) => {
 }
 
 onMounted(() => {
+  if (route.query.category) {
+    categoryFilter.value = String(route.query.category)
+  }
   fetchProjects()
 })
 </script>

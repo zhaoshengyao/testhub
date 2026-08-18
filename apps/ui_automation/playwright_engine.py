@@ -20,7 +20,7 @@ from .step_executor_utils import (
     format_wait_log, format_screenshot_log, format_switch_tab_log,
     format_select_option_log, format_dropdown_click_log, format_dropdown_error_log,
     format_assert_success, format_assert_failure, format_timeout_error, format_execution_error,
-    compute_switch_tab_timeout,
+    compute_switch_tab_timeout, format_key_press_log_success, normalize_key_value,
 )
 
 logger = logging.getLogger(__name__)
@@ -94,6 +94,76 @@ class PlaywrightTestEngine:
             logger.info("浏览器已关闭")
         except Exception as e:
             logger.error(f"关闭浏览器失败: {str(e)}")
+
+    def _simple_locator(self, page, strategy, value):
+        """构造一个朴素定位器，用于计数/候选解析（不做下拉/select 特殊包装）。"""
+        s = (strategy or 'css').lower()
+        if s == 'id':
+            return page.locator(f'#{value}')
+        if s in ('css', 'css selector'):
+            return page.locator(value)
+        if s == 'xpath':
+            return page.locator(f'xpath={value}')
+        if s == 'text':
+            return page.get_by_text(value)
+        if s == 'name':
+            return page.locator(f'[name="{value}"]')
+        if s == 'placeholder':
+            return page.get_by_placeholder(value)
+        if s == 'role':
+            return page.get_by_role(value)
+        if s == 'label':
+            return page.get_by_label(value)
+        if s == 'title':
+            return page.get_by_title(value)
+        if s == 'test-id':
+            return page.get_by_test_id(value)
+        return page.locator(value)
+
+    async def _resolve_candidate(self, page, strategy, value, backups):
+        """按候选定位链解析最佳定位器，返回 (strategy, value)。
+
+        注意：异步 Playwright 的 Locator.count() 是协程，必须 await，
+        否则计数恒为协程对象、回退逻辑失效（历史 bug）。
+        """
+        from .locator_candidates import choose_locator_async
+
+        async def count_fn(s, v):
+            try:
+                return await self._simple_locator(page, s, v).count()
+            except Exception:
+                return 0
+
+        return await choose_locator_async(strategy, value, backups, count_fn)
+
+    async def _candidate_diagnosis(self, element_data, resolved_strategy, resolved_value):
+        """失败时输出每个候选定位器的实时匹配数，便于定位为什么找不到元素。"""
+        try:
+            backups = element_data.get('backup_locators') or []
+            primary = (element_data.get('locator_strategy', 'css'),
+                       element_data.get('locator_value', ''))
+            chain = [{'strategy': primary[0], 'value': primary[1]}] + list(backups)
+            seen = set()
+            lines = []
+            for c in chain:
+                s = (c.get('strategy') or 'css')
+                v = c.get('value')
+                if not v or (s.lower(), v) in seen:
+                    continue
+                seen.add((s.lower(), v))
+                try:
+                    n = await self._simple_locator(self.page, s, v).count()
+                except Exception:
+                    n = -1
+                tag = '  <-- 本次选用' if (
+                    s.lower() == (resolved_strategy or '').lower() and v == resolved_value
+                ) else ''
+                lines.append(f'    - {s}={v!r} => {n} 个匹配{tag}')
+            if lines:
+                return '\n候选定位诊断:\n' + '\n'.join(lines)
+        except Exception:
+            pass
+        return ''
 
     async def execute_step(self, step, element_data: Dict) -> Tuple[bool, str, Optional[str]]:
         """
@@ -190,6 +260,15 @@ class PlaywrightTestEngine:
             locator_value = element_data.get('locator_value', '')
             element_name = element_data.get('name', '未知元素')
 
+            # 候选定位链回退：主定位器未精确命中时，依次尝试 backup_locators
+            backups = element_data.get('backup_locators') or []
+            if backups:
+                try:
+                    locator_strategy, locator_value = await self._resolve_candidate(
+                        self.page, locator_strategy, locator_value, backups)
+                except Exception:
+                    pass
+
             # 获取强制操作选项（用于visibility:hidden的元素）
             force_action = element_data.get('force_action', False)
 
@@ -225,7 +304,9 @@ class PlaywrightTestEngine:
                     # 如果没有索引，添加 .first 避免 strict mode violation
                     locator = self.page.locator(f'xpath={locator_value}').first
             elif locator_strategy.lower() == 'text':
-                locator = self.page.get_by_text(locator_value)
+                # 文本定位器可能同时命中容器与子节点（如 EP 按钮里的 <span>），
+                # 取 .first 点中最内层可点击元素，避免 strict-mode 冲突
+                locator = self.page.get_by_text(locator_value).first
             elif locator_strategy.lower() == 'name':
                 locator = self.page.locator(f'[name="{locator_value}"]')
             elif locator_strategy.lower() == 'placeholder':
@@ -505,6 +586,15 @@ class PlaywrightTestEngine:
                     resolved_input_value, step.input_value,
                     timeout_ms / 1000, execution_time, force_action=force_action), None
 
+            elif action_type == 'keyPress':
+                key_value = normalize_key_value(getattr(step, 'key_value', ''))
+                await locator.press(key_value, timeout=timeout_ms)
+                execution_time = round(time.time() - start_time, 2)
+                await asyncio.sleep(0.3)
+                return True, format_key_press_log_success(
+                    element_name, locator_strategy, locator_value,
+                    key_value, timeout_ms / 1000, execution_time), None
+
             elif action_type == 'getText':
                 text = await locator.inner_text(timeout=timeout_ms)
                 execution_time = round(time.time() - start_time, 2)
@@ -624,6 +714,7 @@ class PlaywrightTestEngine:
             execution_time = round(time.time() - start_time, 2)
             log = format_timeout_error(element_name, locator_strategy, locator_value,
                                         timeout_ms / 1000, execution_time, str(e))
+            log += await self._candidate_diagnosis(element_data, locator_strategy, locator_value)
             try:
                 screenshot = await self.page.screenshot()
                 screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"
@@ -635,6 +726,7 @@ class PlaywrightTestEngine:
             execution_time = round(time.time() - start_time, 2)
             log = format_execution_error(element_name, locator_strategy, locator_value,
                                           execution_time, str(e))
+            log += await self._candidate_diagnosis(element_data, locator_strategy, locator_value)
             try:
                 screenshot = await self.page.screenshot()
                 screenshot_base64 = f"data:image/png;base64,{base64.b64encode(screenshot).decode()}"

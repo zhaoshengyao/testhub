@@ -43,12 +43,7 @@
           </el-col>
           <el-col :span="4">
             <el-select v-model="projectFilter" :placeholder="$t('testcase.relatedProject')" clearable @change="handleFilter">
-              <el-option
-                v-for="project in projects"
-                :key="project.id"
-                :label="project.name"
-                :value="project.id"
-              />
+              <ProjectOptions :projects="projects" />
             </el-select>
           </el-col>
           <el-col :span="3">
@@ -159,12 +154,7 @@
               :placeholder="$t('testcase.selectProject')"
               style="width: 100%"
             >
-              <el-option
-                v-for="project in projects"
-                :key="project.id"
-                :label="project.name"
-                :value="project.id"
-              />
+              <ProjectOptions :projects="projects" />
             </el-select>
           </el-form-item>
           <el-form-item :label="$t('testcase.importMode')">
@@ -295,6 +285,7 @@ import api from '@/utils/api'
 import { importPreview, importBatch } from '@/api/testcases'
 import dayjs from 'dayjs'
 import * as XLSX from 'xlsx'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const { t } = useI18n()
 const router = useRouter()

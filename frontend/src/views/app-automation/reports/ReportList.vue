@@ -19,7 +19,7 @@
           <el-row :gutter="20">
             <el-col :span="4">
               <el-select v-model="suiteProjectFilter" placeholder="全部项目" clearable filterable @change="loadSuiteReports">
-                <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+                <ProjectOptions :projects="projectList" />
               </el-select>
             </el-col>
             <el-col :span="6">
@@ -124,7 +124,7 @@
           <el-row :gutter="20">
             <el-col :span="4">
               <el-select v-model="caseProjectFilter" placeholder="全部项目" clearable filterable @change="loadCaseReports">
-                <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+                <ProjectOptions :projects="projectList" />
               </el-select>
             </el-col>
             <el-col :span="6">
@@ -389,6 +389,7 @@ import {
 } from '@/api/app-automation.js'
 import { getExecutionStatusType, getExecutionStatusText, getDisplayStatus, formatDateTime } from '@/utils/app-automation-helpers.js'
 import { safeOpenUrl } from '@/utils/safeOpen'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 // ==================== 公共 ====================
 const activeTab = ref('suite')

@@ -5,7 +5,7 @@ export default {
     pipelineDesc: '需求→用例→评审全链路自动化',
 
     // 列表页
-    pipelineList: '流水线列表',
+    pipelineList: 'AI 流水线测试',
     createPipeline: '创建流水线',
     searchPlaceholder: '搜索流水线名称',
     statusFilter: '状态筛选',
@@ -20,6 +20,12 @@ export default {
     actions: '操作',
     viewDetail: '查看详情',
     delete: '删除',
+    rerun: '重新运行',
+    rerunConfirm: '确定要重新运行该流水线吗？将从失败处继续（已生成的用例/评审不会重复创建）。',
+    rerunConfirmCompleted: '该流水线已完成，重新运行将清空上一轮产物（功能用例 / UI 用例 / 自动评审 / 接口集合）并从头重新生成，确定继续吗？',
+    rerunSuccess: '已重新运行，流水线将自动执行，可前往详情页查看进度',
+    rerunFailed: '重新运行失败',
+    rerunNotAllowed: '当前状态不允许重新运行',
 
     // 状态
     statusCreated: '已创建',
@@ -29,6 +35,7 @@ export default {
     statusApiScanning: '接口扫描中',
     statusApiImporting: '接口入库中',
     statusApiAnalyzing: '接口分析中',
+    statusGeneratingUiCases: '生成 UI 用例中',
     statusCompleted: '已完成',
     statusFailed: '失败',
 
@@ -49,11 +56,23 @@ export default {
     requirementText: '需求文本',
     requirementTextPlaceholder: '请输入需求文本内容',
     requirementTextRequired: '文本需求模式下需求文本不能为空',
+    requirementDoc: '需求文档（可选）',
+    requirementDocPlaceholder: '选择文档后点击「上传并识别」，文本将自动填入上方',
+    requirementDocTip: '支持 PDF / Word / TXT 等格式，识别出的文本会覆盖手动输入（复用 AI 需求分析文档解析）',
+    selectDoc: '选择文档',
+    recognizeDoc: '上传并识别',
+    selectDocFirst: '请先选择文档',
+    extractingContent: '正在识别文档内容…',
+    extractionFailed: '文档识别失败或无文本内容，请重试或手动输入',
+    recognizeSuccess: '文档识别成功，文本已填入需求文本',
+    filledFromDoc: '已从文档识别填入，可编辑修改',
+    documentProcessingFailed: '文档处理失败',
     targetUrl: '原型/项目 URL',
     targetUrlPlaceholder: '请输入原型或项目 URL',
     targetUrlRequired: '原型识别模式下 URL 不能为空',
     aiInstruction: 'AI 指令',
     aiInstructionPlaceholder: '可选，给 AI 的额外指令',
+    defaultAiInstruction: '请根据需求内容生成全面的测试用例，覆盖正常流程、异常场景和边界条件。每个用例应包含清晰的标题、前置条件、操作步骤和预期结果，确保用例可执行、可验证。',
     autoReview: '自动评审通过',
     autoReviewDesc: 'AI 生成的用例自动通过评审',
 
@@ -90,6 +109,15 @@ export default {
     swaggerDiscoverFailed: '自动探测失败，请检查地址或手动填写',
     swaggerTip: '说明',
     swaggerTipDesc: 'Swagger 导入与全量扫描为两个独立入口：此处直接解析规范文档生成接口，无需登录与抓包',
+
+    // UI 自动化用例生成（方案A 轻量映射）
+    uiAutomation: 'UI 自动化用例',
+    enableUiAutomation: '启用 UI 自动化用例生成',
+    uiAutomationDesc: '把生成的功能用例轻量映射为 UI 自动化草稿用例（无真实元素定位，可编辑完善）',
+    selectUiProject: '目标 UI 项目',
+    selectUiProjectPlaceholder: '请选择 UI 自动化项目',
+    selectUiProjectRequired: '启用 UI 自动化用例生成时必须选择目标 UI 项目',
+
     viewInApiTesting: '在接口自动化中查看',
     executeAndReport: '执行并查看 Allure 报告',
     executing: '执行中...',
@@ -108,6 +136,23 @@ export default {
     currentStage: '当前阶段',
     startedAt: '开始时间',
     noErrorMessage: '无错误',
+    queuedHint: '任务已入队，等待 Celery Worker 执行（若长时间无进展，请确认 Worker 已启动）',
+
+    // 详情页：阶段步骤条 / 运行日志 / 健康状态
+    runLog: '运行日志',
+    elapsed: '已运行 {time}',
+    stepAnalyze: '需求分析',
+    stepWriteCases: '写入用例',
+    stepGenUi: '生成UI用例',
+    stepReview: '自动评审',
+    stepScan: '接口扫描',
+    stepImport: '接口入库',
+    stepAnalyzeApi: '接口分析',
+    online: '在线',
+    offline: '离线',
+    connected: '已连接',
+    disconnected: '未连接',
+    workerOfflineWarning: '⚠ 重跑可能无响应，请先启动 Celery Worker（start_dev.bat）',
 
     // 消息
     createSuccess: '流水线创建成功，已开始执行',
@@ -117,5 +162,7 @@ export default {
     deleteFailed: '流水线删除失败',
     fetchListFailed: '获取流水线列表失败',
     fetchDetailFailed: '获取流水线详情失败',
+    rowIdMissing: '该行数据缺少 ID，无法查看详情，请刷新列表后重试',
+    detailIdMissing: '流水线 ID 缺失，无法加载详情，请返回列表重试',
   }
 }

@@ -21,6 +21,27 @@ const routes = [
     meta: { requiresAuth: true, title: '首页' }
   },
   {
+    // 方案 B 统一项目入口：所有测试类型（api/ui/app/mock/core）项目统一管理于此，
+    // 通过 ?category=xxx 预筛。各业务模块旧 /xxx/projects 路由现已重定向至此。
+    path: '/projects',
+    component: Layout,
+    meta: { requiresAuth: true },
+    children: [
+      {
+        path: '',
+        name: 'Projects',
+        component: () => import('@/views/projects/ProjectList.vue'),
+        meta: { title: '项目管理' }
+      },
+      {
+        path: ':id',
+        name: 'ProjectDetail',
+        component: () => import('@/views/projects/ProjectDetail.vue'),
+        meta: { title: '项目详情' }
+      }
+    ]
+  },
+  {
     path: '/login',
     name: 'Login',
     component: Login,
@@ -73,18 +94,6 @@ const routes = [
         name: 'RequirementAnalysis',
         component: () => import('@/views/requirement-analysis/RequirementAnalysisView.vue'),
         meta: { title: 'AI用例生成' }
-      },
-      {
-        path: 'projects',
-        name: 'Projects',
-        component: () => import('@/views/projects/ProjectList.vue'),
-        meta: { title: '项目管理' }
-      },
-      {
-        path: 'projects/:id',
-        name: 'ProjectDetail',
-        component: () => import('@/views/projects/ProjectDetail.vue'),
-        meta: { title: '项目详情' }
       },
       {
         path: 'versions',

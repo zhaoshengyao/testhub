@@ -18,15 +18,14 @@ class BrowserExplorePipelineTests(TestCase):
     def setUp(self):
         from django.contrib.auth import get_user_model
         from apps.projects.models import Project
-        from apps.api_testing.models import ApiProject
         from apps.requirement_analysis.models import AIModelConfig, PromptConfig
         from apps.testcases.models import TestCase
 
         User = get_user_model()
         self.user = User.objects.create_user(username='pl_bu_test', password='pass')
         self.project = Project.objects.create(name='PL-BU', owner=self.user)
-        self.api_project = ApiProject.objects.create(
-            name='目标接口项目', project_type='HTTP', status='IN_PROGRESS', owner=self.user)
+        self.api_project = Project.objects.create(category='api',
+            name='目标接口项目', project_type='HTTP', status='active', owner=self.user)
         AIModelConfig.objects.create(name='W', model_type='deepseek', role='writer',
                                       base_url='https://x', model_name='m', is_active=True,
                                       created_by=self.user)
@@ -68,7 +67,7 @@ class BrowserExplorePipelineTests(TestCase):
             'login_detected': False, 'request_count': 1, 'storage_state': {},
         }
 
-    def _fake_gen(self, task):
+    def _fake_gen(self, task, usage_holder=None):
         task.status = 'completed'
         task.final_test_cases = '场景：登录'
         task.save()

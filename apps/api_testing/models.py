@@ -9,46 +9,15 @@ logger = logging.getLogger(__name__)
 User = get_user_model()
 
 
-class ApiProject(models.Model):
-    """API项目模型"""
-    PROJECT_TYPE_CHOICES = [
-        ('HTTP', 'HTTP'),
-        ('WEBSOCKET', 'WebSocket'),
-    ]
-
-    STATUS_CHOICES = [
-        ('NOT_STARTED', '未开始'),
-        ('IN_PROGRESS', '进行中'),
-        ('COMPLETED', '已结束'),
-    ]
-
-    name = models.CharField(max_length=200, verbose_name='项目名称')
-    description = models.TextField(blank=True, verbose_name='项目描述')
-    project_type = models.CharField(max_length=20, choices=PROJECT_TYPE_CHOICES, verbose_name='项目类型')
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, verbose_name='项目状态')
-    start_date = models.DateField(null=True, blank=True, verbose_name='开始日期')
-    end_date = models.DateField(null=True, blank=True, verbose_name='结束日期')
-    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='owned_api_projects', verbose_name='负责人')
-    members = models.ManyToManyField(User, blank=True, related_name='api_projects', verbose_name='团队成员')
-    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
-    updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
-
-    class Meta:
-        db_table = 'api_projects'
-        verbose_name = 'API项目'
-        verbose_name_plural = 'API项目'
-        ordering = ['-created_at']
-
-    def __str__(self):
-        return self.name
-
-
+# 方案 B Phase 2：ApiProject 已并入主项目表 apps.projects.models.Project（category='api'）。
+# 接口集合/环境/测试套件的 project 字段改指主表，related_name 分别为
+# api_collections / api_environments / api_test_suites（避免与主表 environments 等冲突）。
 class ApiCollection(models.Model):
     """API集合模型"""
     name = models.CharField(max_length=200, verbose_name='集合名称')
     description = models.TextField(blank=True, verbose_name='集合描述')
     order = models.IntegerField(default=0, verbose_name='排序')
-    project = models.ForeignKey(ApiProject, on_delete=models.CASCADE, related_name='collections',
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='api_collections',
                                 verbose_name='所属项目')
     parent = models.ForeignKey('self', on_delete=models.CASCADE, null=True, blank=True, related_name='children',
                                verbose_name='父级集合')
@@ -129,8 +98,8 @@ class Environment(models.Model):
     is_healthy = models.BooleanField(null=True, blank=True, default=None, verbose_name='是否健康')
     last_health_check = models.DateTimeField(null=True, blank=True, verbose_name='最后检查时间')
     sort_order = models.IntegerField(default=0, verbose_name='排序')
-    project = models.ForeignKey(ApiProject, on_delete=models.CASCADE, null=True, blank=True,
-                                related_name='environments', verbose_name='关联项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, null=True, blank=True,
+                                related_name='api_environments', verbose_name='关联项目')
     created_by = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='创建者')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
@@ -174,7 +143,7 @@ class RequestHistory(models.Model):
 
 class TestSuite(models.Model):
     """测试套件模型（自动化测试）"""
-    project = models.ForeignKey(ApiProject, on_delete=models.CASCADE, related_name='test_suites',
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='api_test_suites',
                                 verbose_name='所属项目')
     name = models.CharField(max_length=200, verbose_name='套件名称')
     description = models.TextField(blank=True, verbose_name='套件描述')

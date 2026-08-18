@@ -74,3 +74,12 @@ frontend/vitest.config.mjs.timestamp-*
 
 # 本地草稿 README（非产品文档）
 README_XIAOXIAO.txt
+
+# 数据库备份（mysqldump 导出，体积大且含开发/生产数据，不应纳入版本库）
+backups/
+
+# 本地开发数据库（SQLite，开发环境默认使用，不应纳入版本库）
+*.sqlite3
+dev.sqlite3
+dev.sqlite3-wal
+dev.sqlite3-shm

@@ -88,7 +88,7 @@
           <!-- 所属项目 -->
           <el-form-item label="所属项目">
             <el-select v-model="formData.project" placeholder="请选择项目" clearable filterable style="width: 100%">
-              <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+              <ProjectOptions :projects="projectList" />
             </el-select>
           </el-form-item>
 
@@ -238,6 +238,7 @@ interface ProjectItem {
   name: string
 }
 import { FolderOpened, Plus, Delete } from '@element-plus/icons-vue'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import {
   getDeviceList,
   captureDeviceScreenshot,

@@ -20,7 +20,7 @@
     <!-- 筛选 -->
     <div class="filter-bar">
       <el-select v-model="projectId" :placeholder="$t('mockServer.selectProject')" style="width: 250px" @change="onProjectChange">
-        <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+        <ProjectOptions :projects="projectList" />
       </el-select>
       <el-select v-model="methodFilter" :placeholder="$t('mockServer.filterMethod')" clearable style="width: 120px; margin-left: 12px" @change="loadRoutes">
         <el-option v-for="m in ['GET','POST','PUT','DELETE','PATCH','OPTIONS','HEAD','ANY']" :key="m" :label="m" :value="m" />
@@ -76,7 +76,7 @@
         </el-form-item>
         <el-form-item :label="$t('mockServer.selectProject')" prop="project">
           <el-select v-model="formData.project" style="width: 100%">
-            <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+            <ProjectOptions :projects="projectList" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('mockServer.method')" prop="method">
@@ -158,6 +158,7 @@
 import { ref, reactive, onMounted, computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import {
   getMockProjects, getMockRoutes, createMockRoute, updateMockRoute,
   deleteMockRoute, toggleRouteActive, testRouteMatch

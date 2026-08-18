@@ -66,6 +66,7 @@ export default {
     failed: 'Failed',
     error: 'Error',
     confirm: 'Confirm',
+    confirmDelete: 'Confirm Delete',
     cancel: 'Cancel',
     close: 'Close',
     save: 'Save',
@@ -136,6 +137,7 @@ export default {
     startDate: 'Start Date',
     endDate: 'End Date',
     selectDate: 'Select Date',
+    selectProject: 'Select Project',
     statusFilter: 'Status Filter',
     searchPlaceholder: 'Search project name',
     projectDetail: 'Project Details',
@@ -1084,6 +1086,9 @@ export default {
     actionAssert: 'Assert',
     actionWait: 'Wait',
     actionSwitchTab: 'Switch Tab',
+    actionKeyPress: 'Key Press',
+    keyValue: 'Key:',
+    keyValuePlaceholder: 'e.g. Enter / Escape / ArrowDown',
     selectElement: 'Select Element',
     inputValue: 'Input Value:',
     inputPlaceholder: 'Enter content, supports variables like \'{random_phone()}\'',
@@ -1187,8 +1192,45 @@ export default {
       updateSuccess: 'Test case updated successfully',
       createFailed: 'Failed to save',
       variableInserted: 'Variable inserted',
-      dataFactorySelected: 'Data factory selected: {toolName}'
-    }
+      dataFactorySelected: 'Data factory selected: {toolName}',
+      executionFailedWithMessage: 'Test case execution failed: {message}'
+    },
+    status: {
+      draft: 'Draft',
+      ready: 'Ready',
+      running: 'Running',
+      passed: 'Passed',
+      failed: 'Failed',
+      unknown: 'Unknown'
+    },
+    variableCategory: {
+      randomNumber: 'Random Number',
+      randomString: 'Random String'
+    },
+    variable: {
+      randomInt: { desc: 'Generate a random integer within the given range' },
+      randomFloat: { desc: 'Generate a random decimal within the given range' },
+      randomString: { desc: 'Generate a random string of the given length' }
+    },
+    recordTestCase: 'Record Test Case',
+    recordingDialogTitle: 'Record Test Case',
+    recordingBaseUrl: 'Start URL',
+    recordingBaseUrlPlaceholder: 'Enter the web page URL to record, e.g. https://www.baidu.com',
+    recordingBaseUrlRequired: 'Please enter the start URL',
+    startRecording: 'Start Recording',
+    recording: 'Recording',
+    recordingSessionStarted: 'Recording session created',
+    recordingSessionStartFailed: 'Failed to create recording session',
+    recordingPopupHint: 'A browser recording window has been opened. Operate the page directly (click/input etc.); click "Stop Recording" when done. All actions are recorded automatically.',
+    stopRecording: 'Stop Recording',
+    recordingStopFailed: 'Failed to stop recording',
+    recordingFinishedTitle: 'Recording Finished',
+    recordingFinishedHint: '{count} steps recorded. Enter a name to save as a test case.',
+    saveAsTestCase: 'Save as Test Case',
+    testCaseName: 'Test Case Name',
+    enterTestCaseName: 'Please enter the test case name',
+    recordingSaved: 'Recording saved as test case',
+    recordingSaveFailed: 'Failed to save recording'
   },
 
   // Action Types

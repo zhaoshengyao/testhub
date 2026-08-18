@@ -13,7 +13,7 @@
       <el-row :gutter="20">
         <el-col :span="5">
           <el-select v-model="filters.project" placeholder="全部项目" clearable filterable>
-            <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+            <ProjectOptions :projects="projectList" />
           </el-select>
         </el-col>
         <el-col :span="5">
@@ -135,7 +135,7 @@
         </el-form-item>
         <el-form-item label="所属项目">
           <el-select v-model="form.project" placeholder="请选择项目" clearable filterable style="width:100%">
-            <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+            <ProjectOptions :projects="projectList" />
           </el-select>
         </el-form-item>
         <el-form-item label="任务描述">
@@ -250,6 +250,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, ArrowDown } from '@element-plus/icons-vue'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import {
   getAppScheduledTasks,
   createAppScheduledTask,

@@ -35,12 +35,7 @@
           </el-col>
           <el-col :span="4">
             <el-select v-model="projectFilter" :placeholder="$t('version.relatedProject')" clearable @change="handleFilter">
-              <el-option
-                v-for="project in projects"
-                :key="project.id"
-                :label="project.name"
-                :value="project.id"
-              />
+              <ProjectOptions :projects="projects" />
             </el-select>
           </el-col>
           <el-col :span="3">
@@ -138,12 +133,7 @@
             multiple
             style="width: 100%"
           >
-            <el-option
-              v-for="project in projects"
-              :key="project.id"
-              :label="project.name"
-              :value="project.id"
-            />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </el-form-item>
 
@@ -176,6 +166,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, Delete } from '@element-plus/icons-vue'
 import api from '@/utils/api'
 import dayjs from 'dayjs'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const { t } = useI18n()
 const loading = ref(false)

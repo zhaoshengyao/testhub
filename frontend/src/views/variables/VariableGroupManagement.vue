@@ -25,7 +25,7 @@
           <el-option :label="$t('variables.scopeEnvironment')" value="ENVIRONMENT" />
         </el-select>
         <el-select v-model="filters.project" :placeholder="$t('variables.groupProject')" clearable style="width: 160px" @change="fetchData">
-          <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
+          <ProjectOptions :projects="projects" />
         </el-select>
       </div>
 
@@ -95,7 +95,7 @@
         </el-form-item>
         <el-form-item v-if="form.scope !== 'GLOBAL'" :label="$t('variables.groupProject')" prop="project">
           <el-select v-model="form.project" :placeholder="$t('variables.groupProject')" style="width: 100%">
-            <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('variables.groupDescription')">
@@ -118,6 +118,7 @@ import {
   getVariableGroups, createVariableGroup, updateVariableGroup, deleteVariableGroup
 } from '@/api/variables'
 import api from '@/utils/api'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const { t } = useI18n()
 

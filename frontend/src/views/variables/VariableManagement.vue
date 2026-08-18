@@ -186,7 +186,7 @@
         </el-form-item>
         <el-form-item v-if="groupForm.scope !== 'GLOBAL'" :label="$t('variables.groupProject')" prop="project">
           <el-select v-model="groupForm.project" :placeholder="$t('variables.groupProject')" style="width: 100%">
-            <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('variables.groupDescription')" prop="description">
@@ -253,6 +253,7 @@ import {
   getVariables, createVariable, updateVariable, deleteVariable, toggleVariableActive
 } from '@/api/variables'
 import api from '@/utils/api'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const { t } = useI18n()
 

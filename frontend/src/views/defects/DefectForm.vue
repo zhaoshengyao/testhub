@@ -12,7 +12,7 @@
 
         <el-form-item :label="$t('defects.project')" prop="project">
           <el-select v-model="form.project" :placeholder="$t('defects.selectProject')" filterable style="width: 100%">
-            <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </el-form-item>
 
@@ -75,6 +75,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { getDefect, createDefect, updateDefect } from '@/api/defects'
 import api from '@/utils/api'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const route = useRoute()
 const router = useRouter()

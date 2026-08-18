@@ -17,6 +17,15 @@ def run_pipeline_phase1(self, pipeline_run_id):
     （已完成 / 已有产物时直接返回，不会重复写入），故不做盲目重试——
     配置缺失等确定性错误重试必然再次失败，只会放大开销。
     """
+    # 关键修复：每个任务用「全新」DB 连接。
+    # Windows + SQLite WAL 多进程（runserver + celery worker）场景下，worker 启动时
+    # 若恰逢 runserver 持有 WAL 写锁，打开的连接可能被 SQLite 判为只读并被连接池缓存；
+    # 之后所有任务复用该只读连接，一写就报 "attempt to write a readonly database"。
+    # 关闭后首次 ORM 访问会重新触发 connection_created 信号设置 WAL，拿到可写连接
+    # （与 manage.py shell 每次新建可写连接的行为一致）。
+    from django.db import connection
+    connection.close()
+
     from .models import PipelineRun
 
     try:
@@ -28,6 +37,12 @@ def run_pipeline_phase1(self, pipeline_run_id):
             run = PipelineRun.objects.get(id=pipeline_run_id)
             run.status = 'failed'
             run.error_message = str(exc)[:2000]
+            # 失败也写入时间线，便于用户在详情页看到卡在哪一步
+            try:
+                from .services import append_stage_log
+                append_stage_log(run, f'流水线失败：{str(exc)[:300]}', 'error')
+            except Exception:
+                pass
             run.save()
         except PipelineRun.DoesNotExist:
             logger.error(f'PipelineRun {pipeline_run_id} 不存在，无法记录失败状态')

@@ -3,7 +3,7 @@
 覆盖:
 - fetch_openapi_spec：JSON / YAML 解析、非规范文本报错、SSRF 协议拒绝
 - discover_openapi_spec：常见路径探测
-- ApiProjectViewSet.discover_swagger 视图端点（成功 / 缺参 / 探测失败）
+- ApiRequestViewSet.discover_swagger 视图端点（成功 / 缺参 / 探测失败）
 """
 
 import json
@@ -98,7 +98,7 @@ class DiscoverSwaggerActionTests(TestCase):
         with patch('apps.api_testing.openapi_fetch.discover_openapi_spec',
                    return_value=('https://x/openapi.json', spec)):
             resp = self.client.post(
-                '/api/api-testing/projects/discover-swagger/',
+                '/api/api-testing/requests/discover-swagger/',
                 {'base_url': 'https://x.com'}, format='json')
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data['swagger_url'], 'https://x/openapi.json')
@@ -107,13 +107,13 @@ class DiscoverSwaggerActionTests(TestCase):
         self.assertEqual(resp.data['version'], '1.0')
 
     def test_discover_missing_base_url(self):
-        resp = self.client.post('/api/api-testing/projects/discover-swagger/', {}, format='json')
+        resp = self.client.post('/api/api-testing/requests/discover-swagger/', {}, format='json')
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_discover_failure_returns_400(self):
         with patch('apps.api_testing.openapi_fetch.discover_openapi_spec',
                    side_effect=ValueError('not found')):
             resp = self.client.post(
-                '/api/api-testing/projects/discover-swagger/',
+                '/api/api-testing/requests/discover-swagger/',
                 {'base_url': 'https://x.com'}, format='json')
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)

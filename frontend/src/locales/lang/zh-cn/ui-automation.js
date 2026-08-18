@@ -66,6 +66,7 @@ export default {
     failed: '失败',
     error: '错误',
     confirm: '确定',
+    confirmDelete: '确认删除',
     cancel: '取消',
     close: '关闭',
     save: '保存',
@@ -136,6 +137,7 @@ export default {
     startDate: '开始日期',
     endDate: '结束日期',
     selectDate: '选择日期',
+    selectProject: '选择项目',
     statusFilter: '状态筛选',
     searchPlaceholder: '搜索项目名称',
     projectDetail: '项目详情',
@@ -1084,6 +1086,9 @@ export default {
     actionAssert: '断言',
     actionWait: '等待',
     actionSwitchTab: '切换标签页',
+    actionKeyPress: '按键',
+    keyValue: '按键值：',
+    keyValuePlaceholder: '如 Enter / Escape / ArrowDown',
     selectElement: '选择元素',
     inputValue: '输入值：',
     inputPlaceholder: '请输入内容，支持变量如 \'{random_phone()}\'',
@@ -1187,7 +1192,27 @@ export default {
       updateSuccess: '测试用例更新成功',
       createFailed: '保存失败',
       variableInserted: '已插入变量',
-      dataFactorySelected: '已选择数据工厂: {toolName}'
+      dataFactorySelected: '已选择数据工厂: {toolName}',
+      executionFailedWithMessage: '测试用例执行失败：{message}'
+    },
+    // 用例状态标签
+    status: {
+      draft: '草稿',
+      ready: '就绪',
+      running: '执行中',
+      passed: '通过',
+      failed: '失败',
+      unknown: '未知'
+    },
+    // 动态变量分类（后端未返回变量函数时的本地兜底）
+    variableCategory: {
+      randomNumber: '随机数',
+      randomString: '随机字符串'
+    },
+    variable: {
+      randomInt: { desc: '生成指定范围内的随机整数' },
+      randomFloat: { desc: '生成指定范围内的随机小数' },
+      randomString: { desc: '生成指定长度的随机字符串' }
     },
     // 录制相关
     recordTestCase: '录制用例',
@@ -1213,7 +1238,14 @@ export default {
     recordingSaved: '录制已保存为测试用例',
     recordingSaveFailed: '保存录制失败',
     recordingTestCaseDescription: '通过录制创建的测试用例',
-    enterTestCaseName: '请输入测试用例名称'
+    enterTestCaseName: '请输入测试用例名称',
+    recordingPopupHint: '已为你打开浏览器录制窗口，请在该窗口中直接操作页面（点击/输入等），完成后点"停止录制"。所有操作将自动记录。',
+    stopRecording: '停止录制',
+    recordingFinishedTitle: '录制完成',
+    recordingFinishedHint: '共录制 {count} 步，输入用例名称后保存为测试用例。',
+    saveAsTestCase: '保存为测试用例',
+    testCaseName: '测试用例名称',
+    recordingStopFailed: '停止录制失败'
   },
 
   // 操作类型

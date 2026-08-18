@@ -3,7 +3,7 @@
     <div class="page-header">
       <h1 class="page-title">{{ $t('uiAutomation.suite.title') }}</h1>
       <el-select v-model="projectId" :placeholder="$t('uiAutomation.common.selectProject')" style="width: 200px; margin-right: 15px" @change="onProjectChange">
-        <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
+        <ProjectOptions :projects="projects" />
       </el-select>
       <el-button type="primary" @click="handleNewSuite">
         <el-icon><Plus /></el-icon>
@@ -278,6 +278,7 @@ import {
   runTestSuite
 } from '@/api/ui-automation'
 import { useI18n } from 'vue-i18n'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const { t } = useI18n()
 

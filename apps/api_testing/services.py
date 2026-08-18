@@ -21,15 +21,18 @@ from .models import ApiRequest, AIServiceConfig
 logger = logging.getLogger(__name__)
 
 
-def analyze_api_requests(api_request_ids: list, instruction: str = "") -> dict:
+def analyze_api_requests(api_request_ids: list, instruction: str = "", usage_holder: dict = None) -> dict:
     """批量读取 ApiRequest → 调 LLM → 写回命名/描述/断言。
 
     Args:
         api_request_ids: ApiRequest id 列表
         instruction: 可选的补充指令（如「重点分析登录接口」）
+        usage_holder: 可选的可变字典，用于累积本次 LLM 调用的 token 用量；
+                      形如 {'prompt_tokens':0,'completion_tokens':0,'total_tokens':0}，
+                      若 provider 未返回 usage 则跳过（不写入）。
 
     Returns:
-        {"analyzed": int, "failed": bool}
+        {"analyzed": int, "failed": bool, "usage": dict|None}
     """
     cfg = AIServiceConfig.objects.filter(role='description', is_active=True).order_by('id').first()
     if not cfg or not cfg.api_key:
@@ -38,7 +41,7 @@ def analyze_api_requests(api_request_ids: list, instruction: str = "") -> dict:
 
     reqs = list(ApiRequest.objects.filter(id__in=api_request_ids))
     if not reqs:
-        return {"analyzed": 0, "failed": False}
+        return {"analyzed": 0, "failed": False, "usage": None}
 
     prompt = _build_api_analyze_prompt(reqs, instruction)
 
@@ -66,20 +69,35 @@ def analyze_api_requests(api_request_ids: list, instruction: str = "") -> dict:
             timeout=120,
         )
         resp.raise_for_status()
-        content = resp.json()['choices'][0]['message']['content']
+        resp_json = resp.json()
+        content = resp_json['choices'][0]['message']['content']
+        # 采集 token 用量（provider 未返回 usage 时跳过）
+        usage = None
+        if usage_holder is not None:
+            raw_usage = resp_json.get('usage')
+            if raw_usage:
+                usage = {
+                    'prompt_tokens': raw_usage.get('prompt_tokens', 0),
+                    'completion_tokens': raw_usage.get('completion_tokens', 0),
+                    'total_tokens': raw_usage.get('total_tokens', 0),
+                }
+                usage_holder['prompt_tokens'] = usage_holder.get('prompt_tokens', 0) + usage['prompt_tokens']
+                usage_holder['completion_tokens'] = usage_holder.get('completion_tokens', 0) + usage['completion_tokens']
+                usage_holder['total_tokens'] = usage_holder.get('total_tokens', 0) + usage['total_tokens']
+                usage_holder.setdefault('model', cfg.model_name)
         enriched = _parse_api_analyze_json(content)
         for item in enriched:
             patch = {k: v for k, v in item.get('patch', {}).items() if k != 'auth_dep'}
             if not patch:
                 continue
             ApiRequest.objects.filter(id=item['id']).update(**patch)
-        return {"analyzed": len(enriched), "failed": False}
+        return {"analyzed": len(enriched), "failed": False, "usage": usage}
     except Exception as exc:
         logger.error(f'analyze_api_requests LLM 调用失败（不阻断主流程）: {exc}')
         ApiRequest.objects.filter(id__in=api_request_ids).update(
             description="[AI 分析失败，待手动补全]"
         )
-        return {"analyzed": 0, "failed": True}
+        return {"analyzed": 0, "failed": True, "usage": None}
 
 
 def _build_api_analyze_prompt(reqs, instruction: str) -> str:

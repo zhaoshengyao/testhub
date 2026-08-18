@@ -1,50 +1,11 @@
 from django.db import models
 from django.contrib.auth import get_user_model
-import uuid
 import re
 
 User = get_user_model()
 
-
-class MockProject(models.Model):
-    """Mock项目 - 一组Mock路由的容器"""
-
-    STATUS_CHOICES = [
-        ('ACTIVE', '活跃'),
-        ('INACTIVE', '停用'),
-    ]
-
-    name = models.CharField(max_length=200, verbose_name='项目名称')
-    description = models.TextField(blank=True, default='', verbose_name='项目描述')
-    project_key = models.CharField(
-        max_length=64, unique=True, verbose_name='项目标识',
-        help_text='用于URL访问的唯一标识，如 /mock/<project_key>/...'
-    )
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='ACTIVE', verbose_name='状态')
-    base_url = models.CharField(max_length=500, blank=True, default='', verbose_name='基础URL',
-                                help_text='未匹配路由时的代理转发地址，留空则返回404')
-    cors_enabled = models.BooleanField(default=True, verbose_name='启用CORS',
-                                       help_text='允许跨域请求访问Mock服务')
-    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='owned_mock_projects', verbose_name='负责人')
-    members = models.ManyToManyField(User, blank=True, related_name='mock_projects', verbose_name='团队成员')
-    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
-    updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
-
-    class Meta:
-        db_table = 'mock_projects'
-        verbose_name = 'Mock项目'
-        verbose_name_plural = 'Mock项目'
-        ordering = ['-created_at']
-
-    def __str__(self):
-        return self.name
-
-    def generate_project_key(self):
-        """生成唯一的项目标识"""
-        key = uuid.uuid4().hex[:12]
-        while MockProject.objects.filter(project_key=key).exists():
-            key = uuid.uuid4().hex[:12]
-        return key
+# 方案 B（项目统一）：MockProject 已删除，Mock 项目统一为 projects.Project(category='mock')，
+# 其独有字段（project_key / mock_base_url / cors_enabled / is_public）已迁入主 Project 模型。
 
 
 class MockRoute(models.Model):
@@ -70,7 +31,7 @@ class MockRoute(models.Model):
         ('application/octet-stream', '二进制流'),
     ]
 
-    project = models.ForeignKey(MockProject, on_delete=models.CASCADE, related_name='routes', verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='mock_routes', verbose_name='所属项目')
     name = models.CharField(max_length=200, verbose_name='路由名称')
     path = models.CharField(max_length=500, verbose_name='请求路径',
                             help_text='URL路径模式，支持路径参数如 /users/:id，支持正则如 /users/\\d+')
@@ -193,7 +154,7 @@ class MockRoute(models.Model):
 class MockLog(models.Model):
     """Mock请求日志 - 记录每次Mock请求的详细信息"""
 
-    project = models.ForeignKey(MockProject, on_delete=models.CASCADE, related_name='logs', verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='mock_logs', verbose_name='所属项目')
     route = models.ForeignKey(MockRoute, on_delete=models.SET_NULL, null=True, blank=True,
                               related_name='logs', verbose_name='匹配路由')
     request_method = models.CharField(max_length=10, verbose_name='请求方法')

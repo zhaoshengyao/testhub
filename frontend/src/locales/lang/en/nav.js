@@ -11,11 +11,12 @@ export default {
     apiTesting: 'API Testing',
     uiAutomation: 'UI Automation Testing',
     appAutomation: 'APP Automation Testing',
-    aiIntelligentMode: 'AI Intelligent Mode',
+    aiIntelligentMode: 'AI Intelligent Testing',
     aiAssistant: 'AI Assistant',
     configuration: 'Configuration Center',
     variables: 'Variable Management',
     pipeline: 'AI Test Pipeline',
+    projects: 'Project Management',
   },
   menu: {
     // AI Test Case Generation
@@ -82,7 +83,7 @@ export default {
     aiAssistantConfig: 'AI Assistant Config',
 
     // Pipeline
-    pipelineList: 'Pipeline List',
+    pipelineList: 'AI Pipeline Testing',
     pipelineDetail: 'Pipeline Detail',
 
     appEnvConfig: 'APP Environment Config'

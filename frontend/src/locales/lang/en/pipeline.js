@@ -5,7 +5,7 @@ export default {
     pipelineDesc: 'Requirement → Test Cases → Review automation',
 
     // List page
-    pipelineList: 'Pipeline List',
+    pipelineList: 'AI Pipeline Testing',
     createPipeline: 'Create Pipeline',
     searchPlaceholder: 'Search pipeline name',
     statusFilter: 'Status Filter',
@@ -20,6 +20,12 @@ export default {
     actions: 'Actions',
     viewDetail: 'View Detail',
     delete: 'Delete',
+    rerun: 'Rerun',
+    rerunConfirm: 'Rerun this pipeline? It will continue from where it failed (already generated cases/reviews will not be recreated).',
+    rerunConfirmCompleted: 'This pipeline is already completed. Rerun will clear the previous artifacts (functional cases / UI cases / auto-review / API collection) and regenerate everything from scratch. Continue?',
+    rerunSuccess: 'Rerun triggered, the pipeline will execute automatically. Check progress in the detail page',
+    rerunFailed: 'Failed to rerun',
+    rerunNotAllowed: 'Rerun is not allowed in the current status',
 
     // Status
     statusCreated: 'Created',
@@ -29,6 +35,7 @@ export default {
     statusApiScanning: 'Scanning APIs',
     statusApiImporting: 'Importing APIs',
     statusApiAnalyzing: 'Analyzing APIs',
+    statusGeneratingUiCases: 'Generating UI Cases',
     statusCompleted: 'Completed',
     statusFailed: 'Failed',
 
@@ -49,11 +56,23 @@ export default {
     requirementText: 'Requirement Text',
     requirementTextPlaceholder: 'Enter requirement text',
     requirementTextRequired: 'Requirement text is required for text mode',
+    requirementDoc: 'Requirement Document (optional)',
+    requirementDocPlaceholder: 'Pick a document then click "Upload & Recognize", text will be filled above',
+    requirementDocTip: 'Supports PDF / Word / TXT. Recognized text overrides manual input (reuses AI requirement-analysis document parser)',
+    selectDoc: 'Select Document',
+    recognizeDoc: 'Upload & Recognize',
+    selectDocFirst: 'Please select a document first',
+    extractingContent: 'Recognizing document content…',
+    extractionFailed: 'Document recognition failed or empty, please retry or input manually',
+    recognizeSuccess: 'Document recognized, text filled into requirement',
+    filledFromDoc: 'Filled from document recognition, editable',
+    documentProcessingFailed: 'Document processing failed',
     targetUrl: 'Prototype/Project URL',
     targetUrlPlaceholder: 'Enter prototype or project URL',
     targetUrlRequired: 'URL is required for prototype recognition mode',
     aiInstruction: 'AI Instruction',
     aiInstructionPlaceholder: 'Optional, extra instructions for AI',
+    defaultAiInstruction: 'Generate comprehensive test cases from the requirement, covering normal flows, exception scenarios, and boundary conditions. Each case should include a clear title, preconditions, steps, and expected results.',
     autoReview: 'Auto Review',
     autoReviewDesc: 'AI-generated cases will be auto-approved',
 
@@ -90,6 +109,15 @@ export default {
     swaggerDiscoverFailed: 'Auto detection failed, check the URL or enter it manually',
     swaggerTip: 'Note',
     swaggerTipDesc: 'Swagger import and full scan are two separate entries: this parses the spec to generate APIs, no login or capture needed',
+
+    // UI automation case generation (Plan A lightweight mapping)
+    uiAutomation: 'UI Automation Cases',
+    enableUiAutomation: 'Enable UI Automation Case Generation',
+    uiAutomationDesc: 'Lightweight-map generated functional cases into UI automation draft cases (no real element locators, editable)',
+    selectUiProject: 'Target UI Project',
+    selectUiProjectPlaceholder: 'Select a UI automation project',
+    selectUiProjectRequired: 'Target UI project is required when UI automation generation is enabled',
+
     viewInApiTesting: 'View in API Testing',
     executeAndReport: 'Execute & View Allure Report',
     executing: 'Executing...',
@@ -108,6 +136,23 @@ export default {
     currentStage: 'Current Stage',
     startedAt: 'Started At',
     noErrorMessage: 'No error',
+    queuedHint: 'Task queued, waiting for the Celery worker (if it stays idle, make sure the worker is running)',
+
+    // Detail page: stage stepper / run log / health
+    runLog: 'Run Log',
+    elapsed: 'Elapsed {time}',
+    stepAnalyze: 'Analyze',
+    stepWriteCases: 'Write Cases',
+    stepGenUi: 'Gen UI Cases',
+    stepReview: 'Review',
+    stepScan: 'Scan API',
+    stepImport: 'Import API',
+    stepAnalyzeApi: 'Analyze API',
+    online: 'online',
+    offline: 'offline',
+    connected: 'connected',
+    disconnected: 'disconnected',
+    workerOfflineWarning: '⚠ Rerun may not respond — start the Celery worker first (start_dev.bat)',
 
     // Messages
     createSuccess: 'Pipeline created, execution started',
@@ -117,5 +162,7 @@ export default {
     deleteFailed: 'Pipeline deletion failed',
     fetchListFailed: 'Failed to load pipeline list',
     fetchDetailFailed: 'Failed to load pipeline detail',
+    rowIdMissing: 'This row is missing an ID, cannot open detail. Please refresh the list and retry',
+    detailIdMissing: 'Pipeline ID is missing and detail cannot be loaded. Please go back to the list and retry',
   }
 }

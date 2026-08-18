@@ -3,26 +3,27 @@
  */
 import request from '@/utils/api'
 
-// ========== 项目管理 ==========
+// ========== 项目管理（方案 B Phase 1：已统一到主项目表 projects.Project）==========
+// APP 项目现为主项目的一个分类，统一入口在「项目管理」页 /projects/；返回全部项目，前端按类型分组
 
 export function getAppProjects(params) {
-  return request({ url: '/app-automation/projects/', method: 'get', params })
+  return request({ url: '/projects/', method: 'get', params: { ...params } })
 }
 
 export function getAppProject(id) {
-  return request({ url: `/app-automation/projects/${id}/`, method: 'get' })
+  return request({ url: `/projects/${id}/`, method: 'get' })
 }
 
 export function createAppProject(data) {
-  return request({ url: '/app-automation/projects/', method: 'post', data })
+  return request({ url: '/projects/', method: 'post', data: { ...data, category: 'app' } })
 }
 
 export function updateAppProject(id, data) {
-  return request({ url: `/app-automation/projects/${id}/`, method: 'put', data })
+  return request({ url: `/projects/${id}/`, method: 'put', data })
 }
 
 export function deleteAppProject(id) {
-  return request({ url: `/app-automation/projects/${id}/`, method: 'delete' })
+  return request({ url: `/projects/${id}/`, method: 'delete' })
 }
 
 // ========== 配置管理 ==========

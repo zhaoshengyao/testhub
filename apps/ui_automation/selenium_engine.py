@@ -11,7 +11,8 @@ from .step_executor_utils import (
     format_hover_log_success, format_scroll_log_success, format_wait_for_log_success,
     format_wait_log, format_screenshot_log, format_switch_tab_log,
     format_assert_success, format_assert_failure, format_timeout_error, format_execution_error,
-    compute_switch_tab_timeout,
+    compute_switch_tab_timeout, format_key_press_log_success, normalize_key_value,
+    selenium_keys_for,
 )
 import os
 import shutil
@@ -361,6 +362,19 @@ class SeleniumTestEngine:
 
         return by_type, locator_value
 
+    def _resolve_candidate(self, driver, strategy, value, backups):
+        """按候选定位链解析最佳定位器，返回 (strategy, value)。"""
+        from .locator_candidates import choose_locator
+
+        def count_fn(s, v):
+            try:
+                by, val = self._get_locator(s, v)
+                return len(driver.find_elements(by, val))
+            except Exception:
+                return 0
+
+        return choose_locator(strategy, value, backups, count_fn)
+
     def execute_step(self, step, element_data: Dict) -> Tuple[bool, str, Optional[str]]:
         """
         执行单个测试步骤
@@ -451,6 +465,15 @@ class SeleniumTestEngine:
             locator_strategy = element_data.get('locator_strategy', 'css')
             locator_value = element_data.get('locator_value', '')
             element_name = element_data.get('name', '未知元素')
+
+            # 候选定位链回退：主定位器未精确命中时，依次尝试 backup_locators
+            backups = element_data.get('backup_locators') or []
+            if backups:
+                try:
+                    locator_strategy, locator_value = self._resolve_candidate(
+                        self.driver, locator_strategy, locator_value, backups)
+                except Exception:
+                    pass
 
             # 获取强制操作选项
             force_action = element_data.get('force_action', False)
@@ -597,6 +620,27 @@ class SeleniumTestEngine:
                             element = wait.until(EC.presence_of_element_located((by_type, by_value)))
                             time.sleep(0.3)  # 确保元素状态稳定
                             logger.info(f"✓ 元素重新定位成功")
+                        else:
+                            raise
+
+            elif action_type == 'keyPress':
+                from selenium.common.exceptions import StaleElementReferenceException
+                key_value = normalize_key_value(getattr(step, 'key_value', ''))
+                keys_seq, _resolved = selenium_keys_for(key_value)
+                for attempt in range(max_retries):
+                    try:
+                        element.send_keys(*keys_seq)
+                        execution_time = round(time.time() - start_time, 2)
+                        time.sleep(0.3)
+                        return True, format_key_press_log_success(
+                            element_name, locator_strategy, locator_value,
+                            key_value, timeout_seconds, execution_time), None
+                    except StaleElementReferenceException:
+                        if attempt < max_retries - 1:
+                            logger.warning(f"⚠️ 元素过期（Stale Element），正在重试... (尝试 {attempt + 2}/{max_retries})")
+                            time.sleep(1.0 if attempt == 0 else 1.5)
+                            element = wait.until(EC.presence_of_element_located((by_type, by_value)))
+                            time.sleep(0.3)
                         else:
                             raise
 

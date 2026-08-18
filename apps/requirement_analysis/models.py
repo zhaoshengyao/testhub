@@ -558,10 +558,16 @@ class AIModelService:
             config: AIModelConfig,
             messages: List[Dict[str, str]],
             callback=None,
-            max_tokens: int = None
+            max_tokens: int = None,
+            usage_holder: Dict[str, Any] = None
     ) -> AsyncIterator[str]:
         """
         流式调用OpenAI兼容格式的API，支持自动续写
+
+        Args:
+            usage_holder: 可选的可变字典，用于累积本次（含自动续写）调用的 token 用量。
+                          形如 {'prompt_tokens':0,'completion_tokens':0,'total_tokens':0}，
+                          函数内部累加末段 chunk 携带的 usage。
         """
         # SSRF 防护：校验 base_url（仅挡云元数据，允许自托管 LLM 等私网，review P2-4）
         validate_ssrf_url(config.base_url, allow_private=True)
@@ -601,7 +607,9 @@ class AIModelService:
                 'max_tokens': actual_max_tokens,
                 'temperature': config.temperature,
                 'top_p': config.top_p,
-                'stream': True
+                'stream': True,
+                # 让流式末段 chunk 携带 usage（OpenAI 兼容接口标准做法）
+                'stream_options': {'include_usage': True}
             }
 
             logger.info(f"发起流式请求 (第{continuation_count + 1}次), messages数量: {len(current_messages)}")
@@ -636,6 +644,26 @@ class AIModelService:
 
                                 try:
                                     chunk_data = json.loads(data_str)
+                                    # 采集 usage（流式末段 chunk 携带，需 include_usage）
+                                    # 自动续写多轮时：prompt 含全部历史会被重复发送，故
+                                    # prompt_tokens 取各轮最大值（最终轮即完整上下文），
+                                    # completion_tokens 跨轮求和（每轮产出新 token），
+                                    # total 由二者重算，避免跨轮重复累加导致高估。
+                                    if usage_holder is not None:
+                                        chunk_usage = chunk_data.get('usage')
+                                        if chunk_usage:
+                                            usage_holder['prompt_tokens'] = max(
+                                                usage_holder.get('prompt_tokens', 0),
+                                                chunk_usage.get('prompt_tokens', 0),
+                                            )
+                                            usage_holder['completion_tokens'] = (
+                                                usage_holder.get('completion_tokens', 0)
+                                                + chunk_usage.get('completion_tokens', 0)
+                                            )
+                                            usage_holder['total_tokens'] = (
+                                                usage_holder.get('prompt_tokens', 0)
+                                                + usage_holder.get('completion_tokens', 0)
+                                            )
                                     if 'choices' in chunk_data and len(chunk_data['choices']) > 0:
                                         choice = chunk_data['choices'][0]
                                         delta = choice.get('delta', {})
@@ -769,7 +797,8 @@ class AIModelService:
     @staticmethod
     async def generate_test_cases_stream(
             task: TestCaseGenerationTask,
-            callback=None
+            callback=None,
+            usage_holder: Dict[str, Any] = None
     ) -> str:
         """
         流式生成测试用例
@@ -777,6 +806,7 @@ class AIModelService:
         Args:
             task: 生成任务对象
             callback: 可选的回调函数，每收到一个chunk就调用，用于实时保存到数据库
+            usage_holder: 可选的可变字典，用于累积本次调用的 token 用量
 
         Returns:
             str: 完整的测试用例内容
@@ -819,7 +849,8 @@ class AIModelService:
         generator = AIModelService.call_openai_compatible_api_stream(
             task.writer_model_config,
             messages,
-            callback=callback
+            callback=callback,
+            usage_holder=usage_holder
             # 不再硬编码max_tokens，使用配置文件中的值（如32000）
         )
 
@@ -851,7 +882,8 @@ class AIModelService:
     async def review_test_cases_stream(
             task: TestCaseGenerationTask,
             test_cases: str,
-            callback=None
+            callback=None,
+            usage_holder: Dict[str, Any] = None
     ) -> str:
         """
         流式评审测试用例
@@ -860,6 +892,7 @@ class AIModelService:
             task: 生成任务对象
             test_cases: 待评审的测试用例
             callback: 可选的回调函数，每收到一个chunk就调用
+            usage_holder: 可选的可变字典，用于累积本次调用的 token 用量
 
         Returns:
             str: 完整的评审反馈
@@ -888,7 +921,8 @@ class AIModelService:
         generator = AIModelService.call_openai_compatible_api_stream(
             task.reviewer_model_config,
             messages,
-            callback=callback
+            callback=callback,
+            usage_holder=usage_holder
         )
 
         full_content = ""
@@ -915,17 +949,19 @@ class AIModelService:
             task: TestCaseGenerationTask,
             page_content: str,
             instruction: str,
-            callback=None
+            callback=None,
+            usage_holder: Dict[str, Any] = None
     ) -> str:
         """
         基于页面内容生成测试用例
-        
+
         Args:
             task: 生成任务对象
             page_content: 页面内容
             instruction: AI指令
             callback: 可选的回调函数，每收到一个chunk就调用
-            
+            usage_holder: 可选的可变字典，用于累积本次调用的 token 用量
+
         Returns:
             str: 生成的测试用例内容
         """
@@ -961,7 +997,8 @@ class AIModelService:
         generator = AIModelService.call_openai_compatible_api_stream(
             task.writer_model_config,
             messages,
-            callback=callback
+            callback=callback,
+            usage_holder=usage_holder
         )
 
         full_content = ""
@@ -989,7 +1026,8 @@ class AIModelService:
             task: TestCaseGenerationTask,
             original_test_cases: str,
             review_feedback: str,
-            callback=None
+            callback=None,
+            usage_holder: Dict[str, Any] = None
     ) -> str:
         """
         根据评审意见改进测试用例
@@ -999,6 +1037,7 @@ class AIModelService:
             original_test_cases: 原始生成的测试用例
             review_feedback: AI评审意见
             callback: 可选的回调函数，每收到一个chunk就调用
+            usage_holder: 可选的可变字典，用于累积本次调用的 token 用量
 
         Returns:
             str: 改进后的测试用例
@@ -1055,7 +1094,8 @@ class AIModelService:
         generator = AIModelService.call_openai_compatible_api_stream(
             task.writer_model_config,
             messages,
-            callback=callback
+            callback=callback,
+            usage_holder=usage_holder
             # 不再硬编码max_tokens，使用配置文件中的值（如32000）
         )
 

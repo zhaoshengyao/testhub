@@ -4,7 +4,7 @@
       <h1 class="page-title">{{ $t('uiAutomation.script.title') }}</h1>
       <div class="header-actions">
         <el-select v-model="selectedProject" :placeholder="$t('uiAutomation.common.selectProject')" style="width: 200px; margin-right: 15px" @change="onProjectChange">
-          <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
+          <ProjectOptions :projects="projects" />
         </el-select>
         <el-button type="primary" @click="goToScriptEditor">
           <el-icon><Plus /></el-icon>
@@ -149,6 +149,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, View, Edit, Delete, EditPen } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 import {
   getUiProjects,

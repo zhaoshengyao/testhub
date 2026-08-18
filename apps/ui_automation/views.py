@@ -23,8 +23,9 @@ import io
 import base64
 from datetime import datetime
 
+from apps.projects.models import Project
 from .models import (
-    UiProject, LocatorStrategy, Element, TestScript, TestSuite,
+    LocatorStrategy, Element, TestScript, TestSuite,
     TestSuiteScript, TestExecution, Screenshot,
     ElementGroup, PageObject, PageObjectElement, ScriptStep, ScriptElementUsage,
     TestCase, TestCaseStep, TestCaseExecution, OperationRecord,
@@ -33,7 +34,6 @@ from .models import (
     RecordingSession, RecordingEvent
 )
 from .serializers import (
-    UiProjectSerializer, UiProjectCreateSerializer, UiProjectUpdateSerializer,
     LocatorStrategySerializer,
     ElementSerializer, ElementEnhancedSerializer,
     TestScriptSerializer, TestScriptCreateSerializer, TestScriptUpdateSerializer,
@@ -134,46 +134,6 @@ def extract_step_info(s, step_index):
 from apps.core.pagination import StandardPagination
 
 
-class UiProjectViewSet(viewsets.ModelViewSet):
-    queryset = UiProject.objects.all()
-    permission_classes = [IsAuthenticated]
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['status', 'owner', 'members']
-    search_fields = ['name', 'description']
-    ordering_fields = ['created_at', 'updated_at']
-    ordering = ['-created_at']
-
-    def get_serializer_class(self):
-        if self.action == 'create':
-            return UiProjectCreateSerializer
-        elif self.action in ['update', 'partial_update']:
-            return UiProjectUpdateSerializer
-        return UiProjectSerializer
-
-    def get_queryset(self):
-        # 只显示用户有权限访问的项目
-        user = self.request.user
-        return UiProject.objects.filter(
-            models.Q(owner=user) | models.Q(members=user)
-        ).distinct()
-
-    def perform_create(self, serializer):
-        # 创建项目时，当前用户自动成为负责人
-        instance = serializer.save(owner=self.request.user)
-        # 记录操作
-        log_operation('create', 'project', instance.id, instance.name, self.request.user)
-
-    def perform_update(self, serializer):
-        instance = serializer.save()
-        # 记录操作
-        log_operation('edit', 'project', instance.id, instance.name, self.request.user)
-
-    def perform_destroy(self, instance):
-        # 记录操作（在删除前记录）
-        log_operation('delete', 'project', instance.id, instance.name, self.request.user)
-        instance.delete()
-
-
 class LocatorStrategyViewSet(viewsets.ModelViewSet):
     queryset = LocatorStrategy.objects.all()
     permission_classes = [IsAuthenticated]
@@ -196,7 +156,7 @@ class ElementViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的项目的元素
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return Element.objects.filter(project__in=accessible_projects).select_related(
@@ -378,7 +338,7 @@ class ElementGroupViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的项目的元素分组
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return ElementGroup.objects.filter(project__in=accessible_projects).select_related('project',
@@ -412,7 +372,7 @@ class PageObjectViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的项目的页面对象
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return PageObject.objects.filter(project__in=accessible_projects).select_related(
@@ -478,7 +438,7 @@ class PageObjectElementViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的页面对象元素
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return PageObjectElement.objects.filter(
@@ -496,7 +456,7 @@ class ScriptStepViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的脚本步骤
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return ScriptStep.objects.filter(
@@ -533,7 +493,7 @@ class ScriptElementUsageViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的脚本元素使用记录
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return ScriptElementUsage.objects.filter(
@@ -636,7 +596,7 @@ class TestScriptViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的项目的测试脚本
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return TestScript.objects.filter(project__in=accessible_projects)
@@ -662,7 +622,7 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的项目的测试套件
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return TestSuite.objects.filter(project__in=accessible_projects)
@@ -951,7 +911,7 @@ class TestExecutionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的项目的测试执行记录
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return TestExecution.objects.filter(
@@ -1057,7 +1017,7 @@ class ScreenshotViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的项目的截图
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         executions = TestExecution.objects.filter(project__in=accessible_projects)
@@ -1078,14 +1038,14 @@ class TestCaseViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的项目的测试用例
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
 
     def get_queryset(self):
         # 只显示用户有权限访问的项目的测试用例
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return TestCase.objects.filter(project__in=accessible_projects).select_related('project', 'created_by')
@@ -1129,6 +1089,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                         action_type=step_data.get('action_type', 'click'),
                         element_id=step_data.get('element') if step_data.get('element') else None,
                         input_value=step_data.get('input_value', ''),
+                        key_value=(step_data.get('key_value') or '')[:50],
                         wait_time=step_data.get('wait_time', 1000),
                         assert_type=step_data.get('assert_type', ''),
                         assert_value=step_data.get('assert_value', ''),
@@ -1230,6 +1191,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                         action_type=step_data.get('action_type', 'click'),
                         element_id=step_data.get('element') if step_data.get('element') else None,
                         input_value=step_data.get('input_value', ''),
+                        key_value=(step_data.get('key_value') or '')[:50],
                         wait_time=step_data.get('wait_time', 1000),
                         assert_type=step_data.get('assert_type', ''),
                         assert_value=step_data.get('assert_value', ''),
@@ -1276,6 +1238,15 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                 log_parts.append(f"- 文本输入成功 - 耗时 {execution_time}s")
             else:
                 log_parts.append("- 文本输入失败 - 元素未找到或不可编辑")
+
+        elif step.action_type == 'keyPress':
+            log_parts.append(f"在元素 '{element_name}' 上按键")
+            log_parts.append(f"- 使用定位器: {locator_info}")
+            log_parts.append(f"- 按键: {step.key_value or 'Enter'}")
+            if step_result == 'success':
+                log_parts.append(f"- 按键操作成功 - 耗时 {execution_time}s")
+            else:
+                log_parts.append("- 按键操作失败 - 元素未找到或不可聚焦")
 
         elif step.action_type == 'getText':
             log_parts.append(f"获取元素 '{element_name}' 的文本内容")
@@ -1850,7 +1821,7 @@ class TestCaseStepViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的测试用例的步骤
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         accessible_test_cases = TestCase.objects.filter(project__in=accessible_projects)
@@ -1874,7 +1845,7 @@ class TestCaseExecutionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # 只显示用户有权限访问的项目的执行记录
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return TestCaseExecution.objects.filter(
@@ -1966,7 +1937,7 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         """只显示用户有权限访问的项目的定时任务"""
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         return UiScheduledTask.objects.filter(project__in=accessible_projects)
@@ -2656,7 +2627,7 @@ class RecordingViewSet(viewsets.GenericViewSet):
                     status=status.HTTP_400_BAD_REQUEST
                 )
             
-            project = get_object_or_404(UiProject, id=project_id)
+            project = get_object_or_404(Project, id=project_id)
             
             # 创建录制会话
             session = RecordingSession.objects.create(
@@ -2681,7 +2652,125 @@ class RecordingViewSet(viewsets.GenericViewSet):
                 {'error': f'开始录制会话失败: {str(e)}'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
-    
+
+    @action(detail=False, methods=['post'])
+    def start_popup(self, request):
+        """开始弹窗录制：后端启动真实浏览器窗口，用户在窗口内操作即被记录。
+
+        返回 session_id；若浏览器无法启动（如无图形界面/未安装 Chromium）
+        则返回 500 并附带错误信息。
+        """
+        try:
+            project_id = request.data.get('project_id')
+            base_url = request.data.get('base_url')
+
+            if not project_id or not base_url:
+                return Response(
+                    {'error': '项目ID和基础URL不能为空'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            project = get_object_or_404(Project, id=project_id)
+
+            # 创建录制会话
+            session = RecordingSession.objects.create(
+                project=project,
+                created_by=request.user,
+                base_url=base_url
+            )
+
+            # 启动托管浏览器录制线程
+            from .recording_engine import PopupRecorder, register_recorder, unregister_recorder
+            rec = PopupRecorder(
+                session_id=str(session.id),
+                base_url=base_url,
+                project_id=project_id,
+                user_id=request.user.id,
+            )
+            # 并发上限校验（register_recorder 内部按 MAX_CONCURRENT_RECORDERS 抛错）
+            try:
+                register_recorder(rec)
+            except RuntimeError as e:
+                session.delete()
+                return Response(
+                    {'error': str(e)},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS
+                )
+            try:
+                rec.start()
+            except Exception as e:
+                unregister_recorder(str(session.id))
+                session.delete()
+                return Response(
+                    {'error': f'启动录制浏览器失败: {e}'},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
+
+            # 事件驱动等待浏览器就绪（或启动失败），不再固定阻塞 1.5s。
+            # 浏览器创建成功会立即唤醒；启动失败（如缺少图形界面/Chromium）也会唤醒并置 error。
+            rec.wait_ready(timeout=10)
+            if rec.error:
+                unregister_recorder(str(session.id))
+                session.status = 'cancelled'
+                session.ended_at = timezone.now()
+                session.save()
+                return Response(
+                    {'error': f'打开录制浏览器失败: {rec.error}'},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
+
+            return Response({
+                'session_id': str(session.id),
+                'base_url': session.base_url,
+            }, status=status.HTTP_200_OK)
+
+        except Exception as e:
+            logger.error(f"开始弹窗录制失败: {str(e)}", exc_info=True)
+            return Response(
+                {'error': f'开始弹窗录制失败: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+    @action(detail=True, methods=['post'])
+    def stop_popup(self, request, pk=None):
+        """停止弹窗录制：关闭浏览器窗口并统计已记录事件数。"""
+        try:
+            session = get_object_or_404(RecordingSession, id=pk)
+
+            from .recording_engine import get_recorder, unregister_recorder
+            rec = get_recorder(str(session.id))
+            event_count = 0
+            if rec:
+                event_count = rec.stop()
+                # 在请求线程中批量落库（录制线程不直接写库，避免连接问题导致步骤丢失）
+                try:
+                    flushed = rec.flush_events_to_db()
+                    if flushed:
+                        event_count = flushed
+                except Exception as fe:
+                    logger.error(f"落库录制事件失败: {fe}", exc_info=True)
+                unregister_recorder(str(session.id))
+            else:
+                # 录制器线程已不存在（如服务重启），从数据库统计
+                event_count = session.events.count()
+
+            session.status = 'finished'
+            session.ended_at = timezone.now()
+            session.save()
+
+            return Response({
+                'ok': True,
+                'session_id': str(session.id),
+                'event_count': event_count,
+            }, status=status.HTTP_200_OK)
+
+        except Exception as e:
+            logger.error(f"停止弹窗录制失败: {str(e)}", exc_info=True)
+            return Response(
+                {'error': f'停止弹窗录制失败: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
     @action(detail=True, methods=['post'])
     def events(self, request, pk=None):
         """上传录制事件"""
@@ -2730,12 +2819,22 @@ class RecordingViewSet(viewsets.GenericViewSet):
             
             # 如果没有提供事件，则从数据库获取
             if not events:
+                # 兜底：若 stop_popup 尚未落库（如录制器仍在内存缓冲），先补刷一次
+                if session.events.count() == 0:
+                    try:
+                        from .recording_engine import get_recorder
+                        rec = get_recorder(str(session.id))
+                        if rec:
+                            rec.flush_events_to_db()
+                    except Exception as fe:
+                        logger.error(f"保存前补刷录制事件失败: {fe}", exc_info=True)
                 events = []
                 for event in session.events.order_by('sequence'):
                     events.append({
                     'event_type': event.event_type,
                     'page_url': event.page_url,
                     'locator': event.locator_snapshot,
+                    'candidates': event.candidates,
                     'input_value': event.input_value,
                     'text': event.text,
                     'element_meta': event.element_meta,
@@ -2754,11 +2853,12 @@ class RecordingViewSet(viewsets.GenericViewSet):
             
             # 处理事件，生成测试步骤
             step_number = 1
+            last_step = None
             for event in events:
                 event_type = event.get('event_type')
                 locator = event.get('locator')
                 input_value = event.get('input_value')
-                
+
                 # 生成步骤
                 if event_type == 'click':
                     # 查找或创建元素
@@ -2770,33 +2870,49 @@ class RecordingViewSet(viewsets.GenericViewSet):
                         element=element,
                         description=f'点击{element.name if element else "元素"}'
                     )
-                elif event_type == 'input':
+                    last_step = None
+                    step_number += 1
+                elif event_type in ('input', 'change'):
                     # 查找或创建元素
+                    element = self._find_or_create_element(session.project, locator, event)
+                    # 合并连续的同元素 input/change：只保留最后一次输入值，避免重复 fill 步骤
+                    if (element is not None and last_step is not None
+                            and last_step.action_type == 'fill'
+                            and last_step.element_id == element.id):
+                        last_step.input_value = input_value
+                        last_step.description = f'输入文本到{element.name if element else "元素"}'
+                        last_step.save(update_fields=['input_value', 'description'])
+                    else:
+                        if event_type == 'change':
+                            description = f'修改{element.name if element else "元素"}值'
+                        else:
+                            description = f'输入文本到{element.name if element else "元素"}'
+                        last_step = TestCaseStep.objects.create(
+                            test_case=test_case,
+                            step_number=step_number,
+                            action_type='fill',
+                            element=element,
+                            input_value=input_value,
+                            description=description
+                        )
+                        step_number += 1
+                elif event_type == 'key_press':
+                    # 键盘操作（如输入完直接回车提交表单），不录会导致后续步骤整体错位
+                    key_value = (event.get('extra') or {}).get('key') or 'Enter'
                     element = self._find_or_create_element(session.project, locator, event)
                     TestCaseStep.objects.create(
                         test_case=test_case,
                         step_number=step_number,
-                        action_type='fill',
+                        action_type='keyPress',
                         element=element,
-                        input_value=input_value,
-                        description=f'输入文本到{element.name if element else "元素"}'
+                        key_value=key_value[:50],
+                        description=f'在{element.name if element else "页面"}上按下 {key_value}'
                     )
-                elif event_type == 'change':
-                    # 查找或创建元素
-                    element = self._find_or_create_element(session.project, locator, event)
-                    TestCaseStep.objects.create(
-                        test_case=test_case,
-                        step_number=step_number,
-                        action_type='fill',
-                        element=element,
-                        input_value=input_value,
-                        description=f'修改{element.name if element else "元素"}值'
-                    )
+                    last_step = None
+                    step_number += 1
                 elif event_type == 'navigate':
                     # 导航步骤，暂时跳过，因为会在测试开始时设置基础URL
                     pass
-                
-                step_number += 1
             
             # 更新会话状态
             session.status = 'finished'
@@ -2815,108 +2931,132 @@ class RecordingViewSet(viewsets.GenericViewSet):
             )
     
     def _find_or_create_element(self, project, locator, event):
-        """查找或创建元素"""
-        logger.info(f"开始查找或创建元素: locator={locator}, event={event}")
-        element_meta = event.get('element_meta', {}) or {}
-        
-        if not locator:
-            # 如果没有locator,尝试根据element_meta生成一个基本locator
-            logger.warning("Locator为None，尝试从element_meta生成locator")
-            locator = self._build_locator_from_meta(element_meta)
-            if not locator:
-                logger.warning("根据element_meta也无法生成locator，返回None")
-                return None
-        
-        strategy = locator.get('strategy')
-        value = locator.get('value')
-        
-        if not strategy or not value:
-            logger.warning(f"Strategy或value为None: strategy={strategy}, value={value}，尝试从element_meta生成locator")
-            fallback_locator = self._build_locator_from_meta(element_meta)
-            if not fallback_locator:
-                logger.warning("根据element_meta也无法生成有效locator，返回None")
-                return None
-            strategy = fallback_locator.get('strategy')
-            value = fallback_locator.get('value')
-            locator = fallback_locator
-        
-        # 如果是ID定位且疑似动态ID，尝试改用element_meta重建locator，避免一次性ID
-        if strategy == 'id' and self._is_dynamic_id(value):
-            logger.info(f"检测到疑似动态ID定位器，尝试根据element_meta重建locator: id={value}")
-            fallback_locator = self._build_locator_from_meta(element_meta)
-            if fallback_locator:
-                strategy = fallback_locator.get('strategy')
-                value = fallback_locator.get('value')
-                locator = fallback_locator
-                logger.info(f"已用fallback locator替换动态ID: strategy={strategy}, value={value}")
-            else:
-                logger.warning("动态ID且无法根据element_meta重建locator，返回None")
-                return None
+        """查找或创建元素。
 
-        # 查找现有元素
+        主定位器使用稳定定位（绝不依赖动态 id）；候选定位链写入
+        Element.backup_locators，供回放时主定位器失效后回退。
+        """
+        element_meta = event.get('element_meta', {}) or {}
+        raw_candidates = event.get('candidates') or []
+
+        # 规范化候选链
+        normalized = []
+        for c in raw_candidates:
+            if isinstance(c, dict) and c.get('value'):
+                normalized.append({
+                    'strategy': (c.get('strategy') or 'css'),
+                    'value': c['value'],
+                })
+        # 若事件未携带候选链（例如历史数据），依据 element_meta 重建
+        if not normalized:
+            normalized = self._build_candidates_from_meta(element_meta)
+
+        # 主定位器：优先使用传入 locator；若为动态 id 则改用候选链首条
+        strategy = locator.get('strategy') if isinstance(locator, dict) else None
+        value = locator.get('value') if isinstance(locator, dict) else None
+        if strategy and value and not (strategy == 'id' and self._is_dynamic_id(value)):
+            primary = {'strategy': strategy, 'value': value}
+        elif normalized:
+            primary = normalized[0]
+        else:
+            fallback = self._build_locator_from_meta(element_meta)
+            if not fallback:
+                return None
+            primary = {'strategy': fallback['strategy'], 'value': fallback['value']}
+
+        # 过滤候选链：丢弃动态 id、去重，并移除与主定位器相同的项
+        chain = []
+        seen = set()
+        for c in normalized:
+            cs = (c.get('strategy') or 'css').lower()
+            cv = c.get('value')
+            if not cv:
+                continue
+            if cs == 'id' and self._is_dynamic_id(cv):
+                continue
+            key = (cs, cv)
+            if key in seen:
+                continue
+            seen.add(key)
+            chain.append({'strategy': c.get('strategy') or 'css', 'value': cv})
+        chain = [c for c in chain
+                 if not (c['strategy'].lower() == primary['strategy'].lower()
+                         and c['value'] == primary['value'])]
+        backup_locators = chain or None
+
+        # 查找现有元素（按主定位器）
         try:
             element = Element.objects.filter(
                 project=project,
-                locator_strategy__name=strategy,
-                locator_value=value
+                locator_strategy__name=primary['strategy'],
+                locator_value=primary['value'],
             ).first()
-            
             if element:
-                logger.info(f"找到现有元素: {element.name}")
+                if backup_locators:
+                    self._merge_backup_locators(element, backup_locators)
                 return element
-            
-            # 查找data-testid
-            data_testid = element_meta.get('data_testid')
-            if data_testid:
-                element = Element.objects.filter(
-                    project=project,
-                    locator_strategy__name='css',
-                    locator_value=f'[data-testid="{data_testid}"]'
-                ).first()
-                if element:
-                    logger.info(f"通过data-testid找到元素: {element.name}")
-                    return element
-            
+
+            # 通过任一候选（如 data-testid）复用已有元素
+            for c in (chain or []):
+                if c['strategy'].lower() == 'css' and c['value'].startswith('[data-testid='):
+                    existing = Element.objects.filter(
+                        project=project,
+                        locator_strategy__name='css',
+                        locator_value=c['value'],
+                    ).first()
+                    if existing:
+                        self._merge_backup_locators(existing, backup_locators)
+                        return existing
+
             # 创建新元素
-            # 获取定位策略
-            locator_strategy, _ = LocatorStrategy.objects.get_or_create(
-                name=strategy
-            )
-            logger.info(f"获取定位策略: {locator_strategy.name}")
-            
-            # 生成元素名称
+            locator_strategy, _ = LocatorStrategy.objects.get_or_create(name=primary['strategy'])
             element_name = self._generate_element_name(event)
-            logger.info(f"生成元素名称: {element_name}")
-            
             element = Element.objects.create(
                 project=project,
                 name=element_name,
                 locator_strategy=locator_strategy,
-                locator_value=value,
-                element_type=self._get_element_type(element_meta.get('tag', ''))
+                locator_value=primary['value'],
+                element_type=self._get_element_type(element_meta.get('tag', '')),
+                backup_locators=backup_locators,
             )
-            
-            logger.info(f"创建新元素成功: {element.name}, id={element.id}")
             return element
-            
+
         except Exception as e:
             logger.error(f"查找或创建元素失败: {str(e)}", exc_info=True)
             return None
+
+    def _merge_backup_locators(self, element, backup_locators):
+        """将新候选定位器合并进元素已有的 backup_locators（去重）。"""
+        existing = element.backup_locators or []
+        seen = {(b.get('strategy', '').lower(), b.get('value')) for b in existing if isinstance(b, dict)}
+        changed = False
+        for b in (backup_locators or []):
+            key = (b.get('strategy', '').lower(), b.get('value'))
+            if key not in seen:
+                existing.append({'strategy': b.get('strategy') or 'css', 'value': b.get('value')})
+                seen.add(key)
+                changed = True
+        if changed:
+            element.backup_locators = existing
+            element.save(update_fields=['backup_locators'])
     
     def _generate_element_name(self, event):
-        """生成元素名称"""
-        element_meta = event.get('element_meta', {})
-        text = element_meta.get('text', '')
-        text = text.strip() if text else ''
-        aria_label = element_meta.get('aria_label', '')
-        aria_label = aria_label.strip() if aria_label else ''
-        
-        if text:
-            return f'录制元素 - {text[:20]}'
-        elif aria_label:
-            return f'录制元素 - {aria_label[:20]}'
-        else:
-            return f'录制元素 - {event.get("event_type", "unknown")}'
+        """生成元素名称（优先用可辨识的定位属性，而非笼统的 event_type）"""
+        element_meta = event.get('element_meta', {}) or {}
+        candidates = [
+            element_meta.get('id'),
+            element_meta.get('name'),
+            element_meta.get('data_testid'),
+            element_meta.get('aria_label'),
+            (element_meta.get('text') or '').strip(),
+        ]
+        for c in candidates:
+            if c and str(c).strip():
+                return f'录制元素 - {str(c).strip()[:20]}'
+        tag = (element_meta.get('tag') or '').strip()
+        if tag:
+            return f'录制元素 - {tag.lower()}'
+        return f'录制元素 - {event.get("event_type", "unknown")}'
     
     def _get_element_type(self, tag):
         """根据标签获取元素类型"""
@@ -2935,62 +3075,114 @@ class RecordingViewSet(viewsets.GenericViewSet):
         return tag_map.get(str(tag).upper(), 'CONTAINER')
 
     def _build_locator_from_meta(self, element_meta):
-        """
-        根据element_meta尝试构造一个locator字典:
-        优先级: data-testid > id > aria-label > tag+class
-        """
+        """根据 element_meta 构造单个稳定定位器（不依赖动态 id）。"""
         if not element_meta:
             return None
-
-        # data-testid
-        data_testid = element_meta.get('data_testid') or element_meta.get('data-testid')
-        if data_testid:
-            return {
-                'strategy': 'css',
-                'value': f'[data-testid="{data_testid}"]'
-            }
-
-        # id
-        elem_id = element_meta.get('id')
-        if elem_id and ':' not in elem_id:
-            return {
-                'strategy': 'id',
-                'value': elem_id
-            }
-
-        # aria-label
-        aria_label = element_meta.get('aria_label') or element_meta.get('aria-label')
-        if aria_label:
-            return {
-                'strategy': 'css',
-                'value': f'[aria-label="{aria_label}"]'
-            }
-
-        # tag + class 列表
-        tag = element_meta.get('tag')
+        for attr in ('data_testid', 'data-testid', 'data_cy', 'data-cy',
+                     'data_test', 'data-test', 'data_qa', 'data-qa'):
+            v = element_meta.get(attr)
+            if v:
+                return {'strategy': 'css', 'value': f'[data-testid="{v}"]'}
+        name = element_meta.get('name')
+        if name:
+            return {'strategy': 'name', 'value': name}
+        aria = element_meta.get('aria_label') or element_meta.get('aria-label')
+        if aria:
+            return {'strategy': 'css', 'value': f'[aria-label="{aria}"]'}
+        role = element_meta.get('role')
+        if role:
+            return {'strategy': 'css', 'value': f'[role="{role}"]'}
+        title = element_meta.get('title')
+        if title:
+            return {'strategy': 'css', 'value': f'[title="{title}"]'}
+        tag = (element_meta.get('tag') or '').upper()
+        text = (element_meta.get('text') or '').strip()
         classes = element_meta.get('classes') or []
-        if tag:
-            selector = str(tag).lower()
-            if isinstance(classes, list) and classes:
-                safe_classes = [c for c in classes if c and ' ' not in c]
-                if safe_classes:
-                    selector += '.' + '.'.join(safe_classes)
-            return {
-                'strategy': 'css',
-                'value': selector
-            }
-
+        stable = [c for c in classes if c and ' ' not in c and self._is_stable_class(c)]
+        # 可见短文本：放宽到任意元素（EP 菜单标题/标签多为 div/li 包裹），
+        # 优先与稳定 class 组合成 class:has-text(锚定，最稳)，否则裸 text=
+        if text and len(text) <= 50 and stable and tag:
+            safe = text.replace('"', '\\"')
+            return {'strategy': 'css', 'value': tag.lower() + '.' + '.'.join(stable) + f':has-text("{safe}")'}
+        if text and len(text) <= 30:
+            return {'strategy': 'text', 'value': text}
+        if tag and stable:
+            return {'strategy': 'css', 'value': tag.lower() + '.' + '.'.join(stable)}
+        elem_id = element_meta.get('id')
+        if elem_id and not self._is_dynamic_id(elem_id) and ':' not in elem_id:
+            return {'strategy': 'id', 'value': elem_id}
         return None
+
+    def _build_candidates_from_meta(self, element_meta):
+        """根据 element_meta 构造有序候选定位链（框架无关、稳定优先）。"""
+        if not element_meta:
+            return []
+        out = []
+        seen = set()
+
+        def push(strategy, value):
+            if not value:
+                return
+            key = (str(strategy).lower(), value)
+            if key in seen:
+                return
+            seen.add(key)
+            out.append({'strategy': strategy, 'value': value})
+
+        for attr in ('data_testid', 'data-testid', 'data_cy', 'data-cy',
+                     'data_test', 'data-test', 'data_qa', 'data-qa'):
+            v = element_meta.get(attr)
+            if v:
+                push('css', f'[data-testid="{v}"]')
+                break
+        name = element_meta.get('name')
+        if name:
+            push('name', name)
+        aria = element_meta.get('aria_label') or element_meta.get('aria-label')
+        if aria:
+            push('css', f'[aria-label="{aria}"]')
+        role = element_meta.get('role')
+        if role:
+            push('css', f'[role="{role}"]')
+        title = element_meta.get('title')
+        if title:
+            push('css', f'[title="{title}"]')
+        tag = (element_meta.get('tag') or '').upper()
+        text = (element_meta.get('text') or '').strip()
+        classes = element_meta.get('classes') or []
+        stable = [c for c in classes if c and ' ' not in c and self._is_stable_class(c)]
+        # 可见短文本：放宽到任意元素，优先 class:has-text 锚定，再补裸 text=
+        if text and len(text) <= 50 and stable and tag:
+            safe = text.replace('"', '\\"')
+            push('css', tag.lower() + '.' + '.'.join(stable) + f':has-text("{safe}")')
+        if text and len(text) <= 30:
+            push('text', text)
+        # 稳定 class 单独作为候选（不含 nth-of-type 位置，抵抗 DOM 重排）
+        if stable:
+            push('css', tag.lower() + '.' + '.'.join(stable))
+        elem_id = element_meta.get('id')
+        if elem_id and not self._is_dynamic_id(elem_id) and ':' not in elem_id:
+            push('id', elem_id)
+        return out
+
+    def _is_stable_class(self, c):
+        """判断 class 是否稳定（对应前端 isStableClass）。"""
+        if not c:
+            return False
+        if re.match(r'^[0-9a-f]{6,}$', c, re.I):
+            return False
+        if re.search(r'\d{4,}', c):
+            return False
+        if re.match(r'^(el|vue|v|data-v|react|ng)-', c, re.I) and re.search(r'\d', c):
+            return False
+        return True
 
     def _is_dynamic_id(self, value: str) -> bool:
         """简单判断ID是否可能为动态ID：包含数字/长数字串/UUID样式等"""
         if not value:
             return False
-        # 任何数字
         has_digit = bool(re.search(r'\d', value))
-        # 长数字串
         long_number = bool(re.search(r'\d{4,}', value))
-        # UUID 形态
         uuid_like = bool(re.search(r'[0-9a-f]{8}-[0-9a-f]{4}', value, re.I))
         return has_digit or long_number or uuid_like
 
@@ -3039,7 +3231,7 @@ class AICaseViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         # 返回用户有权限的项目下的AI用例，以及没有关联项目的AI用例
@@ -3100,7 +3292,7 @@ class AIExecutionRecordViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         # 返回用户有权限的项目下的执行记录，以及没有关联项目的执行记录
@@ -3159,8 +3351,8 @@ class AIExecutionRecordViewSet(viewsets.ModelViewSet):
         project = None
         if project_id:
             try:
-                project = UiProject.objects.get(id=project_id)
-            except UiProject.DoesNotExist:
+                project = Project.objects.get(id=project_id)
+            except Project.DoesNotExist:
                 return Response({'error': '项目不存在'}, status=status.HTTP_404_NOT_FOUND)
 
         # 创建执行记录
@@ -3323,7 +3515,7 @@ class UiDashboardViewSet(viewsets.ViewSet):
         user = request.user
 
         # 获取用户可访问的项目ID列表
-        accessible_projects = UiProject.objects.filter(
+        accessible_projects = Project.objects.filter(
             models.Q(owner=user) | models.Q(members=user)
         ).distinct()
         project_ids = accessible_projects.values_list('id', flat=True)

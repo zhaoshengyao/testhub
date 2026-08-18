@@ -9,21 +9,66 @@
       <el-tag :type="statusTagType(detail.status)" size="large">
         {{ statusLabel(detail.status) }}
       </el-tag>
+      <el-button
+        v-if="detail.status === 'failed' || detail.status === 'created' || detail.status === 'completed'"
+        type="warning"
+        :loading="rerunning"
+        @click="handleRetry"
+      >
+        <el-icon><RefreshRight /></el-icon>
+        {{ $t('pipeline.rerun') }}
+      </el-button>
     </div>
 
-    <!-- 进度条 -->
-    <div class="progress-section" v-if="detail.status !== 'created'">
-      <el-progress
-        :percentage="detail.progress"
-        :status="progressStatus(detail.status)"
-        :stroke-width="12"
-        :text-inside="true"
-        style="margin-bottom: 20px"
-      />
-      <p class="stage-info" v-if="detail.current_stage">
-        {{ $t('pipeline.currentStage') }}：{{ detail.current_stage }}
-      </p>
+    <!-- 阶段步骤条 + 进度 + 健康状态 -->
+    <div class="progress-section" v-if="detail.status">
+      <el-steps :active="-1" align-center finish-status="success">
+        <el-step
+          v-for="(s, index) in visibleStages"
+          :key="s.key"
+          :title="s.label"
+          :status="stepStatusOf(index)"
+        >
+          <template #title>
+            <span :class="{ 'step-active': stepStatusOf(index) === 'process' }">
+              {{ s.label }}
+              <el-icon v-if="stepStatusOf(index) === 'process'" class="spin"><Loading /></el-icon>
+            </span>
+          </template>
+        </el-step>
+      </el-steps>
+
+      <div class="progress-row">
+        <el-progress
+          :percentage="detail.progress"
+          :status="progressStatus(detail.status)"
+          :stroke-width="12"
+          :text-inside="true"
+          class="progress-bar"
+        />
+        <span class="elapsed" v-if="elapsed">{{ $t('pipeline.elapsed', { time: elapsed }) }}</span>
+        <span class="elapsed" v-else-if="detail.status === 'created'">{{ $t('pipeline.queuedHint') }}</span>
+      </div>
+
+      <div class="health-banner" :class="healthBannerClass">
+        <span class="hb-item">Celery Worker：<b :class="health.worker ? 'ok' : 'bad'">{{ health.worker ? $t('pipeline.online') : $t('pipeline.offline') }}</b></span>
+        <span class="hb-item">Redis：<b :class="health.redis ? 'ok' : 'bad'">{{ health.redis ? $t('pipeline.connected') : $t('pipeline.disconnected') }}</b></span>
+        <span class="hb-warn" v-if="!health.worker">{{ $t('pipeline.workerOfflineWarning') }}</span>
+      </div>
     </div>
+
+    <!-- 运行日志面板 -->
+    <el-card shadow="hover" style="margin-bottom: 20px" v-if="detail.stage_logs && detail.stage_logs.length">
+      <template #header>
+        <span>{{ $t('pipeline.runLog') }}</span>
+      </template>
+      <div class="log-panel" ref="logPanelRef">
+        <div v-for="(log, i) in detail.stage_logs" :key="i" :class="['log-line', 'log-' + log.level]">
+          <span class="log-ts">[{{ log.ts }}]</span>
+          <span class="log-msg">{{ log.msg }}</span>
+        </div>
+      </div>
+    </el-card>
 
     <!-- 基本信息卡片 -->
     <el-card shadow="hover" style="margin-bottom: 20px">
@@ -47,63 +92,6 @@
         <el-descriptions-item :label="$t('pipeline.startedAt')">{{ formatDate(detail.started_at) }}</el-descriptions-item>
         <el-descriptions-item :label="$t('pipeline.completedAt')" v-if="detail.completed_at">{{ formatDate(detail.completed_at) }}</el-descriptions-item>
         <el-descriptions-item :label="$t('pipeline.createdBy')">{{ detail.created_by?.username || '-' }}</el-descriptions-item>
-      </el-descriptions>
-    </el-card>
-
-    <!-- 输入配置卡片 -->
-    <el-card shadow="hover" style="margin-bottom: 20px" v-if="detail.input_config">
-      <template #header>
-        <span>{{ $t('pipeline.inputConfig') }}</span>
-      </template>
-      <el-descriptions :column="1" border>
-        <el-descriptions-item label="需求来源">
-          <el-tag size="small">{{ detail.input_config.source === 'text' ? $t('pipeline.sourceText') : $t('pipeline.sourceAiRecognition') }}</el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item label="需求文本" v-if="detail.input_config.requirement_text">
-          <div class="text-content">{{ detail.input_config.requirement_text }}</div>
-        </el-descriptions-item>
-        <el-descriptions-item label="目标 URL" v-if="detail.input_config.target_url">
-          <el-link type="primary" :href="detail.input_config.target_url" target="_blank">{{ detail.input_config.target_url }}</el-link>
-        </el-descriptions-item>
-        <el-descriptions-item label="AI 指令" v-if="detail.input_config.ai_instruction">
-          <div class="text-content">{{ detail.input_config.ai_instruction }}</div>
-        </el-descriptions-item>
-      </el-descriptions>
-    </el-card>
-
-    <!-- 运行选项卡片 -->
-    <el-card shadow="hover" style="margin-bottom: 20px" v-if="detail.options">
-      <template #header>
-        <span>{{ $t('pipeline.options') }}</span>
-      </template>
-      <el-descriptions :column="1" border>
-        <el-descriptions-item label="自动评审">
-          <el-tag :type="detail.options.auto_review ? 'success' : 'info'" size="small">
-            {{ detail.options.auto_review ? '是' : '否' }}
-          </el-tag>
-        </el-descriptions-item>
-      </el-descriptions>
-    </el-card>
-
-    <!-- 执行产物卡片 -->
-    <el-card shadow="hover" style="margin-bottom: 20px" v-if="detail.artifacts && hasArtifacts">
-      <template #header>
-        <span>{{ $t('pipeline.artifacts') }}</span>
-      </template>
-      <el-descriptions :column="1" border>
-        <el-descriptions-item label="需求任务 ID" v-if="detail.artifacts.requirement_task_id">
-          {{ detail.artifacts.requirement_task_id }}
-        </el-descriptions-item>
-        <el-descriptions-item label="测试用例 IDs" v-if="detail.artifacts.testcase_ids?.length">
-          <div class="id-list">
-            <el-tag v-for="id in detail.artifacts.testcase_ids" :key="id" size="small" style="margin: 2px 4px">
-              {{ id }}
-            </el-tag>
-          </div>
-        </el-descriptions-item>
-        <el-descriptions-item label="评审 ID" v-if="detail.artifacts.review_id">
-          {{ detail.artifacts.review_id }}
-        </el-descriptions-item>
       </el-descriptions>
     </el-card>
 
@@ -144,6 +132,150 @@
       </el-button>
     </el-card>
 
+    <!-- 第四层：运行输入摘要卡（确认这次配对了没，已合并原输入配置/运行选项） -->
+    <el-card shadow="hover" style="margin-bottom: 20px" v-if="resolvedCfg">
+      <template #header>
+        <span>运行输入摘要</span>
+      </template>
+      <el-descriptions :column="1" border>
+        <el-descriptions-item label="需求来源">
+          <el-tag size="small" :type="resolvedCfg.source === 'text' ? 'primary' : 'warning'">
+            {{ resolvedCfg.source === 'text' ? '文本需求' : '原型识别' }}
+          </el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="需求文本" v-if="resolvedCfg.requirement_text">
+          <div class="text-content">{{ resolvedCfg.requirement_text }}</div>
+        </el-descriptions-item>
+        <el-descriptions-item label="目标 URL" v-if="resolvedCfg.target_url">
+          <el-link type="primary" :href="resolvedCfg.target_url" target="_blank">{{ resolvedCfg.target_url }}</el-link>
+        </el-descriptions-item>
+        <el-descriptions-item label="AI 指令" v-if="resolvedCfg.ai_instruction">
+          <div class="text-content">{{ resolvedCfg.ai_instruction }}</div>
+        </el-descriptions-item>
+        <el-descriptions-item label="自动评审">
+          <el-tag :type="resolvedCfg.auto_review ? 'success' : 'info'" size="small">
+            {{ resolvedCfg.auto_review ? '是' : '否' }}
+          </el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="UI 自动化">
+          <template v-if="resolvedCfg.ui_automation.enabled">
+            <el-tag type="success" size="small">已开启</el-tag>
+            <span class="cfg-pair">绑定项目：<b>{{ resolvedCfg.ui_automation.project_name || ('ID ' + resolvedCfg.ui_automation.project_id) }}</b></span>
+          </template>
+          <el-tag v-else type="info" size="small">未开启</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="接口扫描">
+          <template v-if="resolvedCfg.api_scan.enabled">
+            <el-tag type="success" size="small">已开启</el-tag>
+            <span class="cfg-pair">策略：<b>{{ resolvedCfg.api_scan.strategy }}</b></span>
+            <span class="cfg-pair">绑定项目：<b>{{ resolvedCfg.api_scan.project_name || ('ID ' + resolvedCfg.api_scan.project_id) }}</b></span>
+          </template>
+          <el-tag v-else type="info" size="small">未开启</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="Writer 模型">
+          <template v-if="writerModel">
+            <el-tag type="primary" size="small">{{ writerModel.model_name }}</el-tag>
+            <span class="muted">（端点：{{ writerModel.base_url_domain }}）</span>
+          </template>
+          <el-tag v-else type="warning" size="small">未记录</el-tag>
+        </el-descriptions-item>
+      </el-descriptions>
+    </el-card>
+
+    <!-- 第四层：需求分析结果卡（Markdown 渲染） -->
+    <el-card shadow="hover" style="margin-bottom: 20px" v-if="reqAnalysis">
+      <template #header>
+        <span>需求分析结果（AI 原始产出）</span>
+      </template>
+      <div class="md-content" v-html="renderMarkdown(reqAnalysis)"></div>
+    </el-card>
+
+    <!-- 第四层：产物内联预览卡（全部标题，展开看步骤，不跳模块） -->
+    <el-card shadow="hover" style="margin-bottom: 20px" v-if="preview && (preview.counts.functional || preview.counts.ui || preview.counts.api)">
+      <template #header>
+        <span>执行产物内联预览</span>
+      </template>
+      <el-collapse>
+        <el-collapse-item name="functional" v-if="preview.functional.length">
+          <template #title>功能用例（{{ preview.counts.functional }}）</template>
+          <el-table :data="preview.functional" max-height="360" size="small" row-key="id">
+            <el-table-column type="expand">
+              <template #default="{ row }">
+                <div class="steps-content">{{ row.steps || '（无步骤）' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="title" label="标题" min-width="240" show-overflow-tooltip />
+            <el-table-column prop="priority" label="优先级" width="90" />
+            <el-table-column prop="status" label="状态" width="100" />
+          </el-table>
+        </el-collapse-item>
+        <el-collapse-item name="ui" v-if="preview.ui.length">
+          <template #title>UI 用例（{{ preview.counts.ui }}）</template>
+          <el-table :data="preview.ui" max-height="360" size="small" row-key="id">
+            <el-table-column type="expand">
+              <template #default="{ row }">
+                <div class="steps-content">{{ row.description || '（无描述）' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="title" label="标题" min-width="240" show-overflow-tooltip />
+            <el-table-column prop="priority" label="优先级" width="90" />
+            <el-table-column prop="status" label="状态" width="100" />
+          </el-table>
+        </el-collapse-item>
+        <el-collapse-item name="api" v-if="preview.api.length">
+          <template #title>接口（{{ preview.counts.api }}）</template>
+          <el-table :data="preview.api" max-height="360" size="small" row-key="id">
+            <el-table-column prop="method" label="方法" width="90" />
+            <el-table-column prop="title" label="名称" min-width="200" show-overflow-tooltip />
+            <el-table-column prop="url" label="URL" min-width="280" show-overflow-tooltip />
+          </el-table>
+        </el-collapse-item>
+      </el-collapse>
+    </el-card>
+
+    <!-- 第四层：LLM Token 用量统计卡（始终展示，无数据时提示） -->
+    <el-card shadow="hover" style="margin-bottom: 20px">
+      <template #header>
+        <span>LLM Token 用量统计</span>
+      </template>
+      <template v-if="tokenUsage && tokenUsage.segments && tokenUsage.segments.length">
+        <el-table :data="tokenUsage.segments" size="small" border>
+          <el-table-column prop="label" label="调用位点" min-width="180" />
+          <el-table-column prop="model" label="模型" min-width="140">
+            <template #default="{ row }">{{ row.model || '（未知）' }}</template>
+          </el-table-column>
+          <el-table-column label="Prompt" width="110" align="right">
+            <template #default="{ row }">{{ fmtTokens(row.prompt_tokens) }}</template>
+          </el-table-column>
+          <el-table-column label="Completion" width="120" align="right">
+            <template #default="{ row }">{{ fmtTokens(row.completion_tokens) }}</template>
+          </el-table-column>
+          <el-table-column label="Total" width="130" align="right">
+            <template #default="{ row }">
+              <b>{{ fmtTokens(row.total_tokens) }}</b>
+              <span v-if="!row.total_tokens" class="muted">（未返回用量）</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="token-total" v-if="tokenUsage.totals">
+          合计：Prompt <b>{{ fmtTokens(tokenUsage.totals.prompt_tokens) }}</b> ·
+          Completion <b>{{ fmtTokens(tokenUsage.totals.completion_tokens) }}</b> ·
+          Total <b>{{ fmtTokens(tokenUsage.totals.total_tokens) }}</b>
+        </div>
+      </template>
+      <el-alert
+        v-else
+        type="info"
+        :closable="false"
+        :title="tokenUsage ? '本次运行未采集到 LLM Token 用量' : '本次运行无 Token 用量记录'"
+      >
+        <template #default>
+          可能原因：重跑复用了已完成的需求生成（未重新调用 LLM）、LLM provider 未返回 usage 字段，或运行记录创建于新统计功能上线前。
+          <span v-if="!tokenUsage">重启 Celery worker 并重新执行流水线后，本卡片将展示真实 Token 用量。</span>
+        </template>
+      </el-alert>
+    </el-card>
+
     <!-- 错误信息卡片 -->
     <el-card shadow="hover" style="margin-bottom: 20px" v-if="detail.error_message">
       <template #header>
@@ -157,11 +289,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { getPipelineRunDetail } from '@/api/pipeline'
+import { getPipelineRunDetail, retryPipelineRun, getPipelineHealth } from '@/api/pipeline'
 import { executeCollectionAndReport, getTestExecution } from '@/api/api-testing'
 import { safeOpenUrl } from '@/utils/safeOpen'
 
@@ -172,8 +304,95 @@ const { t } = useI18n()
 const detail = ref({})
 const loading = ref(false)
 const executing = ref(false)
+const rerunning = ref(false)
+const health = ref({ redis: false, worker: false })
+const elapsed = ref('')
+const logPanelRef = ref(null)
 let pollTimer = null
 let execPollTimer = null
+let healthTimer = null
+let elapsedTimer = null
+
+// ── 阶段步骤条（按本条 run 配置动态显隐条件步骤）──
+const ALL_STAGES = [
+  { key: 'analyzing', label: t('pipeline.stepAnalyze') },
+  { key: 'writing_cases', label: t('pipeline.stepWriteCases') },
+  { key: 'generating_ui_cases', label: t('pipeline.stepGenUi') },
+  { key: 'reviewing', label: t('pipeline.stepReview') },
+  { key: 'api_scanning', label: t('pipeline.stepScan') },
+  { key: 'api_importing', label: t('pipeline.stepImport') },
+  { key: 'api_analyzing', label: t('pipeline.stepAnalyzeApi') },
+]
+const API_STEP_KEYS = ['api_scanning', 'api_importing', 'api_analyzing']
+
+const visibleStages = computed(() => {
+  const cfg = detail.value.input_config || {}
+  const ui = cfg.ui_automation || {}
+  const scan = cfg.api_scan || {}
+  return ALL_STAGES.filter((s) => {
+    if (s.key === 'generating_ui_cases') return !!ui.enabled
+    if (API_STEP_KEYS.includes(s.key)) return !!scan.enabled
+    return true
+  })
+})
+
+function stepStatusOf(index) {
+  const st = detail.value.status
+  if (st === 'completed') return 'finish'
+  if (st === 'failed') {
+    const failIdx = visibleStages.value.findIndex((s) => s.key === detail.value.current_stage)
+    if (index < failIdx) return 'finish'
+    if (index === failIdx) return 'error'
+    return 'wait'
+  }
+  const cur = visibleStages.value.findIndex((s) => s.key === st)
+  if (index < cur) return 'finish'
+  if (index === cur) return 'process'
+  return 'wait'
+}
+
+const healthBannerClass = computed(() => (health.value.worker ? 'hb-ok' : 'hb-bad'))
+
+const isActiveStatus = (st) =>
+  ['created', 'analyzing', 'writing_cases', 'reviewing', 'api_scanning', 'api_importing', 'api_analyzing', 'generating_ui_cases'].includes(st)
+
+async function loadHealth() {
+  try {
+    const res = await getPipelineHealth()
+    health.value = res.data || res || { redis: false, worker: false }
+  } catch (e) {
+    health.value = { redis: false, worker: false }
+  }
+}
+
+function startHealthPolling() {
+  if (isActiveStatus(detail.value.status)) {
+    if (!healthTimer) healthTimer = setInterval(loadHealth, 10000)
+  } else if (healthTimer) {
+    clearInterval(healthTimer)
+    healthTimer = null
+  }
+}
+
+function tickElapsed() {
+  const st = detail.value.status
+  const start = detail.value.started_at
+  if (st === 'created' || st === 'completed' || st === 'failed' || !start) {
+    elapsed.value = ''
+    return
+  }
+  const sec = Math.max(0, Math.floor((Date.now() - new Date(start).getTime()) / 1000))
+  const m = String(Math.floor(sec / 60)).padStart(2, '0')
+  const s = String(sec % 60).padStart(2, '0')
+  elapsed.value = `${m}:${s}`
+}
+
+function scrollLogToBottom() {
+  nextTick(() => {
+    const el = logPanelRef.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
 
 const statusMap = {
   created: t('pipeline.statusCreated'),
@@ -183,6 +402,7 @@ const statusMap = {
   api_scanning: t('pipeline.statusApiScanning'),
   api_importing: t('pipeline.statusApiImporting'),
   api_analyzing: t('pipeline.statusApiAnalyzing'),
+  generating_ui_cases: t('pipeline.statusGeneratingUiCases'),
   completed: t('pipeline.statusCompleted'),
   failed: t('pipeline.statusFailed'),
 }
@@ -195,6 +415,7 @@ function statusTagType(status) {
   const map = {
     created: 'info', analyzing: 'warning', writing_cases: 'warning', reviewing: 'warning',
     api_scanning: 'warning', api_importing: 'warning', api_analyzing: 'warning',
+    generating_ui_cases: 'warning',
     completed: 'success', failed: 'danger',
   }
   return map[status] || 'info'
@@ -211,17 +432,188 @@ function formatDate(dateStr) {
   return new Date(dateStr).toLocaleString()
 }
 
-const hasArtifacts = computed(() => {
-  const a = detail.value.artifacts
-  return a && (a.requirement_task_id || (a.testcase_ids && a.testcase_ids.length) || a.review_id || a.api_collection_id)
-})
-
 const apiDeepLink = computed(() => {
   const a = detail.value.artifacts
   const scan = detail.value.input_config?.api_scan
   if (!a?.api_collection_id || !scan?.api_project_id) return ''
   return `/api-testing/interfaces?projectId=${scan.api_project_id}&collectionId=${a.api_collection_id}`
 })
+
+// ── 第四层：自包含字段（详情页不用来回跳模块）──
+const resolvedCfg = computed(() => detail.value.resolved_config || null)
+const reqAnalysis = computed(() => detail.value.requirement_analysis || '')
+const writerModel = computed(() => detail.value.writer_model || null)
+const preview = computed(() => detail.value.artifact_preview || null)
+const tokenUsage = computed(() => detail.value.token_usage || null)
+
+function fmtTokens(n) {
+  if (n == null) return '-'
+  return Number(n).toLocaleString()
+}
+
+// ── Markdown 渲染（复用项目 AssistantView 的转义防 XSS 思路，增强标题/列表/表格）──
+function renderMarkdown(md) {
+  if (!md) return ''
+  const esc = (s) =>
+    String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+
+  const inline = (text) => {
+    let t = esc(text)
+    t = t.replace(/`([^`]+)`/g, '<code class="md-inline-code">$1</code>')
+    t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    return t
+  }
+  const splitRow = (row) =>
+    row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim())
+
+  const lines = md.replace(/\r\n/g, '\n').split('\n')
+  let html = ''
+  let listType = null // 'ul' | 'ol'
+  const closeList = () => {
+    if (listType) {
+      html += `</${listType}>`
+      listType = null
+    }
+  }
+
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i]
+
+    // 代码块
+    const fence = line.match(/^```(\w*)\s*$/)
+    if (fence) {
+      closeList()
+      const buf = []
+      i++
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+        buf.push(lines[i])
+        i++
+      }
+      i++ // 跳过结束围栏
+      html += `<pre class="md-code"><code>${esc(buf.join('\n'))}</code></pre>`
+      continue
+    }
+
+    // 标题
+    const h = line.match(/^(#{1,4})\s+(.*)$/)
+    if (h) {
+      closeList()
+      const level = h[1].length
+      html += `<h${level} class="md-h md-h${level}">${inline(h[2])}</h${level}>`
+      i++
+      continue
+    }
+
+    // 表格（当前行含 | 且下一行是分隔行 |---|）
+    if (
+      line.includes('|') &&
+      i + 1 < lines.length &&
+      /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1]) &&
+      lines[i + 1].includes('-')
+    ) {
+      closeList()
+      const header = splitRow(line)
+      const aligns = splitRow(lines[i + 1]).map((c) => {
+        const t = c.trim()
+        if (t.startsWith(':') && t.endsWith(':')) return 'center'
+        if (t.endsWith(':')) return 'right'
+        if (t.startsWith(':')) return 'left'
+        return ''
+      })
+      i += 2
+      let tbody = ''
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+        const cells = splitRow(lines[i])
+        tbody +=
+          '<tr>' +
+          cells
+            .map((c, idx) => `<td${aligns[idx] ? ` style="text-align:${aligns[idx]}"` : ''}>${inline(c)}</td>`)
+            .join('') +
+          '</tr>'
+        i++
+      }
+      html +=
+        `<table class="md-table"><thead><tr>` +
+        header
+          .map((c, idx) => `<th${aligns[idx] ? ` style="text-align:${aligns[idx]}"` : ''}>${inline(c)}</th>`)
+          .join('') +
+        `</tr></thead><tbody>${tbody}</tbody></table>`
+      continue
+    }
+
+    // 无序列表
+    const ul = line.match(/^\s*[-*]\s+(.*)$/)
+    if (ul) {
+      if (listType !== 'ul') {
+        closeList()
+        html += '<ul class="md-ul">'
+        listType = 'ul'
+      }
+      html += `<li>${inline(ul[1])}</li>`
+      i++
+      continue
+    }
+
+    // 有序列表
+    const ol = line.match(/^\s*\d+\.\s+(.*)$/)
+    if (ol) {
+      if (listType !== 'ol') {
+        closeList()
+        html += '<ol class="md-ol">'
+        listType = 'ol'
+      }
+      html += `<li>${inline(ol[1])}</li>`
+      i++
+      continue
+    }
+
+    // 分割线
+    if (/^\s*---\s*$/.test(line)) {
+      closeList()
+      html += '<hr class="md-hr">'
+      i++
+      continue
+    }
+
+    // 引用（连续 > 行合并为一个 blockquote，避免多行引用断开成多个块）
+    const bq = line.match(/^>\s?(.*)$/)
+    if (bq) {
+      closeList()
+      const buf = [bq[1]]
+      i++
+      while (i < lines.length) {
+        const m = lines[i].match(/^>\s?(.*)$/)
+        if (!m) break
+        buf.push(m[1])
+        i++
+      }
+      const inner = buf.map((t) => inline(t)).join('<br>')
+      html += `<blockquote class="md-quote">${inner}</blockquote>`
+      continue
+    }
+
+    // 空行
+    if (line.trim() === '') {
+      closeList()
+      i++
+      continue
+    }
+
+    // 段落
+    closeList()
+    html += `<p class="md-p">${inline(line)}</p>`
+    i++
+  }
+  closeList()
+  return html
+}
 
 async function runAndReport() {
   const collectionId = detail.value.artifacts?.api_collection_id
@@ -283,8 +675,14 @@ function stopExecPolling() {
 
 async function loadDetail() {
   loading.value = true
+  const id = route.params.id
+  console.log('[PipelineDetail] route.path=', route.path, 'route.params=', route.params, 'id=', id)
+  if (!id) {
+    ElMessage.error(t('pipeline.detailIdMissing'))
+    loading.value = false
+    return
+  }
   try {
-    const id = route.params.id
     const res = await getPipelineRunDetail(id)
     detail.value = res.data || res
   } catch (e) {
@@ -296,7 +694,7 @@ async function loadDetail() {
 // 自动轮询：如果流水线还在运行中，每5秒刷新一次
 function startPolling() {
   const status = detail.value.status
-  if (['created', 'analyzing', 'writing_cases', 'reviewing', 'api_scanning', 'api_importing', 'api_analyzing'].includes(status)) {
+  if (['created', 'analyzing', 'writing_cases', 'reviewing', 'api_scanning', 'api_importing', 'api_analyzing', 'generating_ui_cases'].includes(status)) {
     pollTimer = setInterval(() => {
       loadDetail()
     }, 5000)
@@ -313,6 +711,10 @@ function stopPolling() {
 onMounted(async () => {
   await loadDetail()
   startPolling()
+  loadHealth()
+  startHealthPolling()
+  tickElapsed()
+  elapsedTimer = setInterval(tickElapsed, 1000)
 })
 
 // 同路由不同记录跳转时重新加载详情
@@ -320,17 +722,63 @@ watch(() => route.params.id, () => {
   loadDetail()
 })
 
+// 运行日志增长时自动滚到底部
+watch(() => detail.value.stage_logs, scrollLogToBottom, { deep: true })
+
 onUnmounted(() => {
   stopPolling()
   stopExecPolling()
+  if (healthTimer) {
+    clearInterval(healthTimer)
+    healthTimer = null
+  }
+  if (elapsedTimer) {
+    clearInterval(elapsedTimer)
+    elapsedTimer = null
+  }
 })
+
+async function handleRetry() {
+  if (!detail.value || !detail.value.id) {
+    ElMessage.error(t('pipeline.detailIdMissing'))
+    return
+  }
+  try {
+    const confirmMsg = detail.value.status === 'completed'
+      ? t('pipeline.rerunConfirmCompleted')
+      : t('pipeline.rerunConfirm')
+    await ElMessageBox.confirm(confirmMsg, t('common.tips'), {
+      confirmButtonText: t('common.confirm'),
+      cancelButtonText: t('common.cancel'),
+      type: 'warning',
+    })
+  } catch (e) {
+    return
+  }
+  rerunning.value = true
+  try {
+    await retryPipelineRun(detail.value.id)
+    ElMessage.success(t('pipeline.rerunSuccess'))
+    await loadDetail()
+    startPolling() // 重新运行后恢复进度轮询
+  } catch (e) {
+    const msg = e?.response?.data?.detail || ''
+    if (msg) {
+      ElMessage.error(msg)
+    } else {
+      ElMessage.error(t('pipeline.rerunFailed'))
+    }
+  }
+  rerunning.value = false
+}
 
 // 当状态变化时，停止或重新启动轮询
 watch(() => detail.value.status, (newStatus) => {
   stopPolling()
-  if (['created', 'analyzing', 'writing_cases', 'reviewing', 'api_scanning', 'api_importing', 'api_analyzing'].includes(newStatus)) {
+  if (isActiveStatus(newStatus)) {
     startPolling()
   }
+  startHealthPolling()
 })
 </script>
 
@@ -341,5 +789,52 @@ watch(() => detail.value.status, (newStatus) => {
 .stage-info { color: #909399; font-size: 14px; }
 .text-content { white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow-y: auto; }
 .error-content { color: #f56c6c; white-space: pre-wrap; word-break: break-all; }
-.id-list { display: flex; flex-wrap: wrap; }
+
+/* 第四层：自包含卡片样式 */
+.md-content { max-height: 520px; overflow-y: auto; background: #fafafa; border: 1px solid #ebeef5; border-radius: 6px; padding: 16px 20px; font-size: 13px; line-height: 1.7; color: #303133; word-break: break-word; }
+.md-content .md-h { margin: 14px 0 8px; font-weight: 600; color: #1f2d3d; line-height: 1.4; }
+.md-content .md-h:first-child { margin-top: 0; }
+.md-content .md-h1 { font-size: 19px; border-bottom: 1px solid #ebeef5; padding-bottom: 6px; }
+.md-content .md-h2 { font-size: 16px; border-bottom: 1px solid #ebeef5; padding-bottom: 5px; }
+.md-content .md-h3 { font-size: 14px; }
+.md-content .md-h4 { font-size: 13px; color: #606266; }
+.md-content .md-p { margin: 8px 0; }
+.md-content .md-ul, .md-content .md-ol { margin: 8px 0; padding-left: 24px; }
+.md-content .md-ul li, .md-content .md-ol li { margin: 4px 0; }
+.md-content .md-code { background: #2d2d2d; color: #f8f8f2; border-radius: 6px; padding: 12px 14px; overflow-x: auto; font-size: 12.5px; line-height: 1.6; margin: 10px 0; }
+.md-content .md-code code { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; white-space: pre; }
+.md-content .md-inline-code { background: #eef0f3; color: #c7254e; border-radius: 3px; padding: 1px 5px; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 12px; }
+.md-content .md-table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 12.5px; }
+.md-content .md-table th, .md-content .md-table td { border: 1px solid #ebeef5; padding: 6px 10px; text-align: left; }
+.md-content .md-table th { background: #f5f7fa; font-weight: 600; color: #1f2d3d; }
+.md-content .md-table tr:nth-child(even) td { background: #fcfcfd; }
+.md-content .md-quote { border-left: 3px solid #dcdfe6; margin: 10px 0; padding: 4px 14px; color: #606266; background: #f5f7fa; }
+.md-content .md-hr { border: none; border-top: 1px solid #ebeef5; margin: 14px 0; }
+.md-content a { color: #409eff; text-decoration: none; }
+.md-content a:hover { text-decoration: underline; }
+.steps-content { white-space: pre-wrap; word-break: break-all; padding: 8px 12px; background: #f5f7fa; border-radius: 4px; font-size: 13px; line-height: 1.6; }
+.cfg-pair { margin: 0 12px; }
+.muted { color: #909399; font-size: 12px; }
+.token-total { margin-top: 12px; text-align: right; font-size: 13px; color: #606266; }
+
+.progress-row { display: flex; align-items: center; gap: 16px; margin: 10px 0 4px; }
+.progress-bar { flex: 1; }
+.elapsed { color: #909399; font-size: 13px; white-space: nowrap; }
+.step-active { color: #409eff; font-weight: 600; }
+.spin { animation: spin 1s linear infinite; vertical-align: middle; }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+.health-banner { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin-top: 12px; padding: 8px 12px; border-radius: 6px; font-size: 13px; }
+.hb-ok { background: #f0f9eb; color: #67c23a; }
+.hb-bad { background: #fef0f0; color: #f56c6c; }
+.hb-item b.ok { color: #67c23a; }
+.hb-item b.bad { color: #f56c6c; }
+.hb-warn { color: #e6a23c; font-weight: 600; }
+
+.log-panel { background: #1e1e1e; color: #d4d4d4; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.6; padding: 12px; border-radius: 6px; max-height: 320px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+.log-line { margin-bottom: 2px; }
+.log-ts { color: #6a9955; margin-right: 6px; }
+.log-info .log-msg { color: #d4d4d4; }
+.log-success .log-msg { color: #4ec9b0; }
+.log-error .log-msg { color: #f56c6c; }
 </style>

@@ -3,7 +3,7 @@
     <div class="page-header">
       <h1 class="page-title">{{ $t('uiAutomation.execution.title') }}</h1>
       <el-select v-model="projectId" :placeholder="$t('uiAutomation.common.selectProject')" style="width: 200px; margin-right: 15px" @change="onProjectChange">
-        <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
+        <ProjectOptions :projects="projects" />
       </el-select>
     </div>
 
@@ -266,6 +266,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, View, WarningFilled, Refresh } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import {
   getTestCaseExecutions,
   getUiProjects,

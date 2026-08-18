@@ -48,7 +48,8 @@ export default {
     failed: '失败',
     extract: '提取',
     import: '导入',
-    export: '导出'
+    export: '导出',
+    copyText: '复制文本'
   },
 
   // 仪表板
@@ -373,6 +374,16 @@ export default {
     enabled: '启用',
     assertionCount: '{n} 个',
     assertions: '断言',
+    assertion: '断言',
+    noAssertions: '暂无断言配置',
+    editAssertion: '编辑断言',
+    addAssertion: '添加断言',
+    assertionName: '断言名称',
+    assertionType: '断言类型',
+    expectedValue: '期望值',
+    expectedHeaderValue: '期望响应头值',
+    noEnvironment: '无环境',
+    confirmRemove: '确认移除',
     extractorCount: '{n} 个',
     extractors: '提取器',
     noExtractors: '未配置提取器',
@@ -382,6 +393,18 @@ export default {
     extractorName: '提取器名称',
     extractorType: '提取类型',
     extractorSource: '提取来源',
+    extractorTypes: {
+      jsonPath: 'JSONPath',
+      header: '响应头',
+      statusCode: '状态码',
+      regex: '正则'
+    },
+    extractorSources: {
+      bodyJson: 'Body JSON',
+      bodyText: 'Body 文本',
+      header: '响应头',
+      statusCode: '状态码'
+    },
     targetVariable: '目标变量',
     expression: '表达式',
     defaultValue: '默认值',
@@ -779,6 +802,7 @@ export default {
         datetime: '时间日期',
         crontab: 'Crontab',
         uncategorized: '未分类',
+        randomString: '随机字符串',
         // 中文分类名称映射（用于API返回的中文分类名称）
         '随机数': '随机数',
         '测试数据': '测试数据',
@@ -933,7 +957,12 @@ export default {
       taskUpdated: '更新任务成功',
       taskDeleted: '删除任务成功',
       taskPaused: '任务已暂停',
-      taskActivated: '任务已激活'
+      taskActivated: '任务已激活',
+      addSuccess: '添加成功',
+      removeSuccess: '移除成功',
+      suiteCreated: '测试套件创建成功',
+      suiteUpdated: '测试套件更新成功',
+      updateSuccess: '更新成功'
     },
     error: {
       loadFailed: '加载失败',
@@ -977,7 +1006,13 @@ export default {
       executionLogsFailed: '加载执行日志失败',
       batchDeleteFailed: '批量删除失败',
       formatFailed: '格式化失败',
-      requestFailed: '请求发送失败'
+      requestFailed: '请求发送失败',
+      addFailed: '添加失败',
+      executeSuite: '执行测试套件失败',
+      loadExecutionHistory: '加载执行历史失败',
+      loadRequestTree: '加载请求树失败',
+      refreshSuiteFailed: '刷新测试套件失败',
+      removeFailed: '移除失败'
     },
     warning: {
       pleaseConnect: '请先建立WebSocket连接',
@@ -987,7 +1022,8 @@ export default {
       pleaseSelectEnvironment: '请选择环境',
       pleaseSelectProject: '请先选择一个项目',
       pleaseCreateCollection: '请先创建一个集合',
-      websocketNotInSuite: 'WebSocket项目不支持测试套件功能'
+      websocketNotInSuite: 'WebSocket项目不支持测试套件功能',
+      selectAtLeastOneRequest: '请至少选择一个请求'
     },
     info: {
       websocketClosed: 'WebSocket连接已关闭',

@@ -47,7 +47,8 @@ class PipelineRunModelTests(TestCase):
     def test_status_choices(self):
         from apps.pipeline.models import PipelineRun
         valid_statuses = [
-            'created', 'analyzing', 'writing_cases', 'reviewing',
+            'created', 'analyzing', 'writing_cases', 'generating_ui_cases',
+            'reviewing',
             'api_scanning', 'api_importing', 'api_analyzing',
             'completed', 'failed',
         ]
@@ -64,6 +65,25 @@ class PipelineRunModelTests(TestCase):
             created_by=self.user,
         )
         self.assertEqual(str(run), '我的流水线 [created]')
+
+    def test_append_stage_log_persist_and_cap(self):
+        """append_stage_log 只改内存，需靠后续 save 落库；且上限 200 裁剪"""
+        from apps.pipeline.models import PipelineRun
+        from apps.pipeline.services import append_stage_log
+        run = PipelineRun.objects.create(name='日志测试', project=self.project, created_by=self.user)
+        append_stage_log(run, '开始需求分析', 'info')
+        run.save()
+        run.refresh_from_db()
+        self.assertEqual(len(run.stage_logs), 1)
+        self.assertEqual(run.stage_logs[0]['msg'], '开始需求分析')
+        self.assertEqual(run.stage_logs[0]['level'], 'info')
+        # 上限裁剪
+        for i in range(205):
+            append_stage_log(run, f'log {i}')
+        run.save()
+        run.refresh_from_db()
+        self.assertLessEqual(len(run.stage_logs), 200)
+        self.assertEqual(run.stage_logs[-1]['msg'], 'log 204')
 
     def test_artifacts_default(self):
         from apps.pipeline.models import PipelineRun
@@ -179,6 +199,212 @@ class PipelineRunViewSetTests(TestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data['name'], '详情测试')
 
+    def test_create_with_ui_automation(self):
+        """启用 UI 自动化用例生成，应写入 input_config.ui_automation"""
+        from apps.projects.models import Project
+        ui_project = Project.objects.create(name='UI项目', owner=self.user)
+        resp = self.client.post('/api/pipeline/runs/', {
+            'name': 'UI 流水线',
+            'project_id': self.project.id,
+            'source': 'text',
+            'requirement_text': '测试 UI 功能',
+            'ui_automation': {'enabled': True, 'ui_project_id': ui_project.id},
+        }, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data['input_config']['ui_automation'], {
+            'enabled': True, 'ui_project_id': ui_project.id,
+        })
+
+    def test_create_ui_automation_missing_project(self):
+        """UI 启用但缺 ui_project_id → 400"""
+        resp = self.client.post('/api/pipeline/runs/', {
+            'name': 'UI 流水线',
+            'project_id': self.project.id,
+            'source': 'text',
+            'requirement_text': '测试',
+            'ui_automation': {'enabled': True},
+        }, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_create_ui_automation_unowned_project_forbidden(self):
+        """UI 项目非当前用户可访问 → 400"""
+        from apps.projects.models import Project
+        other = User.objects.create_user(username='pl_ui_other', password='pass')
+        ui_project = Project.objects.create(name='他人UI项目', owner=other)
+        resp = self.client.post('/api/pipeline/runs/', {
+            'name': 'UI 流水线',
+            'project_id': self.project.id,
+            'source': 'text',
+            'requirement_text': '测试',
+            'ui_automation': {'enabled': True, 'ui_project_id': ui_project.id},
+        }, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_retry_failed_pipeline_run(self):
+        """重新运行失败流水线：状态重置为 created、清空错误与进度、重新派发"""
+        from apps.pipeline.models import PipelineRun
+        run = PipelineRun.objects.create(
+            name='失败流水线',
+            project=self.project,
+            created_by=self.user,
+            source='text',
+            input_config={'requirement_text': '登录功能'},
+            status='failed',
+            current_stage='需求分析中',
+            progress=10,
+            error_message='前置条件缺失：没有激活的 writer 模型配置',
+        )
+        resp = self.client.post(f'/api/pipeline/runs/{run.id}/retry/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['status'], 'created')
+        self.assertEqual(resp.data['progress'], 0)
+        self.assertEqual(resp.data['error_message'], '')
+        self.assertEqual(resp.data['current_stage'], '')
+
+    def test_retry_clears_stage_logs(self):
+        """重跑应清空上一次的运行时间线与开始时间（保留 artifacts 做幂等续跑）"""
+        from apps.pipeline.models import PipelineRun
+        from unittest import mock
+        run = PipelineRun.objects.create(
+            name='失败流水线',
+            project=self.project,
+            created_by=self.user,
+            source='text',
+            input_config={'requirement_text': '登录功能'},
+            status='failed',
+            current_stage='需求分析中',
+            progress=10,
+            error_message='前置条件缺失',
+            stage_logs=[
+                {'ts': '10:00:00', 'level': 'info', 'msg': '上次的日志'},
+                {'ts': '10:00:05', 'level': 'error', 'msg': '上次的失败'},
+            ],
+        )
+        with mock.patch('apps.pipeline.views.run_pipeline_phase1.delay') as m_delay:
+            resp = self.client.post(f'/api/pipeline/runs/{run.id}/retry/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['stage_logs'], [])
+        m_delay.assert_called_once()
+        run.refresh_from_db()
+        self.assertEqual(run.stage_logs, [])
+        self.assertIsNone(run.started_at)
+
+    def test_health_endpoint(self):
+        """health 接口返回 {redis, worker} 布尔结构，且不因 broker 异常而 500"""
+        resp = self.client.get('/api/pipeline/runs/health/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn('redis', resp.data)
+        self.assertIn('worker', resp.data)
+        self.assertIsInstance(resp.data['redis'], bool)
+        self.assertIsInstance(resp.data['worker'], bool)
+
+    def test_retry_running_pipeline_rejected(self):
+        """运行中的流水线不允许重新运行 → 400"""
+        from apps.pipeline.models import PipelineRun
+        run = PipelineRun.objects.create(
+            name='运行中流水线',
+            project=self.project,
+            created_by=self.user,
+            source='text',
+            input_config={'requirement_text': '登录功能'},
+            status='analyzing',
+        )
+        resp = self.client.post(f'/api/pipeline/runs/{run.id}/retry/')
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        # 状态不应被改变
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'analyzing')
+
+    def test_retry_completed_pipeline_clears_artifacts(self):
+        """选项 C：已完成的流水线允许重新运行，且上一轮真实产物被清空后从零重跑。
+
+        - 重跑返回 200，状态重置为 created、artifacts 清空；
+        - 上一轮写入的功能用例 / 自动评审 / 接口集合 / 需求生成任务等真实 DB 记录被精准删除。
+        """
+        from apps.pipeline.models import PipelineRun
+        from apps.testcases.models import TestCase, TestCaseStep
+        from apps.reviews.models import TestCaseReview
+        from apps.requirement_analysis.models import TestCaseGenerationTask
+        from apps.api_testing.models import ApiCollection
+        from unittest import mock
+
+        # 构造上一轮已落库的真实产物
+        task = TestCaseGenerationTask.objects.create(
+            task_id='T-OLD-001', project=self.project, title='已完成流水线',
+            created_by=self.user, status='completed', final_test_cases='x',
+        )
+        tc1 = TestCase.objects.create(
+            project=self.project, author=self.user, title='TC1',
+            description='', steps='', expected_result='',
+            priority='medium', test_type='functional', status='draft',
+        )
+        TestCaseStep.objects.create(testcase=tc1, step_number=1, action='步骤1')
+        tc2 = TestCase.objects.create(
+            project=self.project, author=self.user, title='TC2',
+            description='', steps='', expected_result='',
+            priority='high', test_type='functional', status='draft',
+        )
+        review = TestCaseReview.objects.create(
+            title='旧评审', creator=self.user, status='approved',
+        )
+        review.testcases.add(tc1, tc2)
+        collection = ApiCollection.objects.create(
+            name='旧接口集合', project=self.project,
+        )
+
+        run = PipelineRun.objects.create(
+            name='已完成流水线',
+            project=self.project,
+            created_by=self.user,
+            source='text',
+            input_config={'requirement_text': '登录功能'},
+            status='completed',
+            progress=100,
+            artifacts={
+                'requirement_task_id': 'T-OLD-001',
+                'testcase_ids': [tc1.id, tc2.id],
+                'review_id': review.id,
+                'api_collection_id': collection.id,
+            },
+        )
+
+        with mock.patch('apps.pipeline.views.run_pipeline_phase1.delay') as m_delay:
+            resp = self.client.post(f'/api/pipeline/runs/{run.id}/retry/')
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['status'], 'created')
+        self.assertEqual(resp.data['progress'], 0)
+        self.assertEqual(resp.data['artifacts'], {})
+
+        # 真实 DB 记录应被精准删除（仅本运行产物，不影响其它数据）
+        self.assertEqual(TestCaseGenerationTask.objects.filter(task_id='T-OLD-001').count(), 0)
+        self.assertEqual(TestCase.objects.filter(id__in=[tc1.id, tc2.id]).count(), 0)
+        self.assertEqual(TestCaseStep.objects.filter(testcase_id__in=[tc1.id, tc2.id]).count(), 0)
+        self.assertEqual(TestCaseReview.objects.filter(id=review.id).count(), 0)
+        self.assertEqual(ApiCollection.objects.filter(id=collection.id).count(), 0)
+        m_delay.assert_called_once()
+
+    def test_retry_completed_pipeline_no_artifacts_is_safe(self):
+        """已完成的流水线即使没有产物引用，重跑也不报错（幂等、无记录可删）"""
+        from apps.pipeline.models import PipelineRun
+        from unittest import mock
+
+        run = PipelineRun.objects.create(
+            name='空产物已完成',
+            project=self.project,
+            created_by=self.user,
+            source='text',
+            input_config={'requirement_text': '登录功能'},
+            status='completed',
+            progress=100,
+            artifacts={},
+        )
+        with mock.patch('apps.pipeline.views.run_pipeline_phase1.delay') as m_delay:
+            resp = self.client.post(f'/api/pipeline/runs/{run.id}/retry/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['artifacts'], {})
+        m_delay.assert_called_once()
+
 
 # ──────────────────────────────────────────────
 # services 测试（mock 生成）
@@ -255,6 +481,113 @@ class Phase1ServiceTests(TestCase):
         from apps.reviews.models import ReviewAssignment
         assignments = ReviewAssignment.objects.filter(review=review)
         self.assertTrue(all(a.status == 'approved' for a in assignments))
+
+    def test_adopt_to_ui_cases(self):
+        """方案A：功能用例轻量映射为 UI 自动化草稿用例（单用例→单 UI 用例，含启发式 action_type）"""
+        from apps.requirement_analysis.models import TestCaseGenerationTask
+        from apps.ui_automation.models import TestCase as UiTestCase, TestCaseStep as UiTestCaseStep
+        from apps.pipeline.services import _adopt_to_ui_cases
+
+        task = TestCaseGenerationTask.objects.create(
+            task_id='ui-task-001',
+            project=self.project,
+            title='UI 映射任务',
+            created_by=self.user,
+            status='completed',
+            final_test_cases=(
+                "测试用例: 登录功能\n"
+                "前置条件: 已注册用户\n"
+                "测试步骤: 1. 输入账号 admin 然后点击登录按钮\n"
+                "预期结果: 登录成功\n"
+                "优先级: 高\n"
+            ),
+        )
+        ui_ids = _adopt_to_ui_cases(task, self.project, self.user)
+        self.assertEqual(len(ui_ids), 1)
+
+        ui_tc = UiTestCase.objects.get(id=ui_ids[0])
+        self.assertEqual(ui_tc.name, '登录功能')
+        self.assertEqual(ui_tc.project_id, self.project.id)
+        self.assertEqual(ui_tc.status, 'draft')
+        self.assertEqual(ui_tc.priority, 'high')
+
+        # 解析器对单用例单步骤行的真实行为：整段步骤作为 1 个步骤
+        steps = UiTestCaseStep.objects.filter(test_case=ui_tc).order_by('step_number')
+        self.assertEqual(steps.count(), 1)
+        # 启发式：包含「输入」→ fill
+        self.assertEqual(steps[0].action_type, 'fill')
+        self.assertEqual(steps[0].description, '输入账号 admin 然后点击登录按钮')
+
+    def test_adopt_to_ui_cases_action_type_heuristics(self):
+        """不同动作关键词应映射到不同 action_type（断言/点击/等待/悬停等）"""
+        from apps.requirement_analysis.models import TestCaseGenerationTask
+        from apps.ui_automation.models import TestCaseStep as UiTestCaseStep
+        from apps.pipeline.services import _adopt_to_ui_cases
+
+        cases = [
+            ("验证登录成功", "assert"),
+            ("点击提交按钮", "click"),
+            ("等待加载完成", "wait"),
+            ("悬停用户菜单", "hover"),
+        ]
+        for idx, (step_text, expected_type) in enumerate(cases):
+            task = TestCaseGenerationTask.objects.create(
+                task_id=f'ui-heur-{idx}',
+                project=self.project,
+                title=f'用例{idx}',
+                created_by=self.user,
+                status='completed',
+                final_test_cases=(
+                    f"测试用例: 用例{idx}\n"
+                    f"测试步骤: 1. {step_text}\n"
+                    f"优先级: 中\n"
+                ),
+            )
+            ui_ids = _adopt_to_ui_cases(task, self.project, self.user)
+            self.assertEqual(len(ui_ids), 1, msg=f'case {idx}')
+            step = UiTestCaseStep.objects.get(test_case_id=ui_ids[0])
+            self.assertEqual(step.action_type, expected_type, msg=f'case {idx}: {step_text}')
+
+    def test_adopt_to_ui_cases_critical_collapses_to_high(self):
+        """critical 优先级收敛为 high（UI 模型无 critical）"""
+        from apps.requirement_analysis.models import TestCaseGenerationTask
+        from apps.ui_automation.models import TestCase as UiTestCase
+        from apps.pipeline.services import _adopt_to_ui_cases
+
+        task = TestCaseGenerationTask.objects.create(
+            task_id='ui-task-crit',
+            project=self.project,
+            title='critical 用例',
+            created_by=self.user,
+            status='completed',
+            final_test_cases=(
+                "测试用例: 核心交易\n"
+                "测试步骤: 1. 点击下单按钮\n"
+                "预期结果: 下单成功\n"
+                "优先级: P0\n"
+            ),
+        )
+        ui_ids = _adopt_to_ui_cases(task, self.project, self.user)
+        ui_tc = UiTestCase.objects.get(id=ui_ids[0])
+        self.assertEqual(ui_tc.priority, 'high')
+
+    def test_adopt_to_ui_cases_empty(self):
+        """无用例时返回空列表，不建草稿"""
+        from apps.requirement_analysis.models import TestCaseGenerationTask
+        from apps.ui_automation.models import TestCase as UiTestCase
+        from apps.pipeline.services import _adopt_to_ui_cases
+
+        task = TestCaseGenerationTask.objects.create(
+            task_id='ui-task-empty',
+            project=self.project,
+            title='空用例',
+            created_by=self.user,
+            status='completed',
+            final_test_cases='',
+        )
+        ui_ids = _adopt_to_ui_cases(task, self.project, self.user)
+        self.assertEqual(ui_ids, [])
+        self.assertEqual(UiTestCase.objects.filter(name='空用例').count(), 0)
 
 
 # ──────────────────────────────────────────────

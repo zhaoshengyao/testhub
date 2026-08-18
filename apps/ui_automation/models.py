@@ -10,35 +10,6 @@ logger = logging.getLogger(__name__)
 User = get_user_model()
 
 
-class UiProject(models.Model):
-    """UI自动化测试项目模型"""
-    STATUS_CHOICES = [
-        ('NOT_STARTED', '未开始'),
-        ('IN_PROGRESS', '进行中'),
-        ('COMPLETED', '已结束'),
-    ]
-
-    name = models.CharField(max_length=200, verbose_name='项目名称')
-    description = models.TextField(blank=True, verbose_name='项目描述')
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, verbose_name='项目状态', default='IN_PROGRESS')
-    base_url = models.URLField(verbose_name='基础URL')
-    start_date = models.DateField(null=True, blank=True, verbose_name='开始日期')
-    end_date = models.DateField(null=True, blank=True, verbose_name='结束日期')
-    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='owned_ui_projects', verbose_name='负责人')
-    members = models.ManyToManyField(User, blank=True, related_name='ui_projects', verbose_name='团队成员')
-    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
-    updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
-
-    class Meta:
-        db_table = 'ui_projects'
-        verbose_name = 'UI自动化项目'
-        verbose_name_plural = 'UI自动化项目'
-        ordering = ['-created_at']
-
-    def __str__(self):
-        return self.name
-
-
 class LocatorStrategy(models.Model):
     """元素定位策略模型"""
     name = models.CharField(max_length=50, verbose_name='策略名称')
@@ -57,7 +28,7 @@ class ElementGroup(models.Model):
     """元素分组模型"""
     name = models.CharField(max_length=200, verbose_name='分组名称')
     description = models.TextField(blank=True, verbose_name='分组描述')
-    project = models.ForeignKey(UiProject, on_delete=models.CASCADE, related_name='element_groups', verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='ui_element_groups', verbose_name='所属项目')
     parent_group = models.ForeignKey('self', on_delete=models.CASCADE, null=True, blank=True, verbose_name='父分组')
     order = models.IntegerField(default=0, verbose_name='排序')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
@@ -97,7 +68,7 @@ class Element(models.Model):
         ('PENDING', '待验证'),
     ]
 
-    project = models.ForeignKey(UiProject, on_delete=models.CASCADE, related_name='elements', verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='ui_elements', verbose_name='所属项目')
     group = models.ForeignKey(ElementGroup, on_delete=models.SET_NULL, null=True, blank=True, related_name='elements', verbose_name='所属分组')
     name = models.CharField(max_length=200, verbose_name='元素名称')
     description = models.TextField(blank=True, verbose_name='元素描述')
@@ -195,7 +166,7 @@ class TestScript(models.Model):
         ('selenium', 'Selenium'),
     ]
 
-    project = models.ForeignKey(UiProject, on_delete=models.CASCADE, related_name='test_scripts', verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='ui_test_scripts', verbose_name='所属项目')
     name = models.CharField(max_length=200, verbose_name='脚本名称')
     description = models.TextField(blank=True, verbose_name='脚本描述')
     script_type = models.CharField(max_length=20, choices=SCRIPT_TYPE_CHOICES, verbose_name='脚本类型', default='LOW_CODE')
@@ -220,7 +191,7 @@ class PageObject(models.Model):
     name = models.CharField(max_length=200, verbose_name='页面对象名称')
     class_name = models.CharField(max_length=200, verbose_name='类名')
     url_pattern = models.CharField(max_length=500, blank=True, verbose_name='URL模式', help_text='页面URL模式，支持正则表达式')
-    project = models.ForeignKey(UiProject, on_delete=models.CASCADE, related_name='page_objects', verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='ui_page_objects', verbose_name='所属项目')
     description = models.TextField(blank=True, verbose_name='描述')
     template_code = models.TextField(blank=True, verbose_name='模板代码', help_text='生成的页面对象代码模板')
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, verbose_name='创建人')
@@ -410,7 +381,7 @@ class TestSuite(models.Model):
         ('running', '执行中'),
     ]
 
-    project = models.ForeignKey(UiProject, on_delete=models.CASCADE, related_name='test_suites', verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='ui_test_suites', verbose_name='所属项目')
     name = models.CharField(max_length=200, verbose_name='套件名称')
     description = models.TextField(blank=True, verbose_name='套件描述')
     scripts = models.ManyToManyField(TestScript, through='TestSuiteScript', verbose_name='测试脚本')
@@ -482,7 +453,7 @@ class TestExecution(models.Model):
         ('IE', 'IE'),
     ]
 
-    project = models.ForeignKey(UiProject, on_delete=models.CASCADE, related_name='executions', verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='ui_executions', verbose_name='所属项目')
     test_suite = models.ForeignKey(TestSuite, on_delete=models.CASCADE, related_name='executions', null=True, blank=True, verbose_name='测试套件')
     test_script = models.ForeignKey(TestScript, on_delete=models.CASCADE, related_name='executions', null=True, blank=True, verbose_name='测试脚本')
     environment = models.CharField(max_length=20, choices=ENVIRONMENT_CHOICES, verbose_name='执行环境', default='CHROME')
@@ -592,7 +563,7 @@ class TestCase(models.Model):
 
     name = models.CharField(max_length=200, verbose_name='用例名称')
     description = models.TextField(blank=True, verbose_name='用例描述')
-    project = models.ForeignKey(UiProject, on_delete=models.CASCADE, related_name='test_cases', verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='ui_test_cases', verbose_name='所属项目')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='draft', verbose_name='状态')
     priority = models.CharField(max_length=10, choices=PRIORITY_CHOICES, default='medium', verbose_name='优先级')
     created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='created_test_cases', verbose_name='创建人')
@@ -622,6 +593,7 @@ class TestCaseStep(models.Model):
         ('assert', '断言'),
         ('wait', '等待'),
         ('switchTab', '切换标签页'),
+        ('keyPress', '按键'),
     ]
 
     ASSERT_TYPE_CHOICES = [
@@ -639,6 +611,8 @@ class TestCaseStep(models.Model):
     action_type = models.CharField(max_length=20, choices=ACTION_TYPE_CHOICES, verbose_name='操作类型')
     element = models.ForeignKey(Element, on_delete=models.CASCADE, null=True, blank=True, verbose_name='目标元素')
     input_value = models.TextField(blank=True, verbose_name='输入值')
+    key_value = models.CharField(max_length=50, blank=True, verbose_name='按键值',
+                                 help_text='keyPress 动作的按键名，如 Enter/Escape/ArrowDown/Tab')
     wait_time = models.IntegerField(default=1000, verbose_name='等待时间(毫秒)')
     assert_type = models.CharField(max_length=20, choices=ASSERT_TYPE_CHOICES, blank=True, verbose_name='断言类型')
     assert_value = models.TextField(blank=True, verbose_name='断言期望值')
@@ -665,7 +639,7 @@ class RecordingSession(models.Model):
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    project = models.ForeignKey(UiProject, on_delete=models.CASCADE, related_name='recording_sessions', verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='ui_recording_sessions', verbose_name='所属项目')
     created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='recording_sessions', verbose_name='创建人')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='recording', verbose_name='状态')
     base_url = models.CharField(max_length=500, verbose_name='起始URL', default='')
@@ -690,6 +664,7 @@ class RecordingEvent(models.Model):
         ('navigate', '导航'),
         ('change', '变更'),
         ('wait', '等待'),
+        ('key_press', '按键'),
     ]
 
     session = models.ForeignKey(RecordingSession, on_delete=models.CASCADE, related_name='events', verbose_name='录制会话')
@@ -698,6 +673,8 @@ class RecordingEvent(models.Model):
     timestamp = models.DateTimeField(auto_now_add=True, verbose_name='事件时间')
     page_url = models.CharField(max_length=500, verbose_name='页面URL')
     locator_snapshot = models.JSONField(blank=True, null=True, verbose_name='元素定位快照')
+    candidates = models.JSONField(blank=True, null=True, verbose_name='候选定位链',
+                                   help_text='有序定位候选数组，格式：[{"strategy": "css", "value": "..."}, ...]，用于回放时主定位器失效的回退')
     input_value = models.TextField(blank=True, verbose_name='输入值')
     text = models.TextField(blank=True, verbose_name='文本内容')
     element_meta = models.JSONField(blank=True, null=True, verbose_name='元素元数据')
@@ -735,7 +712,7 @@ class TestCaseExecution(models.Model):
     ]
 
     test_case = models.ForeignKey(TestCase, on_delete=models.CASCADE, related_name='executions', verbose_name='测试用例')
-    project = models.ForeignKey(UiProject, on_delete=models.CASCADE, related_name='test_case_executions', verbose_name='项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='ui_test_case_executions', verbose_name='项目')
     test_suite = models.ForeignKey('TestSuite', on_delete=models.CASCADE, null=True, blank=True, related_name='case_executions', verbose_name='所属测试套件')
     execution_source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default='manual', verbose_name='执行来源')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', verbose_name='执行状态')
@@ -841,7 +818,7 @@ class UiScheduledTask(models.Model):
     execute_at = models.DateTimeField(null=True, blank=True, verbose_name='执行时间')
 
     # 任务配置
-    project = models.ForeignKey('UiProject', on_delete=models.CASCADE, verbose_name='关联项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='ui_scheduled_tasks', verbose_name='关联项目')
     test_suite = models.ForeignKey('TestSuite', on_delete=models.CASCADE, null=True, blank=True,
                                    verbose_name='测试套件')
     test_cases = models.JSONField(default=list, blank=True, verbose_name='测试用例列表',
@@ -1068,7 +1045,7 @@ class UiTaskNotificationSetting(models.Model):
 
 class AICase(models.Model):
     """AI测试用例"""
-    project = models.ForeignKey(UiProject, on_delete=models.CASCADE, null=True, blank=True, verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, null=True, blank=True, related_name='ui_ai_cases', verbose_name='所属项目')
     name = models.CharField(max_length=200, verbose_name='用例名称')
     description = models.TextField(blank=True, null=True, verbose_name='描述')
     task_description = models.TextField(verbose_name='任务描述', help_text='自然语言任务描述')
@@ -1095,7 +1072,7 @@ class AIExecutionRecord(models.Model):
         ('failed', '失败'),
     ]
 
-    project = models.ForeignKey(UiProject, on_delete=models.CASCADE, null=True, blank=True, verbose_name='所属项目')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, null=True, blank=True, related_name='ui_ai_execution_records', verbose_name='所属项目')
     ai_case = models.ForeignKey(AICase, on_delete=models.SET_NULL, null=True, blank=True, verbose_name='关联AI用例')
     case_name = models.CharField(max_length=200, verbose_name='用例名称快照')
     task_description = models.TextField(blank=True, default='', verbose_name='任务描述', help_text='用户输入的原始任务描述')

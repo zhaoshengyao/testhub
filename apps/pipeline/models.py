@@ -12,6 +12,7 @@ class PipelineRun(models.Model):
         ('created', '已创建'),
         ('analyzing', '需求分析中'),
         ('writing_cases', '写入用例中'),
+        ('generating_ui_cases', '生成 UI 自动化用例中'),
         ('reviewing', '评审中'),
         ('api_scanning', '接口扫描中'),
         ('api_importing', '接口入库中'),
@@ -80,6 +81,12 @@ class PipelineRun(models.Model):
         '选项',
         default=dict,
         help_text='流水线运行选项（auto_review等）',
+    )
+    stage_logs = models.JSONField(
+        '阶段日志',
+        default=list,
+        blank=True,
+        help_text='运行实时日志，每条结构 {ts, level, msg}；level ∈ info|success|error',
     )
     created_at = models.DateTimeField('创建时间', auto_now_add=True)
     started_at = models.DateTimeField('开始时间', null=True, blank=True)

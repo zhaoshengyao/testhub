@@ -103,12 +103,12 @@ export function getEnvironments(params) {
   })
 }
 
-// 获取项目列表
+// 获取项目列表（方案 B：API 项目已并入统一主项目表 /projects/；返回全部项目，前端按类型分组）
 export function getApiProjects(params) {
   return request({
-    url: '/api-testing/projects/',
+    url: '/projects/',
     method: 'get',
-    params
+    params: { ...params }
   })
 }
 

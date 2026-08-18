@@ -14,7 +14,7 @@
           <el-option v-for="p in priorityOptions" :key="p.value" :label="p.label" :value="p.value" />
         </el-select>
         <el-select v-model="filters.project" :placeholder="$t('defects.project')" clearable style="width: 160px" @change="fetchData">
-          <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
+          <ProjectOptions :projects="projects" />
         </el-select>
         <div class="filter-actions">
           <el-button type="primary" @click="goCreate">{{ $t('defects.createDefect') }}</el-button>
@@ -77,6 +77,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { debounce } from 'lodash-es'
 import { getDefects, batchDeleteDefects } from '@/api/defects'
 import api from '@/utils/api'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const router = useRouter()
 const { t } = useI18n()

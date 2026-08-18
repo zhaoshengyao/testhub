@@ -4,7 +4,7 @@
       <h1 class="page-title">{{ t('uiAutomation.testCase.title') }}</h1>
       <div class="header-actions">
         <el-select v-model="projectId" :placeholder="t('uiAutomation.project.selectProject')" style="width: 200px; margin-right: 15px" @change="onProjectChange">
-          <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
+          <ProjectOptions :projects="projects" />
         </el-select>
         <el-button type="success" @click="showRecordingDialog = true" :disabled="!projectId">
           <el-icon><VideoCamera /></el-icon>
@@ -161,6 +161,7 @@
                             <el-option :label="t('uiAutomation.testCase.actionAssert')" value="assert" />
                             <el-option :label="t('uiAutomation.testCase.actionWait')" value="wait" />
                             <el-option :label="t('uiAutomation.testCase.actionSwitchTab')" value="switchTab" />
+                            <el-option :label="t('uiAutomation.testCase.actionKeyPress')" value="keyPress" />
                           </el-select>
                           <el-select
                             v-if="needsElement(element.action_type)"
@@ -221,6 +222,22 @@
                               </el-button>
                             </el-tooltip>
                           </div>
+                        </div>
+
+                        <!-- 按键值 -->
+                        <div v-if="element.action_type === 'keyPress'" class="step-param">
+                          <label>{{ t('uiAutomation.testCase.keyValue') }}</label>
+                          <el-select
+                            v-model="element.key_value"
+                            :placeholder="t('uiAutomation.testCase.keyValuePlaceholder')"
+                            size="small"
+                            filterable
+                            allow-create
+                            default-first-option
+                            style="flex: 1"
+                          >
+                            <el-option v-for="k in keyOptions" :key="k" :label="k" :value="k" />
+                          </el-select>
                         </div>
 
                         <!-- 等待时间 -->
@@ -438,66 +455,80 @@
       </template>
     </el-dialog>
 
-    <!-- 录制测试用例对话框 -->
+    <!-- 录制测试用例对话框（托管浏览器弹窗接管） -->
     <el-dialog
       v-model="showRecordingDialog"
       :title="t('uiAutomation.testCase.recordingDialogTitle')"
       :close-on-click-modal="false"
-      width="600px"
+      width="560px"
     >
       <el-form :model="recordingForm" label-width="120px">
         <el-form-item :label="t('uiAutomation.testCase.recordingBaseUrl')" required>
-          <el-input v-model="recordingForm.base_url" :placeholder="t('uiAutomation.testCase.recordingBaseUrlPlaceholder')" />
+          <el-input
+            v-model="recordingForm.base_url"
+            :placeholder="t('uiAutomation.testCase.recordingBaseUrlPlaceholder')"
+            :disabled="!!recordingSessionId"
+          />
         </el-form-item>
       </el-form>
-      
-      <el-divider />
-      
-      <div v-if="recordingSessionId" class="recording-instructions">
-        <h4>{{ t('uiAutomation.testCase.recordingInstructions') }}</h4>
-        <el-alert type="info" :closable="false" style="margin-bottom: 15px">
-          {{ t('uiAutomation.testCase.recordingInstructionsText') }}
-        </el-alert>
-        
-        <div class="recording-script-container">
-          <h5>{{ t('uiAutomation.testCase.recordingScript') }}</h5>
+
+      <el-alert
+        v-if="recordingSessionId && !recordingFinished"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="t('uiAutomation.testCase.recording')"
+        :description="t('uiAutomation.testCase.recordingPopupHint')"
+        style="margin-bottom: 12px"
+      />
+
+      <el-alert
+        v-if="recordingFinished"
+        type="success"
+        :closable="false"
+        show-icon
+        :title="t('uiAutomation.testCase.recordingFinishedTitle')"
+        :description="t('uiAutomation.testCase.recordingFinishedHint', { count: recordingEventCount })"
+        style="margin-bottom: 12px"
+      />
+
+      <el-form v-if="recordingFinished" :model="recordingSaveForm" label-width="120px">
+        <el-form-item :label="t('uiAutomation.testCase.testCaseName')" required>
           <el-input
-            v-model="recordingScript"
-            type="textarea"
-            :rows="8"
-            readonly
-            style="font-family: monospace; font-size: 12px;"
+            v-model="recordingSaveForm.name"
+            :placeholder="t('uiAutomation.testCase.enterTestCaseName')"
           />
-          <div class="script-actions">
-            <el-button type="primary" @click="copyRecordingScript">
-              <el-icon><CopyDocument /></el-icon>
-              {{ t('uiAutomation.testCase.copyScript') }}
-            </el-button>
-            <el-button @click="downloadRecordingScript">
-              <el-icon><Download /></el-icon>
-              {{ t('uiAutomation.testCase.downloadScript') }}
-            </el-button>
-          </div>
-        </div>
-        
-        <div class="recording-status">
-          <h5>{{ t('uiAutomation.testCase.recordingStatus') }}</h5>
-          <el-tag v-if="isRecording" type="success" size="large">
-            {{ t('uiAutomation.testCase.recording') }}
-          </el-tag>
-          <el-tag v-else type="info" size="large">
-            {{ t('uiAutomation.testCase.notRecording') }}
-          </el-tag>
-        </div>
-      </div>
-      
+        </el-form-item>
+      </el-form>
+
       <template #footer>
         <span class="dialog-footer">
-          <el-button @click="showRecordingDialog = false">{{ t('uiAutomation.common.cancel') }}</el-button>
-          <el-button v-if="!recordingSessionId" type="primary" @click="startRecordingSession">
+          <el-button @click="closeRecordingDialog">{{ t('uiAutomation.common.cancel') }}</el-button>
+          <el-button
+            v-if="!recordingSessionId"
+            type="primary"
+            :loading="recordingStarting"
+            @click="startRecordingSession"
+          >
             {{ t('uiAutomation.testCase.startRecording') }}
           </el-button>
-
+          <el-button
+            v-else-if="!recordingFinished"
+            type="danger"
+            :loading="recordingStopping"
+            @click="stopRecordingSession"
+          >
+            {{ t('uiAutomation.testCase.stopRecording') }}
+          </el-button>
+          <el-button
+            v-else
+            type="primary"
+            :loading="recordingSaving"
+            :disabled="!recordingSaveForm.name"
+            @click="saveRecordingAsTestCase"
+          >
+            {{ t('uiAutomation.testCase.saveAsTestCase') }}
+          </el-button>
         </span>
       </template>
     </el-dialog>
@@ -576,6 +607,7 @@ import {
 } from '@element-plus/icons-vue'
 import draggable from 'vuedraggable'
 import DataFactorySelector from '@/components/DataFactorySelector.vue'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import { useI18n } from 'vue-i18n'
 import { buildUiAutomationLocalVariableCategories } from '@/composables/useVariableCategories'
 
@@ -594,6 +626,7 @@ import {
 } from '@/api/ui-automation'
 import { getVariableFunctions } from '@/api/data-factory'
 import { getUiAutomationApiBase } from '@/utils/apiBase'
+import api from '@/utils/api'
 
 // 响应式数据
 const projects = ref([])
@@ -628,8 +661,16 @@ const recordingForm = reactive({
   base_url: ''
 })
 const recordingSessionId = ref('')
-const recordingScript = ref('')
-const isRecording = ref(false)
+const recordingFinished = ref(false)
+const recordingEventCount = ref(0)
+const recordingStarting = ref(false)
+const recordingStopping = ref(false)
+const recordingSaving = ref(false)
+const recordingSaveForm = reactive({
+  name: '',
+  description: '',
+  priority: 'medium'
+})
 
 
 
@@ -734,12 +775,17 @@ const selectTestCase = (testCase) => {
   showSteps.value = true
 }
 
+// keyPress 常用按键（可自由输入其它 Playwright 按键名）
+const keyOptions = ['Enter', 'Escape', 'Tab', 'Backspace', 'Delete', 'Space',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']
+
 const addStep = () => {
   const newStep = {
     id: Date.now(),
     action_type: 'click',
     element_id: '',
     input_value: '',
+    key_value: '',
     wait_time: 1000,
     assert_type: 'textContains',
     assert_value: '',
@@ -762,6 +808,11 @@ const onActionTypeChange = (step) => {
   // 根据操作类型重置相关参数
   if (step.action_type !== 'fill') {
     step.input_value = ''
+  }
+  if (step.action_type === 'keyPress') {
+    if (!step.key_value) step.key_value = 'Enter'
+  } else {
+    step.key_value = ''
   }
   if (step.action_type !== 'wait') {
     step.wait_time = 1000
@@ -809,7 +860,7 @@ const saveTestCase = async () => {
     }
 
     await updateTestCase(selectedTestCase.value.id, updateData)
-    ElMessage.success(t('uiAutomation.testCase.save.success'))
+    ElMessage.success(t('uiAutomation.testCase.messages.saveSuccess'))
 
     // 更新本地数据
     const index = testCases.value.findIndex(tc => tc.id === selectedTestCase.value.id)
@@ -819,15 +870,15 @@ const saveTestCase = async () => {
     }
   } catch (error) {
       console.error('保存测试用例失败:', error)
-      ElMessage.error(t('uiAutomation.testCase.save.failed'))
+      ElMessage.error(t('uiAutomation.testCase.messages.saveFailed'))
     }
 }
 
 const runTestCase = async (testCase) => {
   isRunning.value = true
   try {
-    const modeText = headlessMode.value ? t('uiAutomation.testCase.runMode.headless') : t('uiAutomation.testCase.runMode.headed')
-    ElMessage.info(t('uiAutomation.testCase.run.start', { engine: selectedEngine.value.toUpperCase(), browser: selectedBrowser.value.toUpperCase(), mode: modeText }))
+    const modeText = headlessMode.value ? t('uiAutomation.testCase.headlessMode') : t('uiAutomation.testCase.headedMode')
+    ElMessage.info(t('uiAutomation.testCase.messages.startExecution', { engine: selectedEngine.value.toUpperCase(), browser: selectedBrowser.value.toUpperCase(), mode: modeText }))
 
     const response = await runTestCaseApi(testCase.id, {
       project_id: projectId.value,
@@ -841,9 +892,9 @@ const runTestCase = async (testCase) => {
     showSteps.value = false  // 自动切换到结果视图
 
     if (response.data.success) {
-      ElMessage.success(t('uiAutomation.testCase.run.success'))
+      ElMessage.success(t('uiAutomation.testCase.messages.executionSuccess'))
     } else {
-      ElMessage.error(t('uiAutomation.testCase.run.failed'))
+      ElMessage.error(t('uiAutomation.testCase.messages.executionFailed'))
       // 如果有截图，自动切换到截图标签页
       if (response.data.screenshots && response.data.screenshots.length > 0) {
         resultActiveTab.value = 'screenshots'
@@ -876,7 +927,7 @@ const runTestCase = async (testCase) => {
     resultActiveTab.value = 'logs'
     showSteps.value = false  // 切换到结果视图显示错误
 
-    ElMessage.error(t('uiAutomation.testCase.run.failedWithMessage', { message: errorMessage }))
+    ElMessage.error(t('uiAutomation.testCase.messages.executionFailedWithMessage', { message: errorMessage }))
   } finally {
     isRunning.value = false
   }
@@ -897,8 +948,8 @@ const editTestCase = (testCase) => {
 const deleteTestCase = async (testCase) => {
   try {
     await ElMessageBox.confirm(
-      t('uiAutomation.testCase.delete.confirm', { name: testCase.name }),
-      t('uiAutomation.testCase.delete.title'),
+      t('uiAutomation.testCase.messages.deleteConfirm', { name: testCase.name }),
+      t('uiAutomation.testCase.messages.confirmDelete'),
       {
         confirmButtonText: t('uiAutomation.common.confirm'),
         cancelButtonText: t('uiAutomation.common.cancel'),
@@ -907,7 +958,7 @@ const deleteTestCase = async (testCase) => {
     )
 
     await deleteTestCaseApi(testCase.id)
-    ElMessage.success(t('uiAutomation.testCase.delete.success'))
+    ElMessage.success(t('uiAutomation.testCase.messages.deleteSuccess'))
 
     // 从列表中移除
     const index = testCases.value.findIndex(tc => tc.id === testCase.id)
@@ -932,8 +983,8 @@ const deleteTestCase = async (testCase) => {
 const copyTestCase = async (testCase) => {
   try {
     await ElMessageBox.confirm(
-      t('uiAutomation.testCase.copy.confirm', { name: testCase.name }),
-      t('uiAutomation.testCase.copy.title'),
+      t('uiAutomation.testCase.messages.copyConfirm', { name: testCase.name }),
+      t('uiAutomation.testCase.messages.confirmCopy'),
       {
         confirmButtonText: t('uiAutomation.common.confirm'),
         cancelButtonText: t('uiAutomation.common.cancel'),
@@ -942,7 +993,7 @@ const copyTestCase = async (testCase) => {
     )
 
     const response = await copyTestCaseApi(testCase.id)
-    ElMessage.success(t('uiAutomation.testCase.copy.success'))
+    ElMessage.success(t('uiAutomation.testCase.messages.copySuccess'))
 
     // 找到原用例的位置
     const index = testCases.value.findIndex(tc => tc.id === testCase.id)
@@ -1125,7 +1176,7 @@ const insertVariable = (variable) => {
 
 const saveTestCaseForm = async () => {
   if (!testCaseForm.name.trim()) {
-    ElMessage.warning(t('uiAutomation.testCase.form.nameRequired'))
+    ElMessage.warning(t('uiAutomation.testCase.messages.enterCaseName'))
     return
   }
 
@@ -1141,7 +1192,7 @@ const saveTestCaseForm = async () => {
     if (editingTestCase.value) {
       // 编辑现有用例
       await updateTestCase(editingTestCase.value.id, data)
-      ElMessage.success(t('uiAutomation.testCase.update.success'))
+      ElMessage.success(t('uiAutomation.testCase.messages.updateSuccess'))
 
       // 更新本地数据
       const index = testCases.value.findIndex(tc => tc.id === editingTestCase.value.id)
@@ -1151,7 +1202,7 @@ const saveTestCaseForm = async () => {
     } else {
       // 创建新用例
       const response = await createTestCase(data)
-      ElMessage.success(t('uiAutomation.testCase.create.success'))
+      ElMessage.success(t('uiAutomation.testCase.messages.createSuccess'))
       testCases.value.push(response.data)
     }
 
@@ -1160,7 +1211,7 @@ const saveTestCaseForm = async () => {
     resetForm()
   } catch (error) {
     console.error('保存测试用例失败:', error)
-    ElMessage.error(t('uiAutomation.testCase.save.failed'))
+    ElMessage.error(t('uiAutomation.testCase.messages.saveFailed'))
   }
 }
 
@@ -1195,15 +1246,16 @@ const getStatusText = (status) => {
 
 const getActionTypeText = (actionType) => {
   const textMap = {
-    'click': t('uiAutomation.testCase.actionType.click'),
-    'fill': t('uiAutomation.testCase.actionType.fill'),
-    'getText': t('uiAutomation.testCase.actionType.getText'),
-    'waitFor': t('uiAutomation.testCase.actionType.waitFor'),
-    'hover': t('uiAutomation.testCase.actionType.hover'),
-    'scroll': t('uiAutomation.testCase.actionType.scroll'),
-    'screenshot': t('uiAutomation.testCase.actionType.screenshot'),
-    'assert': t('uiAutomation.testCase.actionType.assert'),
-    'wait': t('uiAutomation.testCase.actionType.wait')
+    'click': t('uiAutomation.testCase.actionClick'),
+    'fill': t('uiAutomation.testCase.actionFill'),
+    'getText': t('uiAutomation.testCase.actionGetText'),
+    'waitFor': t('uiAutomation.testCase.actionWaitFor'),
+    'hover': t('uiAutomation.testCase.actionHover'),
+    'scroll': t('uiAutomation.testCase.actionScroll'),
+    'screenshot': t('uiAutomation.testCase.actionScreenshot'),
+    'assert': t('uiAutomation.testCase.actionAssert'),
+    'wait': t('uiAutomation.testCase.actionWait'),
+    'keyPress': t('uiAutomation.testCase.actionKeyPress')
   }
   return textMap[actionType] || actionType
 }
@@ -1217,15 +1269,15 @@ const formatTime = (timestamp) => {
 // 获取操作类型文本
 const getActionText = (actionType) => {
   const actionMap = {
-    'click': t('uiAutomation.testCase.actionText.click'),
-    'fill': t('uiAutomation.testCase.actionText.fill'),
-    'getText': t('uiAutomation.testCase.actionText.getText'),
-    'waitFor': t('uiAutomation.testCase.actionText.waitFor'),
-    'hover': t('uiAutomation.testCase.actionText.hover'),
-    'scroll': t('uiAutomation.testCase.actionText.scroll'),
-    'screenshot': t('uiAutomation.testCase.actionText.screenshot'),
-    'assert': t('uiAutomation.testCase.actionText.assert'),
-    'wait': t('uiAutomation.testCase.actionText.wait')
+    'click': t('uiAutomation.testCase.actionClick'),
+    'fill': t('uiAutomation.testCase.actionFill'),
+    'getText': t('uiAutomation.testCase.actionGetText'),
+    'waitFor': t('uiAutomation.testCase.actionWaitFor'),
+    'hover': t('uiAutomation.testCase.actionHover'),
+    'scroll': t('uiAutomation.testCase.actionScroll'),
+    'screenshot': t('uiAutomation.testCase.actionScreenshot'),
+    'assert': t('uiAutomation.testCase.actionAssert'),
+    'wait': t('uiAutomation.testCase.actionWait')
   }
   return actionMap[actionType] || actionType
 }
@@ -1285,550 +1337,98 @@ onUnmounted(() => {
   window.removeEventListener('message', handleRecordingMessage)
 })
 
-// 录制相关方法
+// 录制相关方法（托管浏览器弹窗接管）
 const startRecordingSession = async () => {
   if (!recordingForm.base_url) {
     ElMessage.warning(t('uiAutomation.testCase.recordingBaseUrlRequired'))
     return
   }
 
+  recordingStarting.value = true
   try {
-    const response = await fetch('/api/ui-automation/recordings/start/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        project_id: projectId.value,
-        base_url: recordingForm.base_url
-      })
+    // 调后端弹窗录制端点：后端启动真实浏览器窗口，自动带认证
+    const { data } = await api.post('/ui-automation/recordings/start_popup/', {
+      project_id: projectId.value,
+      base_url: recordingForm.base_url
     })
 
-    if (response.ok) {
-      const data = await response.json()
-      recordingSessionId.value = data.session_id
-      generateRecordingScript(data.session_id, data.token)
-      ElMessage.success(t('uiAutomation.testCase.recordingSessionStarted'))
-    } else {
-      const errorData = await response.json()
-      ElMessage.error(errorData.error || t('uiAutomation.testCase.recordingSessionStartFailed'))
-    }
+    recordingSessionId.value = data.session_id
+    recordingFinished.value = false
+    recordingEventCount.value = 0
+    recordingSaveForm.name = ''
+    ElMessage.success(t('uiAutomation.testCase.recordingSessionStarted'))
   } catch (error) {
-    console.error('启动录制会话失败:', error)
-    ElMessage.error(t('uiAutomation.testCase.recordingSessionStartFailed'))
+    console.error('启动弹窗录制失败:', error)
+    const msg = error.response?.data?.error || t('uiAutomation.testCase.recordingSessionStartFailed')
+    ElMessage.error(msg)
+  } finally {
+    recordingStarting.value = false
   }
 }
 
-const generateRecordingScript = (sessionId, token) => {
-  // 获取后端API服务器的地址
-  // 使用后端API地址，而不是前端开发服务器地址
-  // Use the platform origin where this page is opened, avoiding hard-coded localhost.
-  const apiBase = getUiAutomationApiBase()
-  
-  const script = `
-// TestHub 录制脚本
-// 使用方法：
-// 1. 在浏览器控制台粘贴并执行此脚本
-// 2. 执行 recorder.start() 开始录制
-// 3. 在网页上执行测试操作
-// 4. 执行 recorder.stop() 停止录制
-// 5. 执行 recorder.saveAsTestCase('测试用例名称') 保存为测试用例
-
-class TestHubRecorder {
-  constructor(sessionId) {
-    this.sessionId = sessionId;
-    this.apiBase = ${JSON.stringify(apiBase)};
-    this.token = ${JSON.stringify(token || '')};
-    this.events = [];
-    this.sequence = 1;
-    this.isRecording = false;
-    // 是否强制使用 XPath 作为定位器（默认开启，避免动态ID/CSS不稳定）
-    this.forceXPath = true;
-
-    // 输入合并（防抖）相关：避免每输入一个字符就记录一步
-    this.inputDebounceMs = 1000;
-    this.inputTimers = new Map();        // Map<Element, timeoutId>
-    this.inputBuffer = new Map();        // Map<Element, latestValue>
-    this.lastCommitted = new Map();      // Map<Element, lastCommittedValue>
-
-    // 绑定事件处理器（用于 removeEventListener）
-    this._onClick = this.handleClick.bind(this);
-    this._onInput = this.handleInput.bind(this);
-    this._onChange = this.handleChange.bind(this);
-    this._onFocusOut = this.handleFocusOut.bind(this);
-  }
-
-  start() {
-    if (this.isRecording) {
-      console.log('Already recording');
-      return;
-    }
-
-    this.isRecording = true;
-    this.events = [];
-    this.sequence = 1;
-
-    document.addEventListener('click', this._onClick, true);
-    document.addEventListener('input', this._onInput, true);
-    document.addEventListener('change', this._onChange, true);
-    // 输入框失焦时强制提交一次，确保只产出一条最终输入步骤
-    document.addEventListener('focusout', this._onFocusOut, true);
-
-    console.log('Recording started. Perform actions on page.');
-  }
-
-  stop() {
-    if (!this.isRecording) {
-      console.log('Not recording');
-      return;
-    }
-
-    this.isRecording = false;
-
-    document.removeEventListener('click', this._onClick, true);
-    document.removeEventListener('input', this._onInput, true);
-    document.removeEventListener('change', this._onChange, true);
-    document.removeEventListener('focusout', this._onFocusOut, true);
-
-    // 停止录制时，把所有未提交的输入一次性提交
-    this.flushAllInputs();
-
-    console.log('Recording stopped.');
-    console.log('Recorded events:', this.events);
-    
-    localStorage.setItem('testhub_recording_events', JSON.stringify(this.events));
-    console.log('Events saved to localStorage.');
-  }
-
-  handleClick(event) {
-    if (!this.isRecording) return;
-    const target = event.target;
-    if (!target) return;
-
-    // 只合并可输入控件
-    const tag = (target.tagName || '').toUpperCase();
-    const isTextInput = tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
-    if (!isTextInput) return;
-
-    const value = target.isContentEditable ? (target.textContent || '') : target.value;
-    this.inputBuffer.set(target, value);
-
-    // 重置防抖计时器：停止输入一段时间后提交一次
-    const oldTimer = this.inputTimers.get(target);
-    if (oldTimer) clearTimeout(oldTimer);
-
-    const timerId = setTimeout(() => {
-      this.commitInput(target, 'debounce');
-    }, this.inputDebounceMs);
-
-    this.inputTimers.set(target, timerId);
-  }
-
-  handleChange(event) {
-    if (!this.isRecording) return;
-
-    const target = event.target;
-    if (!target) return;
-
-    const tag = (target.tagName || '').toUpperCase();
-    const isTextInput = tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
-
-    if (isTextInput) {
-      // change 代表输入完成（例如失焦/回车），此时立即提交一次输入
-      const value = target.isContentEditable ? (target.textContent || '') : target.value;
-      this.inputBuffer.set(target, value);
-      this.commitInput(target, 'change');
-      return;
-    }
-
-    // 非文本输入（如下拉框）仍记录 change 一步
-    const eventData = {
-      event_type: 'change',
-      timestamp: Date.now(),
-      page_url: window.location.href,
-      locator: this.generateLocator(target),
-      element_meta: this.getElementMeta(target)
-    };
-
-    this.events.push(eventData);
-    this.sequence++;
-    console.log('Recorded change event #' + (this.sequence - 1));
-  }
-
-  handleInput(event) {
-    if (!this.isRecording) return;
-    const target = event.target;
-    if (!target) return;
-
-    // 只合并可输入控件
-    const tag = (target.tagName || '').toUpperCase();
-    const isTextInput = tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
-    if (!isTextInput) return;
-
-    const value = target.isContentEditable ? (target.textContent || '') : target.value;
-    this.inputBuffer.set(target, value);
-
-    // 重置防抖计时器：停止输入一段时间后提交一次
-    const oldTimer = this.inputTimers.get(target);
-    if (oldTimer) clearTimeout(oldTimer);
-
-    const timerId = setTimeout(() => {
-      this.commitInput(target, 'debounce');
-    }, this.inputDebounceMs);
-
-    this.inputTimers.set(target, timerId);
-  }
-
-  handleFocusOut(event) {
-    if (!this.isRecording) return;
-    const target = event.target;
-    if (!target) return;
-    // 失焦时强制提交输入（如果有缓冲）
-    this.commitInput(target, 'focusout');
-  }
-
-  commitInput(target, reason) {
-    try {
-      // 清理计时器
-      const t = this.inputTimers.get(target);
-      if (t) {
-        clearTimeout(t);
-        this.inputTimers.delete(target);
-      }
-
-      if (!this.inputBuffer.has(target)) return;
-
-      const value = this.inputBuffer.get(target);
-      this.inputBuffer.delete(target);
-
-      // 去重：相同值不重复记录
-      const last = this.lastCommitted.get(target);
-      if (last === value) return;
-      this.lastCommitted.set(target, value);
-    const eventData = {
-        event_type: 'input',
-        timestamp: Date.now(),
-        page_url: window.location.href,
-        locator: this.generateLocator(target),
-        input_value: value,
-        element_meta: this.getElementMeta(target),
-        extra: { commit_reason: reason }
-    };
-
-    this.events.push(eventData);
-    this.sequence++;
-    console.log('Recorded input event #' + (this.sequence - 1) + ' (' + reason + ')');
-    } catch (e) {
-      // 不影响录制流程
-    }
-  }
-
-  flushAllInputs() {
-    try {
-      // 提交所有缓冲的输入
-      const entries = Array.from(this.inputBuffer.keys());
-      for (const el of entries) {
-        this.commitInput(el, 'flush');
-      }
-      // 清理残留计时器
-      for (const timerId of this.inputTimers.values()) {
-        try { clearTimeout(timerId); } catch (e) {}
-      }
-      this.inputTimers.clear();
-    } catch (e) {}
-  }
-
-  generateLocator(element) {
-  // XPath 字符串字面量转义（简化版，避免语法错误）
-    const toXPathLiteral = (value) => {
-      const s = (value == null ? '' : String(value));
-      if (!s) return "''";
-      // 为避免生成非法JS/XPath，这里简单处理：
-      // 统一把字符串中的单引号替换为双引号，然后用单引号包裹
-      const safe = s.replace(/'/g, '"');
-      return "'" + safe + "'";
-    };
-
-    const isDynamicId = (value) => {
-      if (!value) return false;
-      const hasDigit = /\d/.test(value);
-      const longNumber = /\d{4,}/.test(value);
-      const uuidLike = /[0-9a-f]{8}-[0-9a-f]{4}/i.test(value);
-      return hasDigit || longNumber || uuidLike;
-    };
-
-    const buildSmartXPath = (el) => {
-      try {
-        if (!el || !el.getAttribute) return this.generateXPath(el);
-
-        const tag = (el.tagName || '*').toLowerCase();
-
-        const dataTestId = el.getAttribute('data-testid');
-        if (dataTestId) {
-          return "//*[@data-testid=" + toXPathLiteral(dataTestId) + "]";
-        }
-
-        const ariaLabel = el.getAttribute('aria-label');
-        if (ariaLabel) {
-          return "//*[@aria-label=" + toXPathLiteral(ariaLabel) + "]";
-        }
-
-        const nameAttr = el.getAttribute('name');
-        if (nameAttr) {
-          return "//" + tag + "[@name=" + toXPathLiteral(nameAttr) + "]";
-        }
-
-        const placeholder = el.getAttribute('placeholder');
-        if (placeholder) {
-          return "//" + tag + "[@placeholder=" + toXPathLiteral(placeholder) + "]";
-        }
-
-        const role = el.getAttribute('role');
-        if (role) {
-          return "//*[@role=" + toXPathLiteral(role) + "]";
-        }
-
-        const id = el.id;
-        if (id && !id.includes(':') && !isDynamicId(id)) {
-          return "//*[@id=" + toXPathLiteral(id) + "]";
-        }
-
-        const text = (el.textContent || '').trim().replace(/\s+/g, ' ');
-        if (text && text.length <= 50) {
-          // 对按钮/链接/标签类元素，优先用文本 contains
-          if (['button', 'a', 'span', 'div', 'label'].includes(tag)) {
-            return "//" + tag + "[contains(normalize-space(.), " + toXPathLiteral(text) + ")]";
-          }
-          return "//*[contains(normalize-space(.), " + toXPathLiteral(text) + ")]";
-        }
-
-        // 最后退回到绝对 XPath
-        return this.generateXPath(el);
-      } catch (e) {
-        return this.generateXPath(el);
-      }
-    };
-
-    if (this.forceXPath) {
-      return {
-        strategy: 'xpath',
-        value: buildSmartXPath(element)
-      };
-    }
-    const dataTestId = element.getAttribute('data-testid');
-    if (dataTestId) {
-      return {
-        strategy: 'css',
-        value: '[data-testid="' + dataTestId + '"]'
-      };
-    }
-
-    const id = element.id;
-    if (id && !id.includes(':') && !isDynamicId(id)) {
-      return {
-        strategy: 'id',
-        value: id
-      };
-    }
-    // 如果需要 XPath（非强制模式下），也可以用智能XPath
-    // 这里保持现有逻辑不变：优先 CSS，再 fallback 到 XPath
-    const ariaLabel = element.getAttribute('aria-label');
-    if (ariaLabel) {
-      return {
-        strategy: 'css',
-        value: '[aria-label="' + ariaLabel + '"]'
-      };
-    }
-
-    const cssPath = this.generateCssPath(element);
-    if (cssPath) {
-      return {
-        strategy: 'css',
-        value: cssPath
-      };
-    }
-
-    return {
-      strategy: 'xpath',
-      value: this.generateXPath(element)
-    };
-  }
-
-  generateCssPath(element) {
-    if (element.tagName === 'HTML') {
-      return 'html';
-    }
-
-    let path = [];
-    let current = element;
-    let depth = 0;
-    const maxDepth = 4; // 限制向上查找层级，避免过长、不稳定的绝对路径
-    while (current && current.tagName !== 'HTML' && depth < maxDepth) {
-      let selector = current.tagName.toLowerCase();
-
-      // 如果当前节点本身有稳定标识（data-testid 或 无数字 id），在此处截断路径
-      if (current.getAttribute) {
-        const currentDataTestId = current.getAttribute('data-testid');
-        const currentId = current.id;
-        const hasDigitInId = currentId && /\d/.test(currentId);
-
-        if (currentDataTestId) {
-          selector = current.tagName.toLowerCase() + '[data-testid="' + currentDataTestId + '"]';
-          path.unshift(selector);
-          break;
-        }
-
-        if (currentId && !hasDigitInId) {
-          selector = current.tagName.toLowerCase() + '#' + currentId;
-          path.unshift(selector);
-          break;
-        }
-      }
-
-      
-      if (current.classList.length > 0) {
-        const classes = Array.from(current.classList).filter(cls => !cls.includes(' ')).join('.');
-        if (classes) {
-          selector += '.' + classes;
-        }
-      }
-
-      const siblings = Array.from(current.parentElement.children).filter(child => child.tagName === current.tagName);
-      if (siblings.length > 1) {
-        const index = siblings.indexOf(current) + 1;
-        selector += ':nth-of-type(' + index + ')';
-      }
-
-      path.unshift(selector);
-      current = current.parentElement;
-      depth++;
-    }
-
-    return path.join(' > ');
-  }
-
-  generateXPath(element) {
-    if (element.tagName === 'HTML') {
-      return '/html';
-    }
-
-    let path = [];
-    let current = element;
-
-    while (current && current.tagName !== 'HTML') {
-      let index = 1;
-      let sibling = current.previousSibling;
-
-      while (sibling) {
-        if (sibling.nodeType === 1 && sibling.tagName === current.tagName) {
-          index++;
-        }
-        sibling = sibling.previousSibling;
-      }
-
-      const tagName = current.tagName.toLowerCase();
-      path.unshift(tagName + '[' + index + ']');
-      current = current.parentElement;
-    }
-
-    return '/' + path.join('/');
-  }
-
-  getElementMeta(element) {
-    return {
-      tag: element.tagName,
-      id: element.id,
-      classes: Array.from(element.classList),
-      text: element.textContent ? element.textContent.trim() : '',
-      data_testid: element.getAttribute('data-testid'),
-      aria_label: element.getAttribute('aria-label'),
-      type: element.type || '',
-      name: element.name || ''
-    };
-  }
-
-  async saveAsTestCase(name, description, priority) {
-    if (this.events.length === 0) {
-      console.log('No events to save as test case');
-      return;
-    }
-
-    try {
-      const headers = {
-        'Content-Type': 'application/json'
-      };
-      
-      // 如果有token，添加认证头
-      if (this.token) {
-        headers['Authorization'] = 'Bearer ' + this.token;
-      }
-      
-      const response = await fetch(this.apiBase + '/recordings/' + this.sessionId + '/save-as-testcase/', {
-        method: 'POST',
-        headers: headers,
-        body: JSON.stringify({
-          name,
-          description,
-          priority,
-          events: this.events
-        })
-      });
-
-      if (response.ok) {
-        const testCase = await response.json();
-        console.log('Test case saved successfully:', testCase);
-        
-        // 通知主应用窗口重新加载元素列表
-        if (window.opener) {
-          window.opener.postMessage({ type: 'RECORDING_COMPLETED' }, window.location.origin);
-        } else {
-          // 如果不是在弹出窗口中，尝试向父窗口发送消息
-          window.parent.postMessage({ type: 'RECORDING_COMPLETED' }, window.location.origin);
-        }
-        
-        return testCase;
-      } else {
-        console.error('Failed to save test case:', await response.json());
-      }
-    } catch (error) {
-      console.error('Error saving test case:', error);
-    }
+const stopRecordingSession = async () => {
+  if (!recordingSessionId.value) return
+
+  recordingStopping.value = true
+  try {
+    const { data } = await api.post(
+      `/ui-automation/recordings/${recordingSessionId.value}/stop_popup/`,
+      {}
+    )
+    recordingFinished.value = true
+    recordingEventCount.value = data.event_count || 0
+    ElMessage.success(t('uiAutomation.testCase.recordingFinishedTitle'))
+  } catch (error) {
+    console.error('停止弹窗录制失败:', error)
+    const msg = error.response?.data?.error || t('uiAutomation.testCase.recordingStopFailed')
+    ElMessage.error(msg)
+  } finally {
+    recordingStopping.value = false
   }
 }
 
-// 创建录制器实例
-const recorder = new TestHubRecorder(${JSON.stringify(String(sessionId))});
-console.log('TestHub Recorder initialized. Session ID: ' + ${JSON.stringify(String(sessionId))});
-console.log('Use: recorder.start() to begin recording');
-console.log('Use: recorder.stop() to stop recording');
-console.log('Use: recorder.saveAsTestCase("测试用例名称", "测试用例描述") to save as test case');
-`
+const saveRecordingAsTestCase = async () => {
+  if (!recordingSessionId.value) return
+  if (!recordingSaveForm.name) {
+    ElMessage.warning(t('uiAutomation.testCase.enterTestCaseName'))
+    return
+  }
 
-  recordingScript.value = script.trim()
+  recordingSaving.value = true
+  try {
+    await api.post(
+      `/ui-automation/recordings/${recordingSessionId.value}/save-as-testcase/`,
+      {
+        name: recordingSaveForm.name,
+        description: recordingSaveForm.description,
+        priority: recordingSaveForm.priority
+      }
+    )
+    ElMessage.success(t('uiAutomation.testCase.recordingSaved'))
+    showRecordingDialog.value = false
+    await loadTestCases()
+  } catch (error) {
+    console.error('保存录制用例失败:', error)
+    const msg = error.response?.data?.error || t('uiAutomation.testCase.recordingSaveFailed')
+    ElMessage.error(msg)
+  } finally {
+    recordingSaving.value = false
+  }
 }
 
-const copyRecordingScript = () => {
-  navigator.clipboard.writeText(recordingScript.value)
-    .then(() => {
-      ElMessage.success(t('uiAutomation.testCase.recordingScriptCopied'))
-    })
-    .catch(() => {
-      ElMessage.error(t('uiAutomation.testCase.recordingScriptCopyFailed'))
-    })
+const closeRecordingDialog = () => {
+  // 若仍在录制中，关闭前先停止并关闭浏览器窗口
+  if (recordingSessionId.value && !recordingFinished.value) {
+    api.post(`/ui-automation/recordings/${recordingSessionId.value}/stop_popup/`, {}).catch(() => {})
+  }
+  showRecordingDialog.value = false
+  recordingSessionId.value = ''
+  recordingFinished.value = false
+  recordingEventCount.value = 0
+  recordingSaveForm.name = ''
+  recordingForm.base_url = ''
 }
 
-const downloadRecordingScript = () => {
-  const blob = new Blob([recordingScript.value], { type: 'text/javascript' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = 'testhub_recording_script.js'
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
-  ElMessage.success(t('uiAutomation.testCase.recordingScriptDownloaded'))
-}
 
 
 </script>

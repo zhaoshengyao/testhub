@@ -33,7 +33,7 @@
                     <el-col :span="8">
                         <el-form-item label="所属项目">
                             <el-select v-model="sceneForm.project" placeholder="请选择项目" clearable filterable style="width:100%">
-                                <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+                                <ProjectOptions :projects="projectList" />
                             </el-select>
                         </el-form-item>
                     </el-col>
@@ -905,6 +905,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Download, FolderAdd, DocumentCopy, Check, Search, Link, Refresh, Camera } from '@element-plus/icons-vue'
 import draggable from "vuedraggable"
 import CaptureElementDialog from '../elements/components/CaptureElementDialog.vue'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import {
   getComponents,
   getCustomComponents,

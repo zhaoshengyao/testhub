@@ -1,16 +1,8 @@
 from django.contrib import admin
 from .models import (
-    ApiProject, ApiCollection, ApiRequest, Environment, RequestHistory,
+    ApiCollection, ApiRequest, Environment, RequestHistory,
     TestSuite, TestExecution, ScheduledTask, TaskExecutionLog, AIServiceConfig
 )
-
-
-@admin.register(ApiProject)
-class ApiProjectAdmin(admin.ModelAdmin):
-    list_display = ['name', 'project_type', 'status', 'owner', 'start_date', 'end_date', 'created_at']
-    list_filter = ['project_type', 'status', 'created_at']
-    search_fields = ['name', 'description']
-    filter_horizontal = ['members']
 
 
 @admin.register(ApiCollection)

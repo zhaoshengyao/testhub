@@ -9,10 +9,10 @@ from django.utils import timezone
 from apps.app_automation.models import (
     AppDevice,
     AppExecutionLog,
-    AppProject,
     AppTestCase,
     AppTestExecution,
 )
+from apps.projects.models import Project
 from apps.app_automation.runners.ui_flow_runner import UiFlowRunner
 
 
@@ -22,9 +22,10 @@ User = get_user_model()
 class AppExecutionLogTestCase(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='app_tester', password='secret123')
-        self.project = AppProject.objects.create(
+        self.project = Project.objects.create(
             name='App Project',
-            status='IN_PROGRESS',
+            status='active',
+            category='app',
             owner=self.user,
         )
         self.device = AppDevice.objects.create(
@@ -130,9 +131,10 @@ class ExecutionLogApiTestCase(TestCase):
         self.user = User.objects.create_user(username='log_api_user', password='secret123')
         self.client = Client()
         self.client.force_login(self.user)
-        self.project = AppProject.objects.create(
+        self.project = Project.objects.create(
             name='API Project',
-            status='IN_PROGRESS',
+            status='active',
+            category='app',
             owner=self.user,
         )
         self.device = AppDevice.objects.create(device_id='api-device', status='AVAILABLE')

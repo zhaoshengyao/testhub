@@ -30,12 +30,7 @@
                 style="width: 100%"
                 @change="loadTestCases"
               >
-                <el-option
-                  v-for="proj in projectList"
-                  :key="proj.id"
-                  :label="proj.name"
-                  :value="proj.id"
-                />
+                <ProjectOptions :projects="projectList" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -259,6 +254,7 @@ import {
 import { getDeviceList } from '@/api/app-automation'
 import { getExecutionStatusType, getExecutionStatusText, getDisplayStatus, formatDateTime } from '@/utils/app-automation-helpers'
 import { safeOpenUrl } from '@/utils/safeOpen'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const router = useRouter()
 

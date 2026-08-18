@@ -5,7 +5,7 @@ import time
 import logging
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
-from .models import MockProject, MockRoute, MockLog
+from .models import MockRoute, MockLog
 
 logger = logging.getLogger(__name__)
 
@@ -22,10 +22,13 @@ def handle_mock_request(request, project_key, sub_path):
     Returns:
         Django HttpResponse 对象
     """
-    from .models import MockProject, MockRoute, MockLog
+    from apps.projects.models import Project
+    from .models import MockRoute, MockLog
 
-    # 查找项目
-    project = MockProject.objects.filter(project_key=project_key).select_related('owner').first()
+    # 查找项目（方案 B：Mock 项目统一落在主 Project 表，category='mock'）
+    project = Project.objects.filter(
+        project_key=project_key, category='mock'
+    ).select_related('owner').first()
 
     if not project:
         return JsonResponse({
@@ -34,7 +37,7 @@ def handle_mock_request(request, project_key, sub_path):
             'message': f'未找到标识为 "{project_key}" 的Mock项目，请检查URL是否正确'
         }, status=404)
 
-    if project.status != 'ACTIVE':
+    if project.status != 'active':
         return JsonResponse({
             'error': 'Mock项目已停用',
             'project_key': project_key,
@@ -116,7 +119,7 @@ def handle_mock_request(request, project_key, sub_path):
 
     else:
         # 未匹配到路由
-        if project.base_url:
+        if project.mock_base_url:
             # 未匹配但配置了上游 base_url：返回通用 404，不向调用方泄露内部 base_url
             return JsonResponse({
                 'error': '路由未匹配',

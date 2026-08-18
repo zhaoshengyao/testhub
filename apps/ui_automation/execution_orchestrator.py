@@ -34,6 +34,7 @@ def prepare_steps_data(test_case):
             'action_type': step.action_type,
             'description': step.description,
             'input_value': step.input_value,
+            'key_value': getattr(step, 'key_value', '') or '',
             'wait_time': step.wait_time,
             'assert_type': step.assert_type,
             'assert_value': step.assert_value,
@@ -45,6 +46,7 @@ def prepare_steps_data(test_case):
                 'name': step.element.name,
                 'wait_timeout': step.element.wait_timeout,
                 'force_action': step.element.force_action,
+                'backup_locators': step.element.backup_locators or [],
             }
         else:
             step_data['element_data'] = None

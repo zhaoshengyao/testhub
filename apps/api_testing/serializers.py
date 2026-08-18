@@ -19,11 +19,12 @@ class NullableDateField(serializers.DateField):
         return super().to_internal_value(value)
 from .crypto import mask_secret_variables, encrypt_secret_variables
 from .models import (
-    ApiProject, ApiCollection, ApiRequest, Environment,
+    ApiCollection, ApiRequest, Environment,
     RequestHistory, TestSuite, TestExecution, TestSuiteRequest,
     ScheduledTask, TaskExecutionLog, NotificationLog,
     TaskNotificationSetting, OperationLog, AIServiceConfig,
 )
+from apps.projects.models import Project
 
 User = get_user_model()
 
@@ -31,50 +32,7 @@ User = get_user_model()
 from apps.users.serializers import UserNestedSerializer as UserSerializer
 
 
-class ApiProjectSerializer(serializers.ModelSerializer):
-    owner = UserSerializer(read_only=True)
-    members = UserSerializer(many=True, read_only=True)
-    member_ids = serializers.ListField(child=serializers.IntegerField(), write_only=True, required=False)
-    start_date = NullableDateField(required=False, allow_null=True)
-    end_date = NullableDateField(required=False, allow_null=True)
-
-    class Meta:
-        model = ApiProject
-        fields = [
-            'id', 'name', 'description', 'project_type', 'status',
-            'owner', 'members', 'member_ids', 'start_date', 'end_date',
-            'created_at', 'updated_at'
-        ]
-        read_only_fields = ['created_at', 'updated_at']
-
-    def validate(self, attrs):
-        # 将空字符串转换为 None
-        if 'start_date' in attrs and attrs['start_date'] == '':
-            attrs['start_date'] = None
-        if 'end_date' in attrs and attrs['end_date'] == '':
-            attrs['end_date'] = None
-        return attrs
-
-    def create(self, validated_data):
-        member_ids = validated_data.pop('member_ids', [])
-        validated_data['owner'] = self.context['request'].user
-        project = super().create(validated_data)
-
-        if member_ids:
-            members = User.objects.filter(id__in=member_ids)
-            project.members.set(members)
-
-        return project
-
-    def update(self, instance, validated_data):
-        member_ids = validated_data.pop('member_ids', None)
-        project = super().update(instance, validated_data)
-
-        if member_ids is not None:
-            members = User.objects.filter(id__in=member_ids)
-            project.members.set(members)
-
-        return project
+# 方案 B Phase 2：ApiProject 已并入主项目表，不再有独立序列化器（统一由 projects 序列化器处理）。
 
 
 class ApiCollectionSerializer(serializers.ModelSerializer):
@@ -129,7 +87,7 @@ class ApiRequestSerializer(serializers.ModelSerializer):
 class EnvironmentSerializer(serializers.ModelSerializer):
     created_by = UserSerializer(read_only=True)
     project = serializers.PrimaryKeyRelatedField(
-        queryset=ApiProject.objects.all(),
+        queryset=Project.objects.all(),
         required=False,
         allow_null=True
     )

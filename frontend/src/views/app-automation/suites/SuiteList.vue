@@ -20,7 +20,7 @@
           <el-col :span="5">
             <el-form-item label="所属项目">
               <el-select v-model="projectFilter" placeholder="全部项目" clearable filterable style="width:100%" @change="loadSuites">
-                <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+                <ProjectOptions :projects="projectList" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -160,7 +160,7 @@
         </el-form-item>
         <el-form-item label="所属项目">
           <el-select v-model="suiteForm.project" placeholder="请选择项目" clearable filterable style="width:100%">
-            <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+            <ProjectOptions :projects="projectList" />
           </el-select>
         </el-form-item>
         <el-form-item label="描述">
@@ -305,6 +305,7 @@ import {
 } from '@/api/app-automation'
 import { getExecutionStatusType, getExecutionStatusText, getDisplayStatus, formatDateTime } from '@/utils/app-automation-helpers'
 import { safeOpenUrl } from '@/utils/safeOpen'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 // ===== 响应式数据 =====
 const loading = ref(false)

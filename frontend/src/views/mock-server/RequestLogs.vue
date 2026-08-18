@@ -7,7 +7,7 @@
     <!-- 筛选 -->
     <div class="filter-bar">
       <el-select v-model="projectId" :placeholder="$t('mockServer.selectProject')" clearable style="width: 250px" @change="loadLogs">
-        <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+        <ProjectOptions :projects="projectList" />
       </el-select>
       <el-select v-model="methodFilter" :placeholder="$t('mockServer.filterMethod')" clearable style="width: 120px; margin-left: 12px" @change="loadLogs">
         <el-option v-for="m in ['GET','POST','PUT','DELETE','PATCH']" :key="m" :label="m" :value="m" />
@@ -106,6 +106,7 @@
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getMockProjects, getMockLogs, clearProjectLogs } from '@/api/mock-server'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const logs = ref([])
 const projectList = ref([])
@@ -123,6 +124,12 @@ function formatDate(dateStr) {
 }
 
 function formatJson(data) {
+  if (data === undefined || data === null) return '(空)'
+  if (typeof data === 'object' && Object.keys(data).length === 0) return '(空)'
+  if (typeof data === 'string') {
+    if (!data.trim()) return '(空)'
+    return formatBody(data)
+  }
   try { return JSON.stringify(data, null, 2) } catch { return String(data) }
 }
 

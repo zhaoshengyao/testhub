@@ -164,12 +164,10 @@
 
             <div class="form-group">
               <label>{{ $t('requirementAnalysis.associatedProject') }}</label>
-              <select v-model="manualInput.selectedProject" class="form-select">
-                <option value="">{{ $t('requirementAnalysis.selectProject') }}</option>
-                <option v-for="project in projects" :key="project.id" :value="project.id">
-                  {{ project.name }}
-                </option>
-              </select>
+              <el-select v-model="manualInput.selectedProject" :placeholder="$t('requirementAnalysis.selectProject')" clearable style="width: 100%">
+                <el-option :label="$t('requirementAnalysis.selectProject')" value="" />
+                <ProjectOptions :projects="projects" />
+              </el-select>
             </div>
 
             <button
@@ -232,12 +230,10 @@
 
             <div class="form-group">
               <label>{{ $t('requirementAnalysis.associatedProject') }}</label>
-              <select v-model="selectedProject" class="form-select">
-                <option value="">{{ $t('requirementAnalysis.selectProject') }}</option>
-                <option v-for="project in projects" :key="project.id" :value="project.id">
-                  {{ project.name }}
-                </option>
-              </select>
+              <el-select v-model="selectedProject" :placeholder="$t('requirementAnalysis.selectProject')" clearable style="width: 100%">
+                <el-option :label="$t('requirementAnalysis.selectProject')" value="" />
+                <ProjectOptions :projects="projects" />
+              </el-select>
             </div>
 
             <button
@@ -286,12 +282,10 @@
 
             <div class="form-group">
               <label>{{ $t('requirementAnalysis.associatedProject') }}</label>
-              <select v-model="aiRecognitionInput.selectedProject" class="form-select">
-                <option value="">{{ $t('requirementAnalysis.selectProject') }}</option>
-                <option v-for="project in projects" :key="project.id" :value="project.id">
-                  {{ project.name }}
-                </option>
-              </select>
+              <el-select v-model="aiRecognitionInput.selectedProject" :placeholder="$t('requirementAnalysis.selectProject')" clearable style="width: 100%">
+                <el-option :label="$t('requirementAnalysis.selectProject')" value="" />
+                <ProjectOptions :projects="projects" />
+              </el-select>
             </div>
 
             <button
@@ -416,6 +410,7 @@ import api from '@/utils/api'
 import { ElMessage } from 'element-plus'
 import * as XLSX from 'xlsx'
 import { useUserStore } from '@/stores/user'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 export default {
   name: 'RequirementAnalysisView',

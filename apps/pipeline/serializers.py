@@ -6,13 +6,21 @@ from rest_framework import serializers
 from .models import PipelineRun
 from apps.users.serializers import UserSerializer
 from apps.projects.models import Project
-from apps.api_testing.models import ApiProject
+
+# 缓存哨兵：区分「尚未查询」与「查询结果为 None」（P5 序列化器查询合并）
+_MISSING = object()
 
 
 class PipelineRunSerializer(serializers.ModelSerializer):
-    """流水线运行详情序列化器"""
+    """流水线运行详情序列化器（自包含：详情页不用来回跳模块）"""
     created_by = UserSerializer(read_only=True)
     project_name = serializers.SerializerMethodField()
+    # ── 「第四层」自包含字段 ──
+    artifact_preview = serializers.SerializerMethodField()      # 全部产物标题（功能/UI/接口）
+    requirement_analysis = serializers.SerializerMethodField()  # 需求分析 AI 原始产出
+    writer_model = serializers.SerializerMethodField()         # 本次 writer 模型 + 端点
+    resolved_config = serializers.SerializerMethodField()       # UI/接口开关 + 绑定项目解析
+    token_usage = serializers.SerializerMethodField()          # A+B 真实 LLM token 用量
 
     class Meta:
         model = PipelineRun
@@ -20,7 +28,10 @@ class PipelineRunSerializer(serializers.ModelSerializer):
             'id', 'name', 'project', 'project_name', 'created_by',
             'source', 'input_config', 'status', 'current_stage',
             'progress', 'artifacts', 'error_message', 'options',
-            'created_at', 'started_at', 'completed_at',
+            'stage_logs', 'created_at', 'started_at', 'completed_at',
+            # 「第四层」自包含字段
+            'artifact_preview', 'requirement_analysis', 'writer_model',
+            'resolved_config', 'token_usage',
         ]
         read_only_fields = [
             'id', 'status', 'current_stage', 'progress', 'artifacts',
@@ -29,6 +40,157 @@ class PipelineRunSerializer(serializers.ModelSerializer):
 
     def get_project_name(self, obj):
         return obj.project.name if obj.project else ''
+
+    # ───────────────────────── 第四层：自包含字段 ─────────────────────────
+    def get_artifact_preview(self, obj):
+        """全部产物标题（功能用例 / UI用例 / 接口），供详情页内联展开，无需跳转模块。
+
+        功能用例带 steps（直接 TextField）；UI 用例带 description（其步骤挂在 TestScript，
+        不在此内联以避免重查询）；接口取 name/method/url。
+        """
+        arts = obj.artifacts or {}
+        preview = {'functional': [], 'ui': [], 'api': []}
+
+        func_ids = arts.get('testcase_ids') or []
+        if func_ids:
+            from apps.testcases.models import TestCase
+            rows = TestCase.objects.filter(id__in=func_ids).values(
+                'id', 'title', 'priority', 'status', 'steps'
+            )
+            preview['functional'] = [
+                {
+                    'id': r['id'],
+                    'title': r['title'],
+                    'priority': r['priority'],
+                    'status': r['status'],
+                    'steps': r['steps'] or '',
+                }
+                for r in rows
+            ]
+
+        ui_ids = arts.get('ui_case_ids') or []
+        if ui_ids:
+            from apps.ui_automation.models import TestCase as UiTestCase
+            rows = UiTestCase.objects.filter(id__in=ui_ids).values(
+                'id', 'name', 'priority', 'status', 'description'
+            )
+            preview['ui'] = [
+                {
+                    'id': r['id'],
+                    'title': r['name'],
+                    'priority': r['priority'],
+                    'status': r['status'],
+                    'description': r['description'] or '',
+                }
+                for r in rows
+            ]
+
+        api_collection_id = arts.get('api_collection_id')
+        if api_collection_id:
+            from apps.api_testing.models import ApiRequest
+            rows = ApiRequest.objects.filter(collection_id=api_collection_id).values(
+                'id', 'name', 'method', 'url'
+            )
+            preview['api'] = [
+                {
+                    'id': r['id'],
+                    'title': r['name'],
+                    'method': r['method'],
+                    'url': r['url'] or '',
+                }
+                for r in rows
+            ]
+
+        preview['counts'] = {
+            'functional': len(preview['functional']),
+            'ui': len(preview['ui']),
+            'api': len(preview['api']),
+        }
+        return preview
+
+    def _get_req_task(self, obj):
+        """缓存并复用 TestCaseGenerationTask 查询。
+
+        get_requirement_analysis 与 get_writer_model 都需要按 requirement_task_id
+        查同一条 TestCaseGenerationTask（并预加载 writer_model_config 外键），
+        合并为一次查询并缓存到实例属性，避免详情接口重复打两次库（P5 优化）。
+        """
+        cached = getattr(obj, '_req_task_cache', _MISSING)
+        if cached is not _MISSING:
+            return cached
+        req_task_id = (obj.artifacts or {}).get('requirement_task_id')
+        if not req_task_id:
+            obj._req_task_cache = None
+            return None
+        from apps.requirement_analysis.models import TestCaseGenerationTask
+        try:
+            task = TestCaseGenerationTask.objects.select_related(
+                'writer_model_config'
+            ).get(task_id=req_task_id)
+        except TestCaseGenerationTask.DoesNotExist:
+            task = None
+        obj._req_task_cache = task
+        return task
+
+    def get_requirement_analysis(self, obj):
+        """需求分析阶段 AI 原始产出（generated_test_cases）。"""
+        task = self._get_req_task(obj)
+        if not task:
+            return None
+        return task.generated_test_cases or ''
+
+    def get_writer_model(self, obj):
+        """本轮 writer 模型名 + 端点域名（确认「这次配对了没」）。"""
+        task = self._get_req_task(obj)
+        if not task:
+            return None
+        cfg = task.writer_model_config
+        if not cfg:
+            return None
+        domain = ''
+        try:
+            from urllib.parse import urlparse
+            domain = urlparse(cfg.base_url).netloc or cfg.base_url
+        except Exception:
+            domain = cfg.base_url
+        return {'model_name': cfg.model_name, 'base_url_domain': domain}
+
+    def get_resolved_config(self, obj):
+        """运行输入解析：来源/需求/UI/接口开关 + 绑定项目名 + 策略 + 运行选项。
+
+        作为详情页「运行输入摘要」单卡的唯一数据源，替代原分散的输入配置卡 / 运行选项卡。
+        """
+        cfg = obj.input_config or {}
+        ui = cfg.get('ui_automation') or {}
+        api = cfg.get('api_scan') or {}
+
+        def _project_info(pid):
+            if not pid:
+                return {'project_id': None, 'project_name': None}
+            try:
+                p = Project.objects.get(id=pid)
+                return {'project_id': p.id, 'project_name': p.name}
+            except Project.DoesNotExist:
+                return {'project_id': pid, 'project_name': None}
+
+        out = {
+            'source': obj.source,
+            'requirement_text': cfg.get('requirement_text') or '',
+            'target_url': cfg.get('target_url') or '',
+            'ai_instruction': cfg.get('ai_instruction') or '',
+            'auto_review': bool((obj.options or {}).get('auto_review', False)),
+            'ui_automation': {'enabled': bool(ui.get('enabled')), **_project_info(ui.get('ui_project_id'))},
+            'api_scan': {
+                'enabled': bool(api.get('enabled')),
+                'strategy': (api.get('strategy') or api.get('explore_mode') or 'manual'),
+                **_project_info(api.get('api_project_id')),
+            },
+        }
+        return out
+
+    def get_token_usage(self, obj):
+        """A+B 真实 LLM token 用量（来自 run.artifacts['token_usage']）。"""
+        return (obj.artifacts or {}).get('token_usage')
 
     def to_representation(self, instance):
         """序列化输出时剥离加密凭据（credentials_enc），避免密文泄露到接口响应。"""
@@ -74,6 +236,13 @@ class PipelineRunCreateSerializer(serializers.Serializer):
                   'domains/account/password）。reuse_storage_state=true 时复用上一次运行的登录态免密重跑；'
                   '凭据仅运行时使用，不持久化',
     )
+    ui_automation = serializers.JSONField(
+        required=False,
+        default=dict,
+        help_text='UI 自动化用例生成配置（方案A 轻量映射）。启用时需提供 ui_project_id（目标 UI 项目，'
+                  '须当前用户可访问），流水线会把生成的功能用例映射为 ui_automation 草稿用例，'
+                  '无真实元素定位，供后续编辑。结构：{enabled, ui_project_id}',
+    )
 
     def validate_project_id(self, value):
         # 校验项目存在且当前用户为 owner 或成员（P2-3：补归属校验，避免对任意项目发起流水线）
@@ -100,7 +269,7 @@ class PipelineRunCreateSerializer(serializers.Serializer):
             if not api_project_id:
                 raise serializers.ValidationError('接口扫描已启用时 api_project_id 不能为空')
             user = self.context['request'].user
-            visible = ApiProject.objects.filter(
+            visible = Project.objects.filter(
                 Q(id=api_project_id),
                 Q(owner=user) | Q(members=user),
             ).exists()
@@ -144,6 +313,22 @@ class PipelineRunCreateSerializer(serializers.Serializer):
                     raise serializers.ValidationError('domains 必须为字符串数组')
                 if not all(isinstance(d, str) for d in domains):
                     raise serializers.ValidationError('domains 元素必须为字符串')
+
+        # UI 自动化用例生成配置校验（方案A）
+        ui_automation = data.get('ui_automation') or {}
+        if ui_automation.get('enabled'):
+            ui_project_id = ui_automation.get('ui_project_id')
+            if not ui_project_id:
+                raise serializers.ValidationError('UI 自动化用例生成已启用时 ui_project_id 不能为空')
+            user = self.context['request'].user
+            visible = Project.objects.filter(
+                Q(id=ui_project_id),
+                Q(owner=user) | Q(members=user),
+            ).exists()
+            if not visible:
+                raise serializers.ValidationError(
+                    f'ui_project_id={ui_project_id} 不存在或当前用户无权访问'
+                )
         return data
 
     def create(self, validated_data):
@@ -177,6 +362,7 @@ class PipelineRunCreateSerializer(serializers.Serializer):
                 'target_url': validated_data.get('target_url', ''),
                 'ai_instruction': validated_data.get('ai_instruction', ''),
                 'api_scan': persisted_scan,
+                'ui_automation': validated_data.get('ui_automation') or {},
             },
             options={
                 'auto_review': validated_data.get('auto_review', True),

@@ -9,29 +9,30 @@ export function getDashboardStats() {
 }
 
 // UI项目相关API
+// 方案 B：UI 项目已并入统一主项目表 /projects/；返回全部项目，前端按类型分组
 
 // 获取UI项目列表
 export function getUiProjects(params) {
   return request({
-    url: '/ui-automation/projects/',
+    url: '/projects/',
     method: 'get',
-    params
+    params: { ...params }
   })
 }
 
 // 创建UI项目
 export function createUiProject(data) {
   return request({
-    url: '/ui-automation/projects/',
+    url: '/projects/',
     method: 'post',
-    data
+    data: { ...data, category: 'ui' }
   })
 }
 
 // 获取UI项目详情
 export function getUiProjectDetail(id) {
   return request({
-    url: `/ui-automation/projects/${id}/`,
+    url: `/projects/${id}/`,
     method: 'get'
   })
 }
@@ -39,7 +40,7 @@ export function getUiProjectDetail(id) {
 // 更新UI项目
 export function updateUiProject(id, data) {
   return request({
-    url: `/ui-automation/projects/${id}/`,
+    url: `/projects/${id}/`,
     method: 'patch',
     data
   })
@@ -48,7 +49,7 @@ export function updateUiProject(id, data) {
 // 删除UI项目
 export function deleteUiProject(id) {
   return request({
-    url: `/ui-automation/projects/${id}/`,
+    url: `/projects/${id}/`,
     method: 'delete'
   })
 }

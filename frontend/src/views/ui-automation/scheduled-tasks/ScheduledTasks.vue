@@ -151,12 +151,7 @@
 
         <el-form-item :label="$t('uiAutomation.scheduledTask.relatedProject')" required>
           <el-select v-model="taskForm.project" :placeholder="$t('uiAutomation.scheduledTask.selectProject')" @change="onProjectChange">
-            <el-option
-              v-for="project in projects"
-              :key="project.id"
-              :label="project.name"
-              :value="project.id"
-            />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </el-form-item>
 
@@ -305,6 +300,7 @@ import { ref, reactive, onMounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, ArrowDown } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import {
   getScheduledTasks,
   createScheduledTask,

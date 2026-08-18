@@ -11,7 +11,7 @@ class ProjectListCreateView(generics.ListCreateAPIView):
     queryset = Project.objects.all()
     permission_classes = [permissions.IsAuthenticated]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['status', 'owner']
+    filterset_fields = ['status', 'owner', 'category']
     search_fields = ['name', 'description']
     ordering_fields = ['created_at', 'updated_at', 'name']
     ordering = ['-created_at']

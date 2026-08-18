@@ -4,20 +4,22 @@ import request from '@/utils/api'
 // Mock项目管理
 // ============================================================
 
+// 方案 B：Mock 项目已统一到主项目表 /projects/；返回全部项目，前端按类型分组；
+// toggle/regenerate/clear_logs/stats 等 Mock 专属动作仍走 /mock-server/projects/。
 export function getMockProjects(params) {
-  return request({ url: '/mock-server/projects/', method: 'get', params })
+  return request({ url: '/projects/', method: 'get', params: { ...(params || {}) } })
 }
 
 export function createMockProject(data) {
-  return request({ url: '/mock-server/projects/', method: 'post', data })
+  return request({ url: '/projects/', method: 'post', data: { ...(data || {}), category: 'mock' } })
 }
 
 export function updateMockProject(id, data) {
-  return request({ url: `/mock-server/projects/${id}/`, method: 'patch', data })
+  return request({ url: `/projects/${id}/`, method: 'patch', data })
 }
 
 export function deleteMockProject(id) {
-  return request({ url: `/mock-server/projects/${id}/`, method: 'delete' })
+  return request({ url: `/projects/${id}/`, method: 'delete' })
 }
 
 export function regenerateProjectKey(id) {

@@ -11,11 +11,12 @@ export default {
     apiTesting: '接口测试',
     uiAutomation: 'UI自动化测试',
     appAutomation: 'APP自动化测试',
-    aiIntelligentMode: 'AI 智能模式',
+    aiIntelligentMode: 'AI 智能测试',
     aiAssistant: 'AI助手',
     configuration: '配置中心',
     variables: '全局变量管理',
     pipeline: 'AI 测试流水线',
+    projects: '项目管理',
   },
   menu: {
     // AI用例生成
@@ -83,7 +84,7 @@ export default {
     aiAssistantConfig: 'AI助手配置',
 
     // 流水线
-    pipelineList: '流水线列表',
+    pipelineList: 'AI 流水线测试',
     pipelineDetail: '流水线详情',
   }
 }

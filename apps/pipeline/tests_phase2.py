@@ -24,9 +24,8 @@ class Phase2ApiScanTests(TestCase):
         self.user = User.objects.create_user(username='pl_api_test', password='pass')
         from apps.projects.models import Project
         self.project = Project.objects.create(name='PL-API', owner=self.user)
-        from apps.api_testing.models import ApiProject
-        self.api_project = ApiProject.objects.create(
-            name='目标接口项目', project_type='HTTP', status='IN_PROGRESS', owner=self.user)
+        self.api_project = Project.objects.create(category='api',
+            name='目标接口项目', project_type='HTTP', status='active', owner=self.user)
         # writer 配置（Phase 1 前置条件）
         from apps.requirement_analysis.models import AIModelConfig, PromptConfig
         AIModelConfig.objects.create(name='W', model_type='deepseek', role='writer',
@@ -79,7 +78,7 @@ class Phase2ApiScanTests(TestCase):
     @patch('apps.ui_automation.traffic_capture.capture_traffic_sync')
     @patch('apps.pipeline.services._run_generation')
     def test_run_phase1_api_scan(self, mock_gen, mock_capture, mock_analyze):
-        def _fake_gen(task):
+        def _fake_gen(task, usage_holder=None):
             task.status = 'completed'
             task.final_test_cases = '场景：登录'
             task.save()
@@ -106,7 +105,7 @@ class Phase2ApiScanTests(TestCase):
     @patch('apps.ui_automation.traffic_capture.capture_traffic_sync')
     @patch('apps.pipeline.services._run_generation')
     def test_idempotent_skip_existing(self, mock_gen, mock_capture, mock_analyze):
-        def _fake_gen(task):
+        def _fake_gen(task, usage_holder=None):
             task.status = 'completed'
             task.final_test_cases = '场景：登录'
             task.save()
@@ -130,7 +129,7 @@ class Phase2ApiScanTests(TestCase):
     @patch('apps.ui_automation.traffic_capture.capture_traffic_sync')
     @patch('apps.pipeline.services._run_generation')
     def test_analyze_failure_not_block(self, mock_gen, mock_capture, mock_analyze):
-        def _fake_gen(task):
+        def _fake_gen(task, usage_holder=None):
             task.status = 'completed'
             task.final_test_cases = 'x'
             task.save()
@@ -160,7 +159,7 @@ class Phase2ApiScanTests(TestCase):
 
         captured = {}
 
-        def _fake_gen(task):
+        def _fake_gen(task, usage_holder=None):
             task.status = 'completed'
             task.final_test_cases = '场景：登录'
             task.save()
@@ -186,7 +185,7 @@ class Phase2ApiScanTests(TestCase):
     @patch('apps.pipeline.services._run_generation')
     def test_run_phase1_api_scan_swagger_strategy(self, mock_gen, mock_analyze):
         """Swagger/OpenAPI 抓取策略：fetch 规范 → SwaggerImporter 入库 → AI 分析。"""
-        def _fake_gen(task):
+        def _fake_gen(task, usage_holder=None):
             task.status = 'completed'
             task.final_test_cases = 'x'
             task.save()
@@ -229,7 +228,7 @@ class Phase2ApiScanTests(TestCase):
     @patch('apps.pipeline.services._run_generation')
     def test_run_phase1_api_scan_swagger_ssrf_skips(self, mock_gen):
         """swagger_url 使用危险协议时，SSRF 防护跳过扫描且不创建接口。"""
-        def _fake_gen(task):
+        def _fake_gen(task, usage_holder=None):
             task.status = 'completed'
             task.final_test_cases = 'x'
             task.save()
@@ -259,11 +258,10 @@ class PipelineApiScanValidationTests(TestCase):
         self.client.force_authenticate(self.user)
         from apps.projects.models import Project
         self.project = Project.objects.create(name='PV', owner=self.user)
-        from apps.api_testing.models import ApiProject
-        self.my_api = ApiProject.objects.create(
-            name='我的', project_type='HTTP', status='IN_PROGRESS', owner=self.user)
-        self.other_api = ApiProject.objects.create(
-            name='他人', project_type='HTTP', status='IN_PROGRESS', owner=self.other)
+        self.my_api = Project.objects.create(category='api',
+            name='我的', project_type='HTTP', status='active', owner=self.user)
+        self.other_api = Project.objects.create(category='api',
+            name='他人', project_type='HTTP', status='active', owner=self.other)
 
     def _payload(self, api_project_id, with_creds=True):
         p = {

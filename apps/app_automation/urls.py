@@ -4,7 +4,6 @@ from .views.execution_views import serve_report_file
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    AppProjectViewSet,
     AppConfigViewSet,
     AppDeviceViewSet,
     AppElementViewSet,
@@ -23,7 +22,6 @@ from .views import (
 router = DefaultRouter()
 
 # 注册ViewSets
-router.register(r'projects', AppProjectViewSet, basename='app-project')
 router.register(r'config', AppConfigViewSet, basename='app-config')
 router.register(r'dashboard', AppDashboardViewSet, basename='app-dashboard')
 router.register(r'devices', AppDeviceViewSet, basename='app-device')

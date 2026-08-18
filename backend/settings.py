@@ -122,25 +122,61 @@ TEMPLATES = [
 WSGI_APPLICATION = 'backend.wsgi.application'
 ASGI_APPLICATION = 'backend.asgi.application'
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.mysql',
-        'NAME': config('DB_NAME', default='testhub'),
-        'USER': config('DB_USER', default='root'),
-        'PASSWORD': config('DB_PASSWORD', default=''),  # 移除硬编码默认密码
-        'HOST': config('DB_HOST', default='127.0.0.1'),
-        'PORT': config('DB_PORT', default='3306'),
-        'OPTIONS': {
-            'charset': 'utf8mb4',
-            'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
-        },
-        'TEST': {},
-    } if not IS_TESTING else {
-        # 测试环境使用 SQLite 内存数据库，避免 MySQL 内存不足崩溃
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': ':memory:',
+# ── 数据库配置 ──────────────────────────────────────────────────────
+# 开发环境默认使用文件版 SQLite（项目根目录 dev.sqlite3），免去本地安装
+# 与维护 MySQL 的负担；如需切回 MySQL，在 .env 中设置 USE_SQLITE=false 即可。
+# 执行单元测试（manage.py test / pytest）时始终使用 SQLite 内存库，
+# 保证用例间数据隔离、且不依赖任何外部数据库进程。
+USE_SQLITE = config('USE_SQLITE', default=True, cast=bool)
+
+if IS_TESTING:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': ':memory:',
+        }
     }
-}
+elif USE_SQLITE:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': str(BASE_DIR / 'dev.sqlite3'),
+            'OPTIONS': {
+                # 开发环境多进程（runserver + celery worker）并发读写同一文件，
+                # 加大 busy_timeout 缓解 'database is locked' 报错
+                'timeout': 30,
+            },
+        }
+    }
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.mysql',
+            'NAME': config('DB_NAME', default='testhub'),
+            'USER': config('DB_USER', default='root'),
+            'PASSWORD': config('DB_PASSWORD', default=''),  # 移除硬编码默认密码
+            'HOST': config('DB_HOST', default='127.0.0.1'),
+            'PORT': config('DB_PORT', default='3306'),
+            'OPTIONS': {
+                'charset': 'utf8mb4',
+                'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
+            },
+            'TEST': {},
+        }
+    }
+
+
+# ── SQLite 并发优化：启用 WAL 日志模式，降低多进程锁竞争 ──────────────
+def _enable_sqlite_wal(sender, connection, **kwargs):
+    if connection.vendor == 'sqlite':
+        with connection.cursor() as cur:
+            cur.execute("PRAGMA journal_mode=WAL;")
+            cur.execute("PRAGMA busy_timeout=30000;")
+
+
+from django.db.backends.signals import connection_created
+
+connection_created.connect(_enable_sqlite_wal)
 
 AUTH_PASSWORD_VALIDATORS = [
     {

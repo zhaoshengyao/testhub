@@ -24,18 +24,30 @@ class ProjectSerializer(serializers.ModelSerializer):
     owner = UserSerializer(read_only=True)
     members = ProjectMemberSerializer(source='projectmember_set', many=True, read_only=True)
     environments = ProjectEnvironmentSerializer(many=True, read_only=True)
-    
+    mock_url = serializers.SerializerMethodField()
+
     class Meta:
         model = Project
-        fields = ['id', 'name', 'description', 'status', 'owner', 'members', 
-                 'environments', 'created_at', 'updated_at']
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        fields = ['id', 'name', 'description', 'status', 'category', 'owner', 'members',
+                 'environments', 'created_at', 'updated_at',
+                 # 方案 B：各测试类型项目并入主表后的专属字段
+                 'start_date', 'end_date', 'project_type', 'ui_base_url',
+                 'project_key', 'mock_base_url', 'cors_enabled', 'is_public', 'mock_url']
+        read_only_fields = ['id', 'created_at', 'updated_at', 'project_key']
+
+    def get_mock_url(self, obj):
+        if obj.category != 'mock' or not obj.project_key:
+            return ''
+        return f'/mock/{obj.project_key}'
 
 class ProjectCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Project
-        fields = ['name', 'description', 'status']
-    
+        fields = ['name', 'description', 'status', 'category',
+                  'start_date', 'end_date', 'project_type', 'ui_base_url',
+                  'mock_base_url', 'cors_enabled', 'is_public']
+
     def create(self, validated_data):
         validated_data['owner'] = self.context['request'].user
+        # project_key 由 Project.save() 在 category='mock' 时自动生成
         return super().create(validated_data)

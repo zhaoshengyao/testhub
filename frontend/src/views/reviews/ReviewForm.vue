@@ -24,12 +24,7 @@
                 :placeholder="$t('reviewForm.selectProject')"
                 @change="onProjectChange"
               >
-                <el-option
-                  v-for="project in projects"
-                  :key="project.id"
-                  :label="project.name"
-                  :value="project.id"
-                />
+                <ProjectOptions :projects="projects" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -199,6 +194,7 @@ import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import { debounce } from 'lodash-es'
 import api from '@/utils/api'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const route = useRoute()
 const router = useRouter()

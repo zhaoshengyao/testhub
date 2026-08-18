@@ -1,7 +1,7 @@
 from rest_framework import viewsets, status, filters
-from rest_framework.decorators import action, api_view
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.permissions import BasePermission, IsAuthenticated
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from django.db.models import Count, Q
@@ -9,11 +9,12 @@ from django.utils import timezone
 from datetime import timedelta
 
 from apps.core.pagination import StandardPagination
-from .models import MockProject, MockRoute, MockLog
+from apps.projects.models import Project
+from .models import MockRoute, MockLog
 from .serializers import (
     MockProjectSerializer, MockProjectListSerializer,
     MockRouteSerializer, MockRouteListSerializer,
-    MockLogSerializer, MockLogListSerializer,
+    MockLogSerializer,
     MockStatsSerializer,
 )
 from .engine import handle_mock_request
@@ -24,8 +25,13 @@ from .engine import handle_mock_request
 # ============================================================
 
 class MockProjectViewSet(viewsets.ModelViewSet):
-    """Mock项目管理"""
-    queryset = MockProject.objects.all()
+    """Mock项目管理（方案 B：底层为主 projects.Project，category='mock'）
+
+    统一后 Mock 项目的 CRUD 也可走 /api/projects/?category=mock，
+    此处保留 /api/mock-server/projects/ 是为了承载 Mock 独有动作
+    （regenerate_key / toggle_status / clear_logs / stats）与 URL 契约。
+    """
+    queryset = Project.objects.filter(category='mock')
     permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['status', 'owner']
@@ -40,9 +46,9 @@ class MockProjectViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        return MockProject.objects.filter(
+        return Project.objects.filter(category='mock').filter(
             Q(owner=user) | Q(members=user)
-        ).select_related('owner').prefetch_related('members').distinct()
+        ).select_related('owner').prefetch_related('projectmember_set__user').distinct()
 
     @action(detail=True, methods=['post'])
     def regenerate_key(self, request, pk=None):
@@ -55,9 +61,9 @@ class MockProjectViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def toggle_status(self, request, pk=None):
-        """切换项目状态"""
+        """切换项目状态（主项目状态语义：active ↔ paused）"""
         project = self.get_object()
-        project.status = 'INACTIVE' if project.status == 'ACTIVE' else 'ACTIVE'
+        project.status = 'paused' if project.status == 'active' else 'active'
         project.save(update_fields=['status', 'updated_at'])
         return Response({'status': project.status})
 
@@ -75,18 +81,18 @@ class MockProjectViewSet(viewsets.ModelViewSet):
         today = timezone.now().date()
         week_start = today - timedelta(days=7)
 
-        routes_total = project.routes.count()
-        routes_active = project.routes.filter(is_active=True).count()
-        logs_today = project.logs.filter(created_at__date=today).count()
-        logs_week = project.logs.filter(created_at__date__gte=week_start).count()
-        matched_today = project.logs.filter(created_at__date=today, matched=True).count()
+        routes_total = project.mock_routes.count()
+        routes_active = project.mock_routes.filter(is_active=True).count()
+        logs_today = project.mock_logs.filter(created_at__date=today).count()
+        logs_week = project.mock_logs.filter(created_at__date__gte=week_start).count()
+        matched_today = project.mock_logs.filter(created_at__date=today, matched=True).count()
 
         # 最近7天每日请求量
         daily_stats = []
         for i in range(7):
             day = today - timedelta(days=i)
-            day_count = project.logs.filter(created_at__date=day).count()
-            day_matched = project.logs.filter(created_at__date=day, matched=True).count()
+            day_count = project.mock_logs.filter(created_at__date=day).count()
+            day_matched = project.mock_logs.filter(created_at__date=day, matched=True).count()
             daily_stats.append({
                 'date': day.isoformat(),
                 'total': day_count,
@@ -183,8 +189,8 @@ class MockLogViewSet(viewsets.ReadOnlyModelViewSet):
     pagination_class = StandardPagination
 
     def get_serializer_class(self):
-        if self.action == 'list':
-            return MockLogListSerializer
+        # 日志详情（请求/响应头与体）对排错很重要，列表也直接返回完整字段，
+        # 避免展开行取不到 request_headers/response_body 等字段导致详情面板空白。
         return MockLogSerializer
 
     def get_queryset(self):
@@ -195,12 +201,32 @@ class MockLogViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 # ============================================================
-# Mock请求处理（AllowAny - 不需要认证）
+# Mock请求处理（按项目 is_public 控制是否免登录）
 # ============================================================
 
+class MockAccessPermission(BasePermission):
+    """Mock 端点访问控制：公开项目(is_public=True)允许匿名访问；
+    非公开项目需登录。项目不存在时放行，交由 handler 返回 404。"""
+
+    def has_permission(self, request, view):
+        match = getattr(request, 'resolver_match', None)
+        project_key = match.kwargs.get('project_key') if (match and match.kwargs) else None
+        if not project_key:
+            return False
+        project = Project.objects.filter(
+            project_key=project_key, category='mock'
+        ).only('is_public').first()
+        if project is None:
+            return True  # 项目不存在，交由 handler 返回 404
+        if project.is_public:
+            return True
+        return bool(request.user and request.user.is_authenticated)
+
+
 @api_view(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS', 'HEAD'])
+@permission_classes([MockAccessPermission])
 def mock_handler(request, project_key, sub_path=''):
-    """Mock请求处理入口 - 不需要认证"""
+    """Mock请求处理入口 - 是否免登录由项目 is_public 决定"""
     return handle_mock_request(request, project_key, sub_path)
 
 
@@ -214,9 +240,11 @@ def mock_stats(request):
     user = request.user
     today = timezone.now().date()
 
-    projects = MockProject.objects.filter(Q(owner=user) | Q(members=user)).distinct()
+    projects = Project.objects.filter(category='mock').filter(
+        Q(owner=user) | Q(members=user)
+    ).distinct()
     total_projects = projects.count()
-    active_projects = projects.filter(status='ACTIVE').count()
+    active_projects = projects.filter(status='active').count()
 
     total_routes = MockRoute.objects.filter(
         Q(project__owner=user) | Q(project__members=user)

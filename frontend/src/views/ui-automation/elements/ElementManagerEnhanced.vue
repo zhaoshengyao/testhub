@@ -5,12 +5,7 @@
       <div class="sidebar">
         <div class="sidebar-header">
           <el-select v-model="selectedProject" :placeholder="$t('common.selectProject')" @change="onProjectChange">
-            <el-option
-              v-for="project in projects"
-              :key="project.id"
-              :label="project.name"
-              :value="project.id"
-            />
+            <ProjectOptions :projects="projects" />
           </el-select>
           <div class="header-actions">
             <el-button type="primary" size="small" @click="showCreatePageDialog = true" :title="$t('uiAutomation.element.createPage')">
@@ -261,6 +256,7 @@
 import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import {
   Plus, FolderAdd, Document, Search, Edit, Delete,
   Folder, Document as DocumentIcon, Operation, DocumentCopy, ArrowDown

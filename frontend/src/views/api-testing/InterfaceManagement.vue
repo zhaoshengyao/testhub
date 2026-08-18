@@ -5,12 +5,7 @@
       <div class="sidebar">
         <div class="sidebar-header">
           <el-select v-model="selectedProject" :placeholder="$t('apiTesting.common.selectProject')" @change="onProjectChange" style="width: 100%;">
-            <el-option
-              v-for="project in projects"
-              :key="project.id"
-              :label="project.name"
-              :value="project.id"
-            />
+            <ProjectOptions :projects="projects" />
           </el-select>
           <div class="header-actions">
             <el-input
@@ -1195,6 +1190,7 @@ import { debounce } from 'lodash-es'
 import { useI18n } from 'vue-i18n'
 import { buildApiTestingLocalVariableCategories } from '@/composables/useVariableCategories'
 import EnvironmentSelector from '@/components/EnvironmentSelector.vue'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import { useAppStore } from '@/stores/app'
 import { useRoute } from 'vue-router'
 
@@ -1414,7 +1410,7 @@ const onProjectChange = async (projectId) => {
 
 const loadProjects = async () => {
   try {
-    const response = await api.get('/api-testing/projects/')
+    const response = await api.get('/projects/')
     // 后端可能返回分页格式 { results: [...] } 或直接返回数�?
     projects.value = response.data.results || response.data || []
     if (projects.value.length > 0) {
@@ -1980,7 +1976,10 @@ const requestProtocol = computed({
     const url = selectedRequest.value?.url || ''
     const m = url.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//)
     if (m) return m[1].toLowerCase()
-    return selectedRequest.value?.request_type === 'WEBSOCKET' ? 'wss' : 'https'
+    // 默认 http：API 测试工具惯例（Postman/Apifox 都是 http 优先），
+    // 避免用户输入无 scheme URL（如 127.0.0.1:8000/...）时被自动补成 https
+    // 打到 HTTP 服务导致 SSL WRONG_VERSION_NUMBER。HTTPS 由用户在下拉中显式选择。
+    return selectedRequest.value?.request_type === 'WEBSOCKET' ? 'wss' : 'http'
   },
   set: (proto) => {
     if (!selectedRequest.value) return
@@ -2061,8 +2060,13 @@ const sendRequest = async () => {
   try {
     sending.value = true
 
-    // 发送请求前先自动保存当前的修改
-    // await saveRequest()
+    // 发送请求前先自动保存当前的修改（新建接口需先落库拿到 id，否则 execute 拼出 /requests/null/execute/ 必崩）
+    if (!selectedRequest.value.id) {
+      await saveRequest()
+      if (!selectedRequest.value.id) {
+        return  // 保存失败，saveRequest 已提示，不再继续
+      }
+    }
 
     // 准备请求体数�?
     let bodyData = {}
@@ -2131,7 +2135,7 @@ const sendRequest = async () => {
     
     ElMessage.success('请求成功')
   } catch (error) {
-    const msg = error.response?.data?.error || '请求失败'
+    const msg = error.response?.data?.error || error.response?.data?.detail || error.message || '请求失败'
     ElMessage.error(msg)
     console.error('请求失败:', error)
   } finally {

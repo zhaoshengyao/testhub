@@ -2,7 +2,8 @@
 from django.test import TestCase, RequestFactory
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
-from .models import MockProject, MockRoute, MockLog
+from apps.projects.models import Project
+from .models import MockRoute, MockLog
 from .engine import handle_mock_request
 
 User = get_user_model()
@@ -13,30 +14,41 @@ User = get_user_model()
 # ============================================================
 
 class MockProjectModelTest(TestCase):
-    """Mock项目模型测试"""
+    """Mock项目模型测试（方案 B：底层为 projects.Project, category='mock'）"""
 
     def setUp(self):
         self.user = User.objects.create_user(username='testuser', password='testpass123')
 
     def test_create_project(self):
-        project = MockProject.objects.create(
+        project = Project.objects.create(category='mock',
             name='测试项目', owner=self.user, project_key='test123'
         )
         self.assertEqual(project.name, '测试项目')
         self.assertEqual(project.project_key, 'test123')
-        self.assertEqual(project.status, 'ACTIVE')
+        self.assertEqual(project.status, 'active')
         self.assertTrue(project.cors_enabled)
         self.assertEqual(str(project), '测试项目')
 
+    def test_project_key_auto_generated(self):
+        """category='mock' 且未显式给 key 时，save() 自动生成 12 位唯一标识"""
+        project = Project.objects.create(category='mock', name='自动Key', owner=self.user)
+        self.assertEqual(len(project.project_key), 12)
+        self.assertTrue(project.project_key.isalnum())
+
     def test_generate_project_key(self):
-        project = MockProject(owner=self.user, name='temp')
+        project = Project(category='mock', owner=self.user, name='temp')
         key = project.generate_project_key()
         self.assertEqual(len(key), 12)
         self.assertTrue(key.isalnum())
 
+    def test_generate_project_key_non_mock(self):
+        """非 mock 分类不产生 project_key"""
+        project = Project(category='core', owner=self.user, name='core-proj')
+        self.assertIsNone(project.generate_project_key())
+
     def test_project_key_unique(self):
-        MockProject.objects.create(name='P1', owner=self.user, project_key='unique1')
-        project = MockProject(owner=self.user, name='P2')
+        Project.objects.create(category='mock', name='P1', owner=self.user, project_key='unique1')
+        project = Project(category='mock', owner=self.user, name='P2')
         key = project.generate_project_key()
         self.assertNotEqual(key, 'unique1')
 
@@ -46,7 +58,7 @@ class MockRouteModelTest(TestCase):
 
     def setUp(self):
         self.user = User.objects.create_user(username='testuser', password='testpass123')
-        self.project = MockProject.objects.create(
+        self.project = Project.objects.create(category='mock', 
             name='测试项目', owner=self.user, project_key='test123'
         )
 
@@ -120,7 +132,7 @@ class MockLogModelTest(TestCase):
 
     def setUp(self):
         self.user = User.objects.create_user(username='testuser', password='testpass123')
-        self.project = MockProject.objects.create(
+        self.project = Project.objects.create(category='mock', 
             name='测试项目', owner=self.user, project_key='test123'
         )
 
@@ -151,7 +163,7 @@ class MockEngineTest(APITestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='testuser', password='testpass123')
         self.client.force_authenticate(user=self.user)
-        self.project = MockProject.objects.create(
+        self.project = Project.objects.create(category='mock', 
             name='测试项目', owner=self.user, project_key='testkey'
         )
 
@@ -160,8 +172,8 @@ class MockEngineTest(APITestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_handle_inactive_project(self):
-        project = MockProject.objects.create(
-            name='停用项目', owner=self.user, project_key='inactive1', status='INACTIVE'
+        project = Project.objects.create(category='mock',
+            name='停用项目', owner=self.user, project_key='inactive1', status='paused'
         )
         response = self.client.get('/mock/inactive1/users')
         self.assertEqual(response.status_code, 403)
@@ -260,36 +272,49 @@ class MockProjectAPITest(APITestCase):
         self.assertEqual(response.data['name'], '新项目')
         self.assertIn('project_key', response.data)
         self.assertEqual(len(response.data['project_key']), 12)
+        # 方案 B：写入主项目表且分类固定为 mock
+        created = Project.objects.get(id=response.data['id'])
+        self.assertEqual(created.category, 'mock')
+        self.assertEqual(created.owner, self.user)
 
     def test_list_projects(self):
-        MockProject.objects.create(name='P1', owner=self.user, project_key='key1')
-        MockProject.objects.create(name='P2', owner=self.user, project_key='key2')
+        Project.objects.create(category='mock', name='P1', owner=self.user, project_key='key1')
+        Project.objects.create(category='mock', name='P2', owner=self.user, project_key='key2')
         response = self.client.get('/api/mock-server/projects/')
         self.assertEqual(response.status_code, 200)
         # 分页格式
         data = response.data.get('results', response.data) if isinstance(response.data, dict) else response.data
         self.assertEqual(len(data), 2)
 
+    def test_list_excludes_non_mock_projects(self):
+        """非 mock 分类的主项目不应出现在 Mock 项目列表中"""
+        Project.objects.create(category='mock', name='M1', owner=self.user, project_key='mk1')
+        Project.objects.create(category='core', name='C1', owner=self.user)
+        Project.objects.create(category='api', name='A1', owner=self.user)
+        response = self.client.get('/api/mock-server/projects/')
+        data = response.data.get('results', response.data) if isinstance(response.data, dict) else response.data
+        self.assertEqual([p['name'] for p in data], ['M1'])
+
     def test_update_project(self):
-        project = MockProject.objects.create(name='原名称', owner=self.user, project_key='key1')
+        project = Project.objects.create(category='mock', name='原名称', owner=self.user, project_key='key1')
         response = self.client.patch(f'/api/mock-server/projects/{project.id}/', {'name': '新名称'})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['name'], '新名称')
 
     def test_regenerate_key(self):
-        project = MockProject.objects.create(name='P1', owner=self.user, project_key='oldkey')
+        project = Project.objects.create(category='mock', name='P1', owner=self.user, project_key='oldkey')
         response = self.client.post(f'/api/mock-server/projects/{project.id}/regenerate_key/')
         self.assertEqual(response.status_code, 200)
         self.assertNotEqual(response.data['project_key'], 'oldkey')
 
     def test_toggle_status(self):
-        project = MockProject.objects.create(name='P1', owner=self.user, project_key='key1')
+        project = Project.objects.create(category='mock', name='P1', owner=self.user, project_key='key1')
         response = self.client.post(f'/api/mock-server/projects/{project.id}/toggle_status/')
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['status'], 'INACTIVE')
+        self.assertEqual(response.data['status'], 'paused')
 
     def test_project_stats(self):
-        project = MockProject.objects.create(name='P1', owner=self.user, project_key='key1')
+        project = Project.objects.create(category='mock', name='P1', owner=self.user, project_key='key1')
         response = self.client.get(f'/api/mock-server/projects/{project.id}/stats/')
         self.assertEqual(response.status_code, 200)
         self.assertIn('routes_total', response.data)
@@ -302,7 +327,7 @@ class MockRouteAPITest(APITestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='testuser', password='testpass123')
         self.client.force_authenticate(user=self.user)
-        self.project = MockProject.objects.create(name='P1', owner=self.user, project_key='key1')
+        self.project = Project.objects.create(category='mock', name='P1', owner=self.user, project_key='key1')
 
     def test_create_route(self):
         data = {
@@ -364,7 +389,7 @@ class MockLogAPITest(APITestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='testuser', password='testpass123')
         self.client.force_authenticate(user=self.user)
-        self.project = MockProject.objects.create(name='P1', owner=self.user, project_key='key1')
+        self.project = Project.objects.create(category='mock', name='P1', owner=self.user, project_key='key1')
 
     def test_list_logs(self):
         MockLog.objects.create(

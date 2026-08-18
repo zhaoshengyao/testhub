@@ -1,8 +1,10 @@
 from rest_framework import serializers
 from django.utils import timezone
 from django.conf import settings
+from apps.projects.models import Project
+from apps.projects.serializers import ProjectSerializer
 from .models import (
-    UiProject, LocatorStrategy, Element, TestScript, TestSuite,
+    LocatorStrategy, Element, TestScript, TestSuite,
     TestSuiteScript, TestSuiteTestCase, TestExecution, TestEnvironment, Screenshot,
     ElementGroup, PageObject, PageObjectElement, ScriptStep, ScriptElementUsage,
     TestCase, TestCaseStep, TestCaseExecution, OperationRecord,
@@ -14,28 +16,6 @@ from .models import (
 from apps.users.serializers import UserNestedSerializer as UserSerializer
 
 
-class UiProjectSerializer(serializers.ModelSerializer):
-    owner = UserSerializer(read_only=True)
-    members = UserSerializer(many=True, read_only=True)
-
-    class Meta:
-        model = UiProject
-        fields = '__all__'
-        read_only_fields = ('created_at', 'updated_at')
-
-
-class UiProjectCreateSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = UiProject
-        fields = ('name', 'description', 'status', 'base_url', 'start_date', 'end_date', 'owner', 'members')
-
-
-class UiProjectUpdateSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = UiProject
-        fields = ('name', 'description', 'status', 'base_url', 'start_date', 'end_date', 'members')
-
-
 class LocatorStrategySerializer(serializers.ModelSerializer):
     class Meta:
         model = LocatorStrategy
@@ -43,7 +23,7 @@ class LocatorStrategySerializer(serializers.ModelSerializer):
 
 
 class ElementSerializer(serializers.ModelSerializer):
-    project = UiProjectSerializer(read_only=True)
+    project = ProjectSerializer(read_only=True)
     locator_strategy = LocatorStrategySerializer(read_only=True)
     created_by = UserSerializer(read_only=True)
     project_id = serializers.IntegerField(write_only=True)
@@ -58,8 +38,8 @@ class ElementSerializer(serializers.ModelSerializer):
     def validate_project_id(self, value):
         """验证项目ID是否有效"""
         try:
-            UiProject.objects.get(id=value)
-        except UiProject.DoesNotExist:
+            Project.objects.get(id=value)
+        except Project.DoesNotExist:
             raise serializers.ValidationError("请选择有效的项目")
         return value
 
@@ -87,7 +67,7 @@ class ElementSerializer(serializers.ModelSerializer):
         locator_strategy_id = validated_data.pop('locator_strategy_id', None)
         group_id = validated_data.pop('group_id', None)
 
-        validated_data['project'] = UiProject.objects.get(id=project_id)
+        validated_data['project'] = Project.objects.get(id=project_id)
 
         if locator_strategy_id:
             validated_data['locator_strategy'] = LocatorStrategy.objects.get(id=locator_strategy_id)
@@ -104,7 +84,7 @@ class ElementSerializer(serializers.ModelSerializer):
         group_id = validated_data.pop('group_id', None)
 
         if project_id:
-            validated_data['project'] = UiProject.objects.get(id=project_id)
+            validated_data['project'] = Project.objects.get(id=project_id)
 
         if locator_strategy_id:
             validated_data['locator_strategy'] = LocatorStrategy.objects.get(id=locator_strategy_id)
@@ -119,7 +99,7 @@ class ElementSerializer(serializers.ModelSerializer):
 
 
 class TestScriptSerializer(serializers.ModelSerializer):
-    project = UiProjectSerializer(read_only=True)
+    project = ProjectSerializer(read_only=True)
     project_id = serializers.IntegerField(write_only=True)
 
     class Meta:
@@ -171,7 +151,7 @@ class TestSuiteTestCaseSerializer(serializers.ModelSerializer):
 
 
 class TestSuiteSerializer(serializers.ModelSerializer):
-    project = UiProjectSerializer(read_only=True)
+    project = ProjectSerializer(read_only=True)
     scripts = TestScriptSerializer(many=True, read_only=True)
     test_cases_data = serializers.SerializerMethodField()
     project_id = serializers.IntegerField(write_only=True)
@@ -207,7 +187,7 @@ class TestSuiteUpdateSerializer(serializers.ModelSerializer):
 
 
 class TestSuiteWithScriptsSerializer(serializers.ModelSerializer):
-    project = UiProjectSerializer(read_only=True)
+    project = ProjectSerializer(read_only=True)
     suite_scripts = TestSuiteScriptSerializer(many=True, read_only=True)
 
     class Meta:
@@ -216,7 +196,7 @@ class TestSuiteWithScriptsSerializer(serializers.ModelSerializer):
 
 
 class TestExecutionSerializer(serializers.ModelSerializer):
-    project = UiProjectSerializer(read_only=True)
+    project = ProjectSerializer(read_only=True)
     test_suite = TestSuiteSerializer(read_only=True)
     test_script = TestScriptSerializer(read_only=True)
     executed_by = UserSerializer(read_only=True)
@@ -290,7 +270,7 @@ class ScreenshotSerializer(serializers.ModelSerializer):
 
 # 新增的serializers
 class ElementGroupSerializer(serializers.ModelSerializer):
-    project = UiProjectSerializer(read_only=True)
+    project = ProjectSerializer(read_only=True)
     project_id = serializers.IntegerField(write_only=True)
     elements_count = serializers.SerializerMethodField()
     children = serializers.SerializerMethodField()
@@ -302,7 +282,7 @@ class ElementGroupSerializer(serializers.ModelSerializer):
 
     def get_elements_count(self, obj):
         """获取分组下的元素数量"""
-        return obj.elements.count()
+        return obj.ui_elements.count()
 
     def get_children(self, obj):
         """获取子分组"""
@@ -318,7 +298,7 @@ class ElementGroupCreateSerializer(serializers.ModelSerializer):
 
 class ElementEnhancedSerializer(serializers.ModelSerializer):
     """增强的元素序列化器，包含新字段"""
-    project = UiProjectSerializer(read_only=True)
+    project = ProjectSerializer(read_only=True)
     group = ElementGroupSerializer(read_only=True)
     locator_strategy = LocatorStrategySerializer(read_only=True)
     created_by = UserSerializer(read_only=True)
@@ -378,7 +358,7 @@ class ElementEnhancedSerializer(serializers.ModelSerializer):
         group_id = validated_data.pop('group_id', None)
         parent_element_id = validated_data.pop('parent_element_id', None)
 
-        validated_data['project'] = UiProject.objects.get(id=project_id)
+        validated_data['project'] = Project.objects.get(id=project_id)
         validated_data['locator_strategy'] = LocatorStrategy.objects.get(id=locator_strategy_id)
 
         if group_id:
@@ -397,7 +377,7 @@ class ElementEnhancedSerializer(serializers.ModelSerializer):
         parent_element_id = validated_data.pop('parent_element_id', None)
 
         if project_id:
-            validated_data['project'] = UiProject.objects.get(id=project_id)
+            validated_data['project'] = Project.objects.get(id=project_id)
 
         if locator_strategy_id:
             validated_data['locator_strategy'] = LocatorStrategy.objects.get(id=locator_strategy_id)
@@ -418,7 +398,7 @@ class ElementEnhancedSerializer(serializers.ModelSerializer):
 
 
 class PageObjectSerializer(serializers.ModelSerializer):
-    project = UiProjectSerializer(read_only=True)
+    project = ProjectSerializer(read_only=True)
     created_by = UserSerializer(read_only=True)
     elements_count = serializers.SerializerMethodField()
     elements = serializers.SerializerMethodField()
@@ -549,7 +529,7 @@ class TestCaseStepSerializer(serializers.ModelSerializer):
         model = TestCaseStep
         fields = [
             'id', 'step_number', 'action_type', 'element', 'element_name', 'element_locator',
-            'input_value', 'wait_time', 'assert_type', 'assert_value', 'description', 'created_at'
+            'input_value', 'key_value', 'wait_time', 'assert_type', 'assert_value', 'description', 'created_at'
         ]
 
 
@@ -618,8 +598,8 @@ class TestCaseRunSerializer(serializers.Serializer):
 
     def validate_project_id(self, value):
         try:
-            UiProject.objects.get(id=value)
-        except UiProject.DoesNotExist:
+            Project.objects.get(id=value)
+        except Project.DoesNotExist:
             raise serializers.ValidationError("项目不存在")
         return value
 
@@ -815,7 +795,7 @@ class UiScheduledTaskSerializer(serializers.ModelSerializer):
 
 
 class AICaseSerializer(serializers.ModelSerializer):
-    project = UiProjectSerializer(read_only=True)
+    project = ProjectSerializer(read_only=True)
     created_by = UserSerializer(read_only=True)
     project_id = serializers.IntegerField(write_only=True, required=False, allow_null=True)
 
@@ -830,7 +810,7 @@ class AICaseSerializer(serializers.ModelSerializer):
 
 
 class AIExecutionRecordSerializer(serializers.ModelSerializer):
-    project = UiProjectSerializer(read_only=True)
+    project = ProjectSerializer(read_only=True)
     ai_case = AICaseSerializer(read_only=True)
     executed_by = UserSerializer(read_only=True)
     project_id = serializers.IntegerField(write_only=True)

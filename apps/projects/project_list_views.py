@@ -11,7 +11,7 @@ def user_projects_list(request):
     user = request.user
     projects = Project.objects.filter(
         models.Q(owner=user) | models.Q(members=user)
-    ).distinct().values('id', 'name', 'status').order_by('name')
+    ).distinct().values('id', 'name', 'status', 'category').order_by('name')
     
     return Response({
         'results': list(projects)

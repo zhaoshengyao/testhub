@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import MockProject, MockRoute, MockLog
+from apps.projects.models import Project, ProjectMember
+from .models import MockRoute, MockLog
 
 User = get_user_model()
 
@@ -8,59 +9,88 @@ from apps.users.serializers import UserNestedSerializer as UserSerializer
 
 
 # ============================================================
-# MockProject
+# Mock 项目（方案 B：数据落在主 projects.Project，category='mock'）
 # ============================================================
 
 class MockProjectSerializer(serializers.ModelSerializer):
+    """Mock 项目序列化器。
+
+    方案 B 统一后底层模型是 projects.Project，但对外仍保留 Mock 语义字段名
+    （base_url ← mock_base_url），避免前端契约破坏。
+    """
     owner = UserSerializer(read_only=True)
-    members = UserSerializer(many=True, read_only=True)
+    members = serializers.SerializerMethodField()
     member_ids = serializers.ListField(
         child=serializers.IntegerField(), write_only=True, required=False
+    )
+    base_url = serializers.CharField(
+        source='mock_base_url', required=False, allow_blank=True, max_length=500
     )
     route_count = serializers.SerializerMethodField()
     request_count_today = serializers.SerializerMethodField()
     mock_url = serializers.SerializerMethodField()
 
     class Meta:
-        model = MockProject
+        model = Project
         fields = [
             'id', 'name', 'description', 'project_key', 'status',
-            'base_url', 'cors_enabled', 'owner', 'members', 'member_ids',
+            'base_url', 'cors_enabled', 'is_public', 'owner', 'members', 'member_ids',
             'route_count', 'request_count_today', 'mock_url',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['project_key', 'created_at', 'updated_at']
 
+    def get_members(self, obj):
+        return UserSerializer(
+            [pm.user for pm in obj.projectmember_set.select_related('user').all()],
+            many=True
+        ).data
+
     def get_route_count(self, obj):
-        return obj.routes.filter(is_active=True).count()
+        return obj.mock_routes.filter(is_active=True).count()
 
     def get_request_count_today(self, obj):
         from django.utils import timezone
         today = timezone.now().date()
-        return obj.logs.filter(created_at__date=today).count()
+        return obj.mock_logs.filter(created_at__date=today).count()
 
     def get_mock_url(self, obj):
         from django.conf import settings
         base = settings.SITE_URL if hasattr(settings, 'SITE_URL') else ''
-        return f'{base}/mock/{obj.project_key}/'
+        return f'{base}/mock/{obj.project_key}'
+
+    def _sync_members(self, project, member_ids):
+        users = User.objects.filter(id__in=member_ids)
+        keep_ids = set()
+        for user in users:
+            ProjectMember.objects.get_or_create(
+                project=project, user=user, defaults={'role': 'tester'}
+            )
+            keep_ids.add(user.id)
+        # 移除不在本次列表中的成员（owner 记录保留）
+        ProjectMember.objects.filter(project=project).exclude(
+            user_id__in=keep_ids
+        ).exclude(user_id=project.owner_id).delete()
 
     def create(self, validated_data):
         member_ids = validated_data.pop('member_ids', [])
         validated_data['owner'] = self.context['request'].user
-        # 自动生成 project_key
-        validated_data['project_key'] = MockProject().generate_project_key()
+        validated_data['category'] = 'mock'
+        # project_key 由 Project.save() 自动生成（category='mock' 且为空时）
         project = super().create(validated_data)
+        ProjectMember.objects.get_or_create(
+            project=project, user=project.owner, defaults={'role': 'owner'}
+        )
         if member_ids:
-            members = User.objects.filter(id__in=member_ids)
-            project.members.set(members)
+            self._sync_members(project, member_ids)
         return project
 
     def update(self, instance, validated_data):
         member_ids = validated_data.pop('member_ids', None)
+        validated_data.pop('category', None)  # 分类不可通过 Mock 接口改写
         project = super().update(instance, validated_data)
         if member_ids is not None:
-            members = User.objects.filter(id__in=member_ids)
-            project.members.set(members)
+            self._sync_members(project, member_ids)
         return project
 
 
@@ -71,14 +101,14 @@ class MockProjectListSerializer(serializers.ModelSerializer):
     mock_url = serializers.SerializerMethodField()
 
     class Meta:
-        model = MockProject
-        fields = ['id', 'name', 'project_key', 'status', 'owner', 'route_count', 'mock_url', 'created_at', 'updated_at']
+        model = Project
+        fields = ['id', 'name', 'project_key', 'status', 'is_public', 'owner', 'route_count', 'mock_url', 'created_at', 'updated_at']
 
     def get_route_count(self, obj):
-        return obj.routes.filter(is_active=True).count()
+        return obj.mock_routes.filter(is_active=True).count()
 
     def get_mock_url(self, obj):
-        return f'/mock/{obj.project_key}/'
+        return f'/mock/{obj.project_key}'
 
 
 # ============================================================

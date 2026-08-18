@@ -37,7 +37,7 @@ from .step_executor_utils import (
     build_select_locator_value_xpath, compute_timeout,
     format_assert_success, format_assert_failure,
     format_timeout_error, format_execution_error,
-    compute_switch_tab_timeout,
+    compute_switch_tab_timeout, normalize_key_value, selenium_keys_for,
 )
 
 
@@ -216,6 +216,7 @@ class TestExecutor:
                     'action_type': step.action_type,
                     'description': step.description,
                     'input_value': step.input_value,
+                    'key_value': getattr(step, 'key_value', '') or '',
                     'wait_time': step.wait_time,
                     'assert_type': step.assert_type,
                     'assert_value': step.assert_value,
@@ -228,7 +229,8 @@ class TestExecutor:
                         'id': step.element.id,
                         'name': step.element.name,
                         'locator_value': step.element.locator_value,
-                        'locator_strategy': step.element.locator_strategy.name if step.element.locator_strategy else 'css'
+                        'locator_strategy': step.element.locator_strategy.name if step.element.locator_strategy else 'css',
+                        'backup_locators': step.element.backup_locators or []
                     }
 
                 case_data['steps'].append(step_data)
@@ -606,7 +608,89 @@ class TestExecutor:
         result['end_time'] = datetime.now().isoformat()
         return result
 
-    def execute_step_playwright(self, step_data):
+    def _pw_locator(self, strategy, value):
+        """构造 Playwright 定位器（覆盖全部策略，用于候选计数）。"""
+        s = (strategy or 'css').lower()
+        p = self.current_page
+        if s == 'id':
+            return p.locator(f'#{value}')
+        if s in ('css', 'css selector'):
+            return p.locator(value)
+        if s == 'xpath':
+            return p.locator(f'xpath={value}')
+        if s == 'text':
+            return p.get_by_text(value)
+        if s == 'name':
+            return p.locator(f'[name="{value}"]')
+        if s == 'placeholder':
+            return p.get_by_placeholder(value)
+        if s == 'role':
+            return p.get_by_role(value)
+        if s == 'label':
+            return p.get_by_label(value)
+        if s == 'title':
+            return p.get_by_title(value)
+        if s == 'test-id':
+            return p.get_by_test_id(value)
+        return p.locator(value)
+
+    def _resolve_candidate_playwright(self, strategy, value, backups):
+        """按候选链解析最佳定位器（仅回退到本方法可执行的策略）。"""
+        from .locator_candidates import choose_locator
+        supported = {'css', 'css selector', 'xpath', 'id', 'name', 'text'}
+
+        def count_fn(s, v):
+            try:
+                return self._pw_locator(s, v).count()
+            except Exception:
+                return 0
+
+        filtered = [b for b in (backups or [])
+                    if (b.get('strategy') or 'css').lower() in supported]
+        return choose_locator(strategy, value, filtered, count_fn)
+
+    def _resolve_candidate_selenium(self, driver, strategy, value, backups):
+        """按候选定位链解析最佳定位器（Selenium）。"""
+        from .locator_candidates import choose_locator
+
+        def count_fn(s, v):
+            try:
+                by, val = self._get_locator(s, v)
+                return len(driver.find_elements(by, val))
+            except Exception:
+                return 0
+
+        return choose_locator(strategy, value, backups, count_fn)
+
+    def _candidate_diagnosis(self, element, resolved_strategy, resolved_value):
+        """失败时输出每个候选定位器的实时匹配数，便于定位为什么找不到元素。"""
+        try:
+            if not element:
+                return ''
+            backups = element.get('backup_locators') or []
+            primary = (element.get('locator_strategy', 'css'), element.get('locator_value', ''))
+            chain = [{'strategy': primary[0], 'value': primary[1]}] + list(backups)
+            seen = set()
+            lines = []
+            for c in chain:
+                s = (c.get('strategy') or 'css')
+                v = c.get('value')
+                if not v or (s.lower(), v) in seen:
+                    continue
+                seen.add((s.lower(), v))
+                try:
+                    n = self._pw_locator(s, v).count()
+                except Exception:
+                    n = -1
+                tag = '  <-- 本次选用' if (
+                    s.lower() == (resolved_strategy or '').lower() and v == resolved_value
+                ) else ''
+                lines.append(f'    - {s}={v!r} => {n} 个匹配{tag}')
+            if lines:
+                return '\n候选定位诊断:\n' + '\n'.join(lines)
+        except Exception:
+            pass
+        return ''
         """使用 Playwright 执行单个步骤（同步版本）
 
         Args:
@@ -633,6 +717,15 @@ class TestExecutor:
                 locator_strategy = element['locator_strategy'].lower()
                 element_name = element.get('name', '未知元素')
 
+                # 候选定位链回退：主定位器未精确命中时，依次尝试 backup_locators
+                backups = element.get('backup_locators') or []
+                if backups:
+                    try:
+                        locator_strategy, locator_value = self._resolve_candidate_playwright(
+                            locator_strategy, locator_value, backups)
+                    except Exception:
+                        pass
+
                 # 根据定位策略构造 Playwright 选择器
                 if locator_strategy in ['css', 'css selector']:
                     selector = locator_value
@@ -643,7 +736,9 @@ class TestExecutor:
                 elif locator_strategy == 'name':
                     selector = f'[name="{locator_value}"]'
                 elif locator_strategy == 'text':
-                    selector = f'text={locator_value}'
+                    # 文本定位器可能同时命中容器与子节点（如 EP 按钮里的 <span>），
+                    # 追加 nth=0 取第一个匹配，避免 strict-mode 冲突
+                    selector = f'text={locator_value} >> nth=0'
                 else:
                     selector = locator_value
 
@@ -852,6 +947,12 @@ class TestExecutor:
                         step_result['resolved_value'] = resolved_value
                         logger.info(f"  ✓ 变量解析: {step_data['input_value']} -> {resolved_value}")
 
+
+                elif step_data['action_type'] == 'keyPress':
+                    key_value = normalize_key_value(step_data.get('key_value'))
+                    self.current_page.press(selector, key_value, timeout=step_data['wait_time'])
+                    step_result['result'] = key_value
+                    step_result['success'] = True
 
                 elif step_data['action_type'] == 'getText':
                     text = self.current_page.text_content(selector, timeout=step_data['wait_time'])
@@ -1227,6 +1328,13 @@ class TestExecutor:
                     locator_info_err.split('=')[1] if '=' in locator_info_err else locator_info_err,
                     execution_time, error_str)
 
+            # 追加候选定位诊断（展示每个候选的实时匹配数，便于定位回放失败原因）
+            try:
+                step_result['error'] = (step_result['error'] or '') + self._candidate_diagnosis(
+                    step_data.get('element'), locator_strategy, locator_value)
+            except Exception:
+                pass
+
             # 打印详细日志便于调试
             logger.info("❌ Playwright 步骤执行失败:")
             logger.info(f"   异常类型: {error_type}")
@@ -1313,6 +1421,7 @@ class TestExecutor:
                     'action_type': step.action_type,
                     'description': step.description,
                     'input_value': step.input_value,
+                    'key_value': getattr(step, 'key_value', '') or '',
                     'wait_time': step.wait_time,
                     'assert_type': step.assert_type,
                     'assert_value': step.assert_value,
@@ -1325,7 +1434,8 @@ class TestExecutor:
                         'id': step.element.id,
                         'name': step.element.name,
                         'locator_value': step.element.locator_value,
-                        'locator_strategy': step.element.locator_strategy.name if step.element.locator_strategy else 'css'
+                        'locator_strategy': step.element.locator_strategy.name if step.element.locator_strategy else 'css',
+                        'backup_locators': step.element.backup_locators or []
                     }
 
                 case_data['steps'].append(step_data)
@@ -1881,6 +1991,15 @@ class TestExecutor:
                 locator_strategy = element['locator_strategy'].lower()
                 element_name = element.get('name', '未知元素')
 
+                # 候选定位链回退：主定位器未精确命中时，依次尝试 backup_locators
+                backups = element.get('backup_locators') or []
+                if backups:
+                    try:
+                        locator_strategy, locator_value = self._resolve_candidate_selenium(
+                            driver, locator_strategy, locator_value, backups)
+                    except Exception:
+                        pass
+
                 # 根据定位策略获取元素
                 wait = WebDriverWait(driver, step_data['wait_time'] / 1000)
 
@@ -2121,6 +2240,26 @@ class TestExecutor:
                                 element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
                                 time.sleep(0.3)  # 确保元素状态稳定
                                 logger.info("✓ 元素重新定位成功")
+                            else:
+                                raise
+
+                elif step_data['action_type'] == 'keyPress':
+                    key_value = normalize_key_value(step_data.get('key_value'))
+                    keys_seq, _resolved = selenium_keys_for(key_value)
+                    element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
+
+                    for attempt in range(max_retries):
+                        try:
+                            element_obj.send_keys(*keys_seq)
+                            step_result['result'] = key_value
+                            step_result['success'] = True
+                            break
+                        except StaleElementReferenceException:
+                            if attempt < max_retries - 1:
+                                logger.info(f"⚠️  元素过期（Stale Element），正在重试... (尝试 {attempt + 2}/{max_retries})")
+                                time.sleep(1.0 if attempt == 0 else 1.5)
+                                element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
+                                time.sleep(0.3)
                             else:
                                 raise
 

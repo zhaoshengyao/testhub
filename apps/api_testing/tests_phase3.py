@@ -20,8 +20,9 @@ from unittest.mock import patch, MagicMock
 from django.utils import timezone
 
 from apps.api_testing.models import (
-    ApiProject, ApiCollection, ApiRequest, TestSuite, TestExecution,
+    ApiCollection, ApiRequest, TestSuite, TestExecution,
 )
+from apps.projects.models import Project
 from apps.api_testing.tasks import run_api_collection_execution
 from apps.users.models import User
 
@@ -30,8 +31,8 @@ class ExecuteCollectionAndReportTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(
             username='apitester', password='pw123456', email='api@test.com')
-        self.project = ApiProject.objects.create(
-            name='P1', project_type='HTTP', status='IN_PROGRESS', owner=self.user)
+        self.project = Project.objects.create(category='api', 
+            name='P1', project_type='HTTP', status='active', owner=self.user)
         self.collection = ApiCollection.objects.create(name='C1', project=self.project)
 
         # 3 个 HTTP 接口 + 1 个 WebSocket（应被过滤）
@@ -162,8 +163,8 @@ class ApiTestExecutionReportAuthTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='repouser', password='pw123456', email='r@test.com')
         self.other = User.objects.create_user(username='repoother', password='pw123456', email='o@test.com')
-        self.project = ApiProject.objects.create(
-            name='RP', project_type='HTTP', status='IN_PROGRESS', owner=self.user)
+        self.project = Project.objects.create(category='api', 
+            name='RP', project_type='HTTP', status='active', owner=self.user)
         self.suite = TestSuite.objects.create(name='S', project=self.project, created_by=self.user)
         self.execution = TestExecution.objects.create(
             test_suite=self.suite, executed_by=self.user, status='COMPLETED')

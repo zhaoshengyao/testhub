@@ -28,12 +28,7 @@
             @change="loadLocalEnvironments"
             style="width: 200px;"
           >
-            <el-option
-              v-for="project in projects"
-              :key="project.id"
-              :label="project.name"
-              :value="project.id"
-            />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </div>
         <EnvironmentTable
@@ -84,12 +79,7 @@
           prop="project"
         >
           <el-select v-model="form.project" :placeholder="$t('apiTesting.environment.selectRelatedProject')">
-            <el-option
-              v-for="project in projects"
-              :key="project.id"
-              :label="project.name"
-              :value="project.id"
-            />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </el-form-item>
 
@@ -192,6 +182,7 @@ import { useI18n } from 'vue-i18n'
 import { Plus, Delete } from '@element-plus/icons-vue'
 import api from '@/utils/api'
 import EnvironmentTable from './components/EnvironmentTable.vue'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const { t } = useI18n()
 const activeTab = ref('GLOBAL')
@@ -254,7 +245,7 @@ const viewVariables = computed(() => {
 
 const loadProjects = async () => {
   try {
-    const response = await api.get('/api-testing/projects/')
+    const response = await api.get('/projects/')
     projects.value = response.data.results || response.data
     if (projects.value.length > 0 && !selectedProject.value) {
       selectedProject.value = projects.value[0].id

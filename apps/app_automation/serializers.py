@@ -3,7 +3,6 @@ import os
 from rest_framework import serializers
 from django.utils import timezone
 from .models import (
-    AppProject,
     AppTestConfig,
     AppDevice,
     AppElement,
@@ -19,50 +18,6 @@ from .models import (
     AppNotificationLog,
     AppExecutionLog,
 )
-
-
-# ========== 项目管理序列化器 ==========
-
-class AppProjectSerializer(serializers.ModelSerializer):
-    """APP项目序列化器 - 列表/详情"""
-    owner_name = serializers.SerializerMethodField()
-    member_count = serializers.SerializerMethodField()
-    test_case_count = serializers.SerializerMethodField()
-    test_suite_count = serializers.SerializerMethodField()
-
-    class Meta:
-        model = AppProject
-        fields = '__all__'
-        read_only_fields = ('created_at', 'updated_at')
-
-    def get_owner_name(self, obj):
-        return obj.owner.username if obj.owner else None
-
-    def get_member_count(self, obj):
-        return obj.members.count()
-
-    def get_test_case_count(self, obj):
-        return obj.test_cases.count()
-
-    def get_test_suite_count(self, obj):
-        return obj.test_suites.count()
-
-
-class AppProjectCreateSerializer(serializers.ModelSerializer):
-    """APP项目创建序列化器"""
-    class Meta:
-        model = AppProject
-        fields = ('name', 'description', 'status', 'start_date', 'end_date', 'members')
-        extra_kwargs = {
-            'members': {'required': False},
-        }
-
-
-class AppProjectUpdateSerializer(serializers.ModelSerializer):
-    """APP项目更新序列化器"""
-    class Meta:
-        model = AppProject
-        fields = ('name', 'description', 'status', 'start_date', 'end_date', 'members')
 
 
 # ========== 配置序列化器 ==========

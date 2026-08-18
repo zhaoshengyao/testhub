@@ -18,12 +18,7 @@
             @change="onProjectChange"
             style="width: 100%;"
           >
-            <el-option
-              v-for="project in httpProjects"
-              :key="project.id"
-              :label="project.name"
-              :value="project.id"
-            />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </div>
         
@@ -241,12 +236,7 @@
 
         <el-form-item :label="$t('apiTesting.automation.belongProject')" prop="project">
           <el-select v-model="suiteForm.project" :placeholder="$t('apiTesting.automation.selectProject')">
-            <el-option
-              v-for="project in httpProjects"
-              :key="project.id"
-              :label="project.name"
-              :value="project.id"
-            />
+            <ProjectOptions :projects="projects" />
           </el-select>
         </el-form-item>
 
@@ -595,6 +585,7 @@ import {
 import api from '@/utils/api'
 import { formatSensitiveJson, formatSensitiveUrl } from '@/utils/apiTestingSecurity'
 import dayjs from 'dayjs'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const { t } = useI18n()
 const tr = (key, fallback) => {
@@ -750,7 +741,7 @@ const getEnvironmentName = (environmentId) => {
 
 const loadProjects = async () => {
   try {
-    const response = await api.get('/api-testing/projects/')
+    const response = await api.get('/projects/')
     projects.value = response.data.results || response.data
 
     // 杩囨护鍑篐TTP椤圭洰

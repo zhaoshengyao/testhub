@@ -4,7 +4,7 @@
       <h1 class="page-title">{{ $t('uiAutomation.pageObject.title') }}</h1>
       <div class="header-actions">
         <el-select v-model="projectId" :placeholder="$t('uiAutomation.common.selectProject')" style="width: 200px; margin-right: 15px" @change="onProjectChange">
-          <el-option v-for="project in projects" :key="project.id" :label="project.name" :value="project.id" />
+          <ProjectOptions :projects="projects" />
         </el-select>
         <el-button type="primary" @click="showCreateDialog = true">
           <el-icon><Plus /></el-icon>
@@ -301,6 +301,7 @@
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 import {
   Plus, Search, Edit, Delete, Document,
   Operation, Folder, Warning

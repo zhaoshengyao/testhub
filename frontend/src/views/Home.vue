@@ -37,6 +37,7 @@
       <p class="subtitle">{{ $t('home.subtitle') }}</p>
 
       <div class="cards-container">
+        <!-- 第一行 -->
         <!-- AI用例生成 -->
         <div class="nav-card" @click="handleNavigate('ai')" role="button" tabindex="0">
           <div class="card-icon ai-icon">
@@ -44,6 +45,24 @@
           </div>
           <h3>{{ $t('home.aiCaseGeneration') }}</h3>
           <p>{{ $t('home.aiCaseGenerationDesc') }}</p>
+        </div>
+
+        <!-- AI 智能模式（已合并 AI 测试流水线入口） -->
+        <div class="nav-card" @click="handleNavigate('ai-intelligent')" role="button" tabindex="0">
+          <div class="card-icon ai-intelligent-icon">
+            <el-icon><Cpu /></el-icon>
+          </div>
+          <h3>{{ $t('menu.aiIntelligentTesting') }}</h3>
+          <p>{{ $t('home.aiIntelligentModeDesc') }}</p>
+        </div>
+
+        <!-- AI智能助手 -->
+        <div class="nav-card" @click="handleNavigate('assistant')" role="button" tabindex="0">
+          <div class="card-icon assistant-icon">
+            <el-icon><ChatDotRound /></el-icon>
+          </div>
+          <h3>{{ $t('home.aiEvaluator') }}</h3>
+          <p>{{ $t('home.aiEvaluatorDesc') }}</p>
         </div>
 
         <!-- 用例与缺陷管理 -->
@@ -55,6 +74,16 @@
           <p>{{ $t('home.testCaseAndDefectManagementDesc') }}</p>
         </div>
 
+        <!-- 配置中心 -->
+        <div class="nav-card" @click="handleNavigate('config')" role="button" tabindex="0">
+          <div class="card-icon config-icon">
+            <el-icon><Setting /></el-icon>
+          </div>
+          <h3>{{ $t('home.configCenter') }}</h3>
+          <p>{{ $t('home.configCenterDesc') }}</p>
+        </div>
+
+        <!-- 第二行 -->
         <!-- 接口测试 -->
         <div class="nav-card" @click="handleNavigate('api')" role="button" tabindex="0">
           <div class="card-icon api-icon">
@@ -73,48 +102,15 @@
           <p>{{ $t('home.uiAutomationDesc') }}</p>
         </div>
 
-        <!-- 数据工厂 -->
-        <div class="nav-card" @click="handleNavigate('data')" role="button" tabindex="0">
-          <div class="card-icon data-icon">
-            <el-icon><DataLine /></el-icon>
-          </div>
-          <h3>{{ $t('home.dataFactory') }}</h3>
-          <p>{{ $t('home.dataFactoryDesc') }}</p>
-        </div>
-
         <!-- APP自动化测试 -->
         <div class="nav-card" @click="handleNavigate('app')" role="button" tabindex="0">
           <div class="card-icon app-icon">
             <el-icon><Cellphone /></el-icon>
           </div>
-          <h3>APP自动化测试</h3>
-          <p>基于Airtest的Android APP自动化测试</p>
+          <h3>{{ $t('home.appAutomation') }}</h3>
+          <p>{{ $t('home.appAutomationDesc') }}</p>
         </div>
 
-        <!-- AI 智能模式 -->
-        <div class="nav-card" @click="handleNavigate('ai-intelligent')" role="button" tabindex="0">
-          <div class="card-icon ai-intelligent-icon">
-            <el-icon><Cpu /></el-icon>
-          </div>
-          <h3>{{ $t('home.aiIntelligentMode') }}</h3>
-          <p>{{ $t('home.aiIntelligentModeDesc') }}</p>
-        </div>
-        <!-- AI评测师 -->
-        <div class="nav-card" @click="handleNavigate('assistant')" role="button" tabindex="0">
-          <div class="card-icon assistant-icon">
-            <el-icon><ChatDotRound /></el-icon>
-          </div>
-          <h3>{{ $t('home.aiEvaluator') }}</h3>
-          <p>{{ $t('home.aiEvaluatorDesc') }}</p>
-        </div>
-        <!-- 配置中心 -->
-        <div class="nav-card" @click="handleNavigate('config')" role="button" tabindex="0">
-          <div class="card-icon config-icon">
-            <el-icon><Setting /></el-icon>
-          </div>
-          <h3>{{ $t('home.configCenter') }}</h3>
-          <p>{{ $t('home.configCenterDesc') }}</p>
-        </div>
         <!-- Mock服务器 -->
         <div class="nav-card" @click="handleNavigate('mock-server')" role="button" tabindex="0">
           <div class="card-icon mock-icon">
@@ -123,13 +119,14 @@
           <h3>{{ $t('home.mockServer') }}</h3>
           <p>{{ $t('home.mockServerDesc') }}</p>
         </div>
-        <!-- AI测试流水线 -->
-        <div class="nav-card" @click="handleNavigate('pipeline')" role="button" tabindex="0">
-          <div class="card-icon pipeline-icon">
-            <el-icon><Promotion /></el-icon>
+
+        <!-- 数据工厂 -->
+        <div class="nav-card" @click="handleNavigate('data')" role="button" tabindex="0">
+          <div class="card-icon data-icon">
+            <el-icon><DataLine /></el-icon>
           </div>
-          <h3>{{ $t('home.pipeline') }}</h3>
-          <p>{{ $t('home.pipelineDesc') }}</p>
+          <h3>{{ $t('home.dataFactory') }}</h3>
+          <p>{{ $t('home.dataFactoryDesc') }}</p>
         </div>
       </div>
     </div>
@@ -143,7 +140,7 @@ import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/stores/user'
 import { useAppStore } from '@/stores/app'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { MagicStick, Link, Monitor, DataLine, Cpu, Setting, ChatDotRound, UserFilled, ArrowDown, Cellphone, Document, Connection, Promotion } from '@element-plus/icons-vue'
+import { MagicStick, Link, Monitor, DataLine, Cpu, Setting, ChatDotRound, UserFilled, ArrowDown, Cellphone, Document, Connection } from '@element-plus/icons-vue'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -187,8 +184,7 @@ const handleNavigate = (type) => {
     'assistant': '/assistant/chat',
     'config': '/configuration/ai-model',
     'data': '/data-factory',
-    'mock-server': '/mock-server/projects',
-    'pipeline': '/pipeline/runs'
+    'mock-server': '/projects?category=mock'
   }
 
   if (routes[type]) {
@@ -210,7 +206,7 @@ const handleNavigate = (type) => {
 
 .content-wrapper {
   text-align: center;
-  max-width: 1200px;
+  max-width: 1500px;
   width: 100%;
   position: relative;
 }
@@ -298,9 +294,10 @@ const handleNavigate = (type) => {
 
 .cards-container {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: 30px;
-  padding: 20px;
+  /* 大屏一行展示五个入口；窄屏由下方媒体查询降级为自动流式布局 */
+  grid-template-columns: repeat(5, 1fr);
+  gap: 28px;
+  padding: 16px;
 }
 
 .nav-card {
@@ -313,6 +310,16 @@ const handleNavigate = (type) => {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
+  /* 关键：必须用固定 height 而非 min-height——卡片内容本身约 280px 会撑过 min-height，
+     导致 min-height 形同虚设、卡片高度仍由内容决定而不齐。固定 height + 标题单行
+     + 描述限 2 行 + 内容垂直居中，保证 10 个卡片尺寸完全一致 */
+  height: 320px;
+  box-sizing: border-box;
+  /* 防止 grid 子元素因内容 min-content 把所在列撑宽：默认 grid item min-width:auto
+     会被内容拉大，导致“中间列更宽”。min-width:0 让 1fr 等分真正生效 */
+  min-width: 0;
+  padding: 48px 24px;
 
   &:hover {
     transform: translateY(-10px);
@@ -321,27 +328,40 @@ const handleNavigate = (type) => {
   }
 
   h3 {
-    font-size: 1.5rem;
+    font-size: 1.6rem;
     color: #2c3e50;
-    margin: 20px 0 10px;
+    margin: 24px 0 12px;
+    line-height: 1.5;
+    /* 标题强制单行：过长 ellipsis，不换行不撑高 */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
   }
 
   p {
     color: #7f8c8d;
     line-height: 1.5;
     margin: 0;
+    font-size: 1rem;
+    /* 描述固定 2 行：再多就 ellipsis，避免单卡片异常撑高 */
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 }
 
 .card-icon {
-  width: 80px;
-  height: 80px;
+  width: 96px;
+  height: 96px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 40px;
-  margin-bottom: 10px;
+  font-size: 48px;
+  margin-bottom: 12px;
   transition: all 0.3s ease;
 
   &.ai-icon {
@@ -393,11 +413,6 @@ const handleNavigate = (type) => {
     background: #fde2e2;
     color: #f5222d;
   }
-
-  &.pipeline-icon {
-    background: #fff1f0;
-    color: #cf1322;
-  }
 }
 
 .nav-card:hover .card-icon {
@@ -423,19 +438,20 @@ const handleNavigate = (type) => {
   .main-title {
     font-size: 3rem;
   }
-  
+
   .subtitle {
     font-size: 1.3rem;
   }
-  
+
   .cards-container {
-    gap: 26px;
+    gap: 24px;
     padding: 16px;
-    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    grid-template-columns: repeat(5, 1fr);
   }
-  
+
   .nav-card {
-    padding: 35px 18px;
+    padding: 40px 20px;
+    height: 300px;
   }
 }
 
@@ -443,29 +459,30 @@ const handleNavigate = (type) => {
   .main-title {
     font-size: 2.8rem;
   }
-  
+
   .subtitle {
     font-size: 1.2rem;
   }
-  
+
   .cards-container {
-    gap: 24px;
+    gap: 22px;
     padding: 14px;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    grid-template-columns: repeat(5, 1fr);
   }
-  
+
   .nav-card {
-    padding: 30px 16px;
-    
+    padding: 36px 18px;
+    height: 290px;
+
     h3 {
-      font-size: 1.4rem;
+      font-size: 1.5rem;
     }
   }
-  
+
   .card-icon {
-    width: 70px;
-    height: 70px;
-    font-size: 35px;
+    width: 80px;
+    height: 80px;
+    font-size: 40px;
   }
 }
 
@@ -473,29 +490,30 @@ const handleNavigate = (type) => {
   .main-title {
     font-size: 2.6rem;
   }
-  
+
   .subtitle {
     font-size: 1.1rem;
   }
-  
+
   .cards-container {
-    gap: 22px;
+    gap: 20px;
     padding: 12px;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    grid-template-columns: repeat(5, 1fr);
   }
-  
+
   .nav-card {
-    padding: 28px 14px;
-    
+    padding: 34px 16px;
+    height: 280px;
+
     h3 {
-      font-size: 1.3rem;
+      font-size: 1.4rem;
     }
   }
-  
+
   .card-icon {
-    width: 65px;
-    height: 65px;
-    font-size: 32px;
+    width: 72px;
+    height: 72px;
+    font-size: 36px;
   }
 }
 
@@ -503,29 +521,30 @@ const handleNavigate = (type) => {
   .main-title {
     font-size: 2.4rem;
   }
-  
+
   .subtitle {
     font-size: 1rem;
   }
-  
+
   .cards-container {
-    gap: 20px;
+    gap: 18px;
     padding: 12px;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    grid-template-columns: repeat(5, 1fr);
   }
-  
+
   .nav-card {
-    padding: 25px 12px;
-    
+    padding: 36px 18px;
+    height: 290px;
+
     h3 {
-      font-size: 1.2rem;
+      font-size: 1.4rem;
     }
   }
-  
+
   .card-icon {
-    width: 60px;
-    height: 60px;
-    font-size: 30px;
+    width: 76px;
+    height: 76px;
+    font-size: 38px;
   }
 }
 
@@ -533,40 +552,41 @@ const handleNavigate = (type) => {
   .home-container {
     padding: 15px;
   }
-  
+
   .main-title {
     font-size: 2.2rem;
   }
-  
+
   .subtitle {
     font-size: 1rem;
     margin-bottom: 3rem;
   }
-  
+
   .cards-container {
-    gap: 18px;
+    gap: 16px;
     padding: 10px;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    grid-template-columns: repeat(5, 1fr);
   }
-  
+
   .nav-card {
-    padding: 20px 10px;
-    
+    padding: 24px 12px;
+    height: 240px;
+
     h3 {
-      font-size: 1.1rem;
+      font-size: 1.2rem;
     }
-    
+
     p {
       font-size: 0.9rem;
     }
   }
-  
+
   .card-icon {
-    width: 55px;
-    height: 55px;
-    font-size: 28px;
+    width: 60px;
+    height: 60px;
+    font-size: 30px;
   }
-  
+
   .header-actions {
     padding: 8px;
   }
@@ -576,51 +596,52 @@ const handleNavigate = (type) => {
   .home-container {
     padding: 10px;
   }
-  
+
   .content-wrapper {
     max-width: 100%;
   }
-  
+
   .main-title {
     font-size: 1.8rem;
     letter-spacing: 1px;
   }
-  
+
   .subtitle {
     font-size: 0.9rem;
     margin-bottom: 2rem;
   }
-  
+
   .cards-container {
-    gap: 15px;
+    gap: 14px;
     padding: 8px;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    grid-template-columns: repeat(3, 1fr);
   }
-  
+
   .nav-card {
-    padding: 18px 8px;
+    padding: 22px 10px;
     border-radius: 12px;
-    
+    height: 220px;
+
     h3 {
-      font-size: 1rem;
-      margin: 15px 0 8px;
+      font-size: 1.1rem;
+      margin: 18px 0 10px;
     }
-    
+
     p {
-      font-size: 0.8rem;
-      line-height: 1.3;
+      font-size: 0.85rem;
+      line-height: 1.4;
     }
   }
-  
+
   .card-icon {
-    width: 50px;
-    height: 50px;
-    font-size: 24px;
+    width: 56px;
+    height: 56px;
+    font-size: 28px;
   }
-  
+
   .header-actions {
     padding: 5px;
-    
+
     .username {
       display: none;
     }
@@ -631,43 +652,44 @@ const handleNavigate = (type) => {
   .home-container {
     padding: 8px;
   }
-  
+
   .main-title {
     font-size: 1.5rem;
   }
-  
+
   .subtitle {
     font-size: 0.8rem;
     margin-bottom: 1.5rem;
   }
-  
+
   .cards-container {
-    gap: 12px;
+    gap: 10px;
     padding: 6px;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    grid-template-columns: repeat(2, 1fr);
   }
-  
+
   .nav-card {
-    padding: 15px 6px;
+    padding: 18px 8px;
     border-radius: 10px;
-    
+    height: 200px;
+
     h3 {
-      font-size: 0.9rem;
-      margin: 12px 0 6px;
+      font-size: 1rem;
+      margin: 14px 0 8px;
     }
-    
+
     p {
-      font-size: 0.75rem;
-      line-height: 1.2;
+      font-size: 0.8rem;
+      line-height: 1.3;
     }
   }
-  
+
   .card-icon {
-    width: 45px;
-    height: 45px;
-    font-size: 22px;
+    width: 50px;
+    height: 50px;
+    font-size: 26px;
   }
-  
+
   .header-actions {
     padding: 3px;
   }

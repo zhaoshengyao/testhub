@@ -7,7 +7,7 @@
           <el-space wrap>
             <!-- 项目筛选 -->
             <el-select v-model="projectFilter" placeholder="全部项目" clearable filterable style="width: 160px" @change="handleSearch">
-              <el-option v-for="p in projectList" :key="p.id" :label="p.name" :value="p.id" />
+              <ProjectOptions :projects="projectList" />
             </el-select>
 
             <!-- 类型切换 -->
@@ -244,6 +244,7 @@ import { Search, Plus, Camera } from '@element-plus/icons-vue'
 import { formatDateTime } from '@/utils/app-automation-helpers'
 import CaptureElementDialog from './components/CaptureElementDialog.vue'
 import ManualElementDialog from './components/ManualElementDialog.vue'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 // 状态
 const loading = ref(false)

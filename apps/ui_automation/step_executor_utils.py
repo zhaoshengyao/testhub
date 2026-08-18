@@ -29,11 +29,16 @@ def is_native_select_option(locator_value: str) -> bool:
 
 
 def is_el_select_trigger(locator_value: str) -> bool:
-    """检测定位器是否指向 el-select 容器（下拉框触发器，非选项）"""
+    """检测定位器是否指向 el-select 容器（下拉框触发器，非选项）
+
+    放宽匹配：只要定位器含 'el-select' 且不含 'el-select-dropdown'（选项）即视为触发器，
+    这样框架无关稳定定位链（如 `div.el-select`、`div.el-select:has-text("...")`）也能命中
+    特殊通道，点击容器内部的真正触发器 input/.el-select__wrapper。
+    """
+    lv = locator_value.lower()
     return (
-        'el-select' in locator_value.lower() and
-        'ancestor::' in locator_value.lower() and
-        'el-select-dropdown' not in locator_value.lower()
+        'el-select' in lv and
+        'el-select-dropdown' not in lv
     )
 
 
@@ -279,6 +284,73 @@ def format_hover_log_success(element_name: str, locator_strategy: str,
         log += f"  - 强制操作: 是{'（使用JavaScript悬停）' if js_hover else ''}\n"
     log += f"  - 执行时间: {execution_time}秒"
     return log
+
+
+def format_key_press_log_success(element_name: str, locator_strategy: str,
+                                  locator_value: str, key_value: str,
+                                  timeout_sec: float, execution_time: float) -> str:
+    """按键成功日志"""
+    log = f"✓ 在元素 '{element_name}' 上按键成功\n"
+    log += f"  - 定位器: {locator_strategy}={locator_value}\n"
+    log += f"  - 按键: {key_value}\n"
+    log += f"  - 超时设置: {timeout_sec}秒\n"
+    log += f"  - 执行时间: {execution_time}秒"
+    return log
+
+
+# Selenium Keys 名称映射（Playwright 的 key 名 -> Selenium Keys 属性名）
+SELENIUM_KEY_MAP = {
+    'enter': 'ENTER',
+    'return': 'ENTER',
+    'escape': 'ESCAPE',
+    'esc': 'ESCAPE',
+    'tab': 'TAB',
+    'backspace': 'BACK_SPACE',
+    'delete': 'DELETE',
+    'space': 'SPACE',
+    'arrowup': 'ARROW_UP',
+    'arrowdown': 'ARROW_DOWN',
+    'arrowleft': 'ARROW_LEFT',
+    'arrowright': 'ARROW_RIGHT',
+    'home': 'HOME',
+    'end': 'END',
+    'pageup': 'PAGE_UP',
+    'pagedown': 'PAGE_DOWN',
+    'control': 'CONTROL',
+    'ctrl': 'CONTROL',
+    'alt': 'ALT',
+    'shift': 'SHIFT',
+    'meta': 'COMMAND',
+    'command': 'COMMAND',
+}
+
+
+def normalize_key_value(key_value: str, default: str = 'Enter') -> str:
+    """规整按键值，缺省回落到 Enter（录制端只会录白名单按键）。"""
+    key = (key_value or '').strip()
+    return key or default
+
+
+def selenium_keys_for(key_value: str):
+    """把按键名（可能含 Control+/Shift+ 修饰）转为 Selenium send_keys 可用的序列。
+
+    返回 (keys_sequence, 是否完全解析成功)。未识别的部分按原字符串下发。
+    """
+    from selenium.webdriver.common.keys import Keys
+
+    parts = [p for p in normalize_key_value(key_value).split('+') if p]
+    seq = []
+    resolved = True
+    for p in parts:
+        attr = SELENIUM_KEY_MAP.get(p.lower())
+        if attr and hasattr(Keys, attr):
+            seq.append(getattr(Keys, attr))
+        elif len(p) == 1:
+            seq.append(p)
+        else:
+            resolved = False
+            seq.append(p)
+    return seq, resolved
 
 
 def format_scroll_log_success(element_name: str, locator_strategy: str,

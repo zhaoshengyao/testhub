@@ -114,7 +114,7 @@ async def capture_traffic_ai(
         record_har_content='attach',
         storage_state=storage_state,
     )
-    session = BrowserSession(profile=profile)
+    session = BrowserSession(browser_profile=profile)
     login_detected = False
     exported_storage_state = None
     try:

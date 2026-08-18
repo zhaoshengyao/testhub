@@ -29,12 +29,7 @@
                 filterable
                 @change="onProjectChange"
               >
-                <el-option
-                  v-for="project in projects"
-                  :key="project.id"
-                  :label="project.name"
-                  :value="project.id"
-                />
+                <ProjectOptions :projects="projects" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -130,6 +125,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import api from '@/utils/api'
+import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const { t } = useI18n()
 const router = useRouter()

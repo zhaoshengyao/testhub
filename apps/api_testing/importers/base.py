@@ -3,7 +3,8 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 
-from apps.api_testing.models import ApiCollection, ApiProject, ApiRequest
+from apps.api_testing.models import ApiCollection, ApiRequest
+from apps.projects.models import Project
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +120,7 @@ class BaseImporter(ABC):
 
     def __init__(
         self,
-        project: ApiProject,
+        project: Project,
         collection: Optional[ApiCollection],
         created_by,
         import_mode: str = "add",

@@ -3,7 +3,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 from rest_framework.routers import DefaultRouter
 from .views import (
-    ApiProjectViewSet, ApiCollectionViewSet, ApiRequestViewSet,
+    ApiCollectionViewSet, ApiRequestViewSet,
     EnvironmentViewSet, RequestHistoryViewSet, TestSuiteViewSet,
     TestSuiteRequestViewSet, TestExecutionViewSet,
     ScheduledTaskViewSet, TaskExecutionLogViewSet, NotificationLogViewSet,
@@ -14,7 +14,6 @@ from .views import (
 
 router = DefaultRouter()
 router.register(r'dashboard', ApiDashboardViewSet, basename='dashboard')
-router.register(r'projects', ApiProjectViewSet)
 router.register(r'collections', ApiCollectionViewSet)
 router.register(r'requests', ApiRequestViewSet)
 router.register(r'environments', EnvironmentViewSet)

@@ -23,10 +23,6 @@
               <el-menu-item index="/ai-generation/requirement-analysis">{{ $t('menu.aiCaseGeneration') }}</el-menu-item>
               <el-menu-item index="/ai-generation/generated-testcases">{{ $t('menu.aiGeneratedTestcases') }}</el-menu-item>
             </el-sub-menu>
-            <el-menu-item index="/ai-generation/projects">
-              <el-icon><Folder /></el-icon>
-              <span>{{ $t('menu.projectManagement') }}</span>
-            </el-menu-item>
             <el-menu-item index="/ai-generation/versions">
               <el-icon><Flag /></el-icon>
               <span>{{ $t('menu.versionManagement') }}</span>
@@ -68,10 +64,6 @@
               <el-icon><Odometer /></el-icon>
               <span>{{ $t('menu.dashboard') }}</span>
             </el-menu-item>
-            <el-menu-item index="/api-testing/projects">
-              <el-icon><Folder /></el-icon>
-              <span>{{ $t('menu.projectManagement') }}</span>
-            </el-menu-item>
             <el-menu-item index="/api-testing/interfaces">
               <el-icon><Link /></el-icon>
               <span>{{ $t('menu.interfaceManagement') }}</span>
@@ -111,10 +103,6 @@
             <el-menu-item index="/ui-automation/dashboard">
               <el-icon><Odometer /></el-icon>
               <span>{{ $t('menu.dashboard') }}</span>
-            </el-menu-item>
-            <el-menu-item index="/ui-automation/projects">
-              <el-icon><Folder /></el-icon>
-              <span>{{ $t('menu.projectManagement') }}</span>
             </el-menu-item>
             <el-menu-item index="/ui-automation/elements-enhanced">
               <el-icon><Aim /></el-icon>
@@ -159,10 +147,6 @@
             <el-menu-item index="/app-automation/dashboard">
               <el-icon><Odometer /></el-icon>
               <span>{{ $t('menu.dashboard') }}</span>
-            </el-menu-item>
-            <el-menu-item index="/app-automation/projects">
-              <el-icon><Folder /></el-icon>
-              <span>{{ $t('menu.projectManagement') }}</span>
             </el-menu-item>
             <el-menu-item index="/app-automation/devices">
               <el-icon><Cellphone /></el-icon>
@@ -220,11 +204,19 @@
               <el-icon><Timer /></el-icon>
               <span>{{ $t('menu.aiExecutionRecords') }}</span>
             </el-menu-item>
+            <el-menu-item index="/pipeline/runs">
+              <el-icon><Promotion /></el-icon>
+              <span>{{ $t('menu.pipelineList') }}</span>
+            </el-menu-item>
 
           </template>
 
           <!-- 配置中心模块菜单 -->
           <template v-else-if="currentModule === 'configuration'">
+            <el-menu-item index="/projects">
+              <el-icon><Folder /></el-icon>
+              <span>{{ $t('menu.projectManagement') }}</span>
+            </el-menu-item>
             <el-sub-menu index="ai-case-generation">
               <template #title>
                 <el-icon><MagicStick /></el-icon>
@@ -275,10 +267,6 @@
 
           <!-- Mock服务器模块菜单 -->
           <template v-else-if="currentModule === 'mock-server'">
-            <el-menu-item index="/mock-server/projects">
-              <el-icon><Folder /></el-icon>
-              <span>{{ $t('mockServer.projectManagement') }}</span>
-            </el-menu-item>
             <el-menu-item index="/mock-server/routes">
               <el-icon><Connection /></el-icon>
               <span>{{ $t('mockServer.routeManagement') }}</span>
@@ -301,13 +289,7 @@
             </el-menu-item>
           </template>
 
-          <!-- AI测试流水线模块菜单 -->
-          <template v-else-if="currentModule === 'pipeline'">
-            <el-menu-item index="/pipeline/runs">
-              <el-icon><Promotion /></el-icon>
-              <span>{{ $t('menu.pipelineList') }}</span>
-            </el-menu-item>
-          </template>
+          <!-- AI测试流水线入口已合并到「AI 智能模式」模块菜单下（见上方 v-else-if="currentModule === 'ai-intelligent-mode'"） -->
         </el-menu>
       </el-aside>
 
@@ -414,10 +396,13 @@ const currentModule = computed(() => {
   if (route.path.startsWith('/ui-automation')) return 'ui-automation'
   if (route.path.startsWith('/app-automation')) return 'app-automation'
   if (route.path.startsWith('/ai-intelligent-mode')) return 'ai-intelligent-mode'
+  // 流水线入口合并在「AI 智能模式」模块下：从 ai-intelligent-mode 菜单点进来仍属于该模块
+  if (route.path.startsWith('/pipeline')) return 'ai-intelligent-mode'
   if (route.path.startsWith('/configuration')) return 'configuration'
   if (route.path.startsWith('/mock-server')) return 'mock-server'
   if (route.path.startsWith('/pipeline')) return 'pipeline'
   if (route.path.startsWith('/assistant')) return 'assistant'
+  if (route.path.startsWith('/projects')) return 'configuration'
   return ''
 })
 
@@ -498,8 +483,8 @@ const breadcrumbTitle = computed(() => {
     '/app-automation/executions': t('menu.executionRecords'),
     '/app-automation/reports': t('menu.testReport'),
 
-    // AI 智能模式
-    '/ai-intelligent-mode/testing': t('menu.aiIntelligentTesting'),
+    // AI 智能模式（页面标题/面包屑第三段用 home.aiIntelligentMode =「AI 智能模式」）
+    '/ai-intelligent-mode/testing': t('home.aiIntelligentMode'),
     '/ai-intelligent-mode/cases': t('menu.aiCaseManagement'),
     '/ai-intelligent-mode/execution-records': t('menu.aiExecutionRecords'),
 
@@ -519,6 +504,9 @@ const breadcrumbTitle = computed(() => {
     '/mock-server/projects': t('mockServer.projectManagement'),
     '/mock-server/routes': t('mockServer.routeManagement'),
     '/mock-server/logs': t('mockServer.requestLogs'),
+
+    // 统一项目管理
+    '/projects': t('menu.projectManagement'),
 
     // AI助手
     '/assistant/chat': t('menu.aiAssistant'),
