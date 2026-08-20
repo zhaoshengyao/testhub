@@ -35,6 +35,13 @@ def run_pipeline_phase1(self, pipeline_run_id):
         logger.error(f'Pipeline Phase 1 失败: {exc}')
         try:
             run = PipelineRun.objects.get(id=pipeline_run_id)
+            # 记录失败时的阶段 key（供前端步骤条定位错误步骤）。
+            # 此时 run.status 仍是最后一个执行中的阶段 key（如 'api_analyzing'），
+            # 先存档再覆盖为 failed；若 services 已显式标记 failed_stage 则保留。
+            arts = run.artifacts or {}
+            if not arts.get('failed_stage') and run.status != 'failed':
+                arts['failed_stage'] = run.status
+                run.artifacts = arts
             run.status = 'failed'
             run.error_message = str(exc)[:2000]
             # 失败也写入时间线，便于用户在详情页看到卡在哪一步

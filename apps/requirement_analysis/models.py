@@ -710,6 +710,23 @@ class AIModelService:
                     logger.info(f"流式生成正常结束 (finish_reason={finish_reason})")
                     break
 
+            except httpx.RemoteProtocolError as e:
+                # API 瞬时断连（peer closed connection）：将已收到内容视为截断，自动续写
+                logger.warning(
+                    f"流式连接中断 ({e})，已收到 {len(chunk_content_buffer)} 字符，"
+                    f"尝试作为截断续写 (第 {continuation_count} 次续写)。"
+                )
+                if chunk_content_buffer:
+                    if current_messages[-1]['role'] == 'assistant':
+                        current_messages[-1]['content'] += chunk_content_buffer
+                    else:
+                        current_messages.append({"role": "assistant", "content": chunk_content_buffer})
+                    if current_messages[-1]['role'] != 'user':
+                        current_messages.append(
+                            {"role": "user", "content": "请继续输出剩余的内容，不要重复已输出的部分，紧接着上文继续。"})
+                continuation_count += 1
+                continue
+
             except Exception as e:
                 logger.error(f"流式请求异常: {e}")
                 # 如果是超时或其他网络错误，可能需要重试机制，这里暂时直接抛出

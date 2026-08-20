@@ -254,7 +254,7 @@ class Layer4SerializerTests(TestCase):
         from apps.pipeline.serializers import PipelineRunSerializer
         data = PipelineRunSerializer(self.run).data
         preview = data['artifact_preview']
-        self.assertEqual(preview['counts'], {'functional': 2, 'ui': 1, 'api': 2})
+        self.assertEqual(preview['counts'], {'functional': 2, 'ui': 1, 'api': 2, 'page_snapshots': 0})
         # 功能用例含 steps（供行展开）
         self.assertEqual(len(preview['functional']), 2)
         titles = {f['title'] for f in preview['functional']}

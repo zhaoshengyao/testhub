@@ -1,11 +1,11 @@
-"""AI 探索（browser-use）采集模式 — pipeline 集成测试
+"""浏览器探索（统一引擎 site_explorer）— pipeline 集成测试
 
-覆盖:
-- ai_explore 模式路由到 capture_traffic_ai_sync；manual 模式路由到 capture_traffic_sync
-- ai_explore 将 goal 透传给采集器
-- 采集失败（browser-use 不可用）时 best-effort 跳过入库/分析，流水线仍 completed
+第一批编排改造后：
+- manual / ai_explore 均由 apps.ui_automation.site_explorer.explore_site_sync 统一承接，
+  pipeline 不再直接调用 capture_traffic_sync / capture_traffic_ai_sync
+- 引擎失败不降级（fail-hard）：run.status='failed'，不再有 best-effort 跳过
 """
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 
@@ -57,14 +57,17 @@ class BrowserExplorePipelineTests(TestCase):
             artifacts={'testcase_ids': self.testcase_ids},
         )
 
-    def _fake_har(self):
+    def _fake_result(self):
+        """explore_site_sync 返回契约。"""
         return {
             'har': {'log': {'entries': [
                 {'request': {'url': 'https://api.shop.com/api/login', 'method': 'POST',
                              'headers': [], 'postData': {'mimeType': 'application/json', 'text': '{}'}},
                  'response': {'status': 200}},
             ]}},
-            'login_detected': False, 'request_count': 1, 'storage_state': {},
+            'login_detected': False, 'login_success': True,
+            'auth_headers': [], 'request_count': 1, 'storage_state': {},
+            'page_snapshots': [], 'error': None,
         }
 
     def _fake_gen(self, task, usage_holder=None):
@@ -72,80 +75,67 @@ class BrowserExplorePipelineTests(TestCase):
         task.final_test_cases = '场景：登录'
         task.save()
 
-    def test_ai_explore_routes_to_browser_explore(self):
-        with patch('apps.api_testing.services.analyze_api_requests') as mock_analyze, \
-                patch('apps.ui_automation.traffic_capture.capture_traffic_sync') as mock_manual, \
-                patch('apps.ui_automation.browser_explore.capture_traffic_ai_sync') as mock_ai, \
+    def test_ai_explore_routes_to_unified_engine(self):
+        """ai_explore 模式由统一引擎承接，config 保留 explore_mode/goal 供引擎内部路由。"""
+        captured = {}
+
+        def _explore(target, account, password, config, storage_state=None):
+            captured['config'] = config
+            return self._fake_result()
+
+        with patch('apps.api_testing.services.analyze_api_requests'), \
+                patch('apps.ui_automation.site_explorer.explore_site_sync',
+                      side_effect=_explore), \
                 patch('apps.pipeline.services._run_generation') as mock_gen:
             mock_gen.side_effect = self._fake_gen
-            mock_ai.return_value = self._fake_har()
             run = self._make_run(explore_mode='ai_explore', goal='探索目标站')
             result = run_phase1(str(run.id), api_credentials={'account': 'u', 'password': 'p'})
 
         self.assertEqual(result.status, 'completed')
-        mock_ai.assert_called_once()
-        mock_manual.assert_not_called()
-        mock_analyze.assert_called_once()
+        self.assertEqual(captured['config'].get('explore_mode'), 'ai_explore')
+        self.assertEqual(captured['config'].get('goal'), '探索目标站')
 
-    def test_manual_routes_to_traffic_capture(self):
+    def test_manual_routes_to_unified_engine(self):
         with patch('apps.api_testing.services.analyze_api_requests') as mock_analyze, \
-                patch('apps.ui_automation.traffic_capture.capture_traffic_sync') as mock_manual, \
-                patch('apps.ui_automation.browser_explore.capture_traffic_ai_sync') as mock_ai, \
+                patch('apps.ui_automation.site_explorer.explore_site_sync') as mock_explore, \
                 patch('apps.pipeline.services._run_generation') as mock_gen:
             mock_gen.side_effect = self._fake_gen
-            mock_manual.return_value = self._fake_har()
+            mock_explore.return_value = self._fake_result()
             run = self._make_run(explore_mode='manual')
             run_phase1(str(run.id))
-        mock_manual.assert_called_once()
-        mock_ai.assert_not_called()
+        mock_explore.assert_called_once()
         mock_analyze.assert_called_once()
 
-    def test_ai_explore_passes_goal(self):
-        captured = {}
-
-        def _ai(target, account, password, goal, options, domains, storage_state=None):
-            captured['goal'] = goal
-            return self._fake_har()
-
-        with patch('apps.api_testing.services.analyze_api_requests'), \
-                patch('apps.ui_automation.traffic_capture.capture_traffic_sync'), \
-                patch('apps.ui_automation.browser_explore.capture_traffic_ai_sync',
-                      side_effect=_ai), \
-                patch('apps.pipeline.services._run_generation') as mock_gen:
-            mock_gen.side_effect = self._fake_gen
-            run = self._make_run(explore_mode='ai_explore', goal='自定义探索目标')
-            run_phase1(str(run.id))
-        self.assertEqual(captured['goal'], '自定义探索目标')
-
-    def test_ai_explore_capture_failure_best_effort(self):
-        """browser-use 不可用时跳过入库/分析，流水线仍 completed。"""
+    def test_engine_failure_fails_run_no_degradation(self):
+        """browser-use 不可用（引擎抛错）时流水线直接失败，不降级、不分析、不评审。"""
         with patch('apps.api_testing.services.analyze_api_requests') as mock_analyze, \
-                patch('apps.ui_automation.traffic_capture.capture_traffic_sync'), \
-                patch('apps.ui_automation.browser_explore.capture_traffic_ai_sync',
+                patch('apps.ui_automation.site_explorer.explore_site_sync',
                       side_effect=BrowserUseUnavailable('browser-use 未安装')), \
                 patch('apps.pipeline.services._run_generation') as mock_gen:
             mock_gen.side_effect = self._fake_gen
             run = self._make_run(explore_mode='ai_explore')
-            result = run_phase1(str(run.id))
+            with self.assertRaises(RuntimeError):
+                run_phase1(str(run.id))
 
-        self.assertEqual(result.status, 'completed')
-        self.assertTrue(result.artifacts.get('api_scan_skipped'))
-        self.assertIn('browser-use 未安装', result.artifacts.get('api_scan_error', ''))
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertEqual(run.artifacts.get('failed_stage'), 'browser_exploring')
+        self.assertIsNone(run.artifacts.get('api_collection_id'))
+        self.assertIsNone(run.artifacts.get('review_id'))
         mock_analyze.assert_not_called()
 
     def test_storage_state_persisted_encrypted(self):
-        """捕获成功后 storage_state 加密写入 artifacts，且凭据不落明文。"""
+        """探索成功后 storage_state 加密写入 artifacts，且凭据不落明文。"""
         from apps.pipeline.services import _decrypt_storage_state
 
         fake_ss = {'cookies': [{'name': 'sid', 'value': 'x'}]}
         with patch('apps.api_testing.services.analyze_api_requests') as mock_analyze, \
-                patch('apps.ui_automation.traffic_capture.capture_traffic_sync'), \
-                patch('apps.ui_automation.browser_explore.capture_traffic_ai_sync') as mock_ai, \
+                patch('apps.ui_automation.site_explorer.explore_site_sync') as mock_explore, \
                 patch('apps.pipeline.services._run_generation') as mock_gen:
             mock_gen.side_effect = self._fake_gen
-            har = self._fake_har()
-            har['storage_state'] = fake_ss
-            mock_ai.return_value = har
+            result_dict = self._fake_result()
+            result_dict['storage_state'] = fake_ss
+            mock_explore.return_value = result_dict
             run = self._make_run(explore_mode='ai_explore', goal='g')
             result = run_phase1(str(run.id), api_credentials={'account': 'u', 'password': 'p'})
 
@@ -158,8 +148,9 @@ class BrowserExplorePipelineTests(TestCase):
         self.assertNotIn('password', result.artifacts)
         mock_analyze.assert_called_once()
 
-    def test_reuse_storage_state_loads_prior_ai(self):
-        """reuse_storage_state=true 且无凭据时，复用上次运行的登录态（免密重跑）。"""
+    def test_reuse_storage_state_loads_prior(self):
+        """reuse_storage_state=true 且无凭据时，复用上次运行的登录态（免密重跑），
+        storage_state 透传给引擎。"""
         from apps.pipeline.services import _encrypt_storage_state
 
         fake_ss = {'cookies': [{'name': 'sid', 'value': 'prev'}]}
@@ -176,52 +167,17 @@ class BrowserExplorePipelineTests(TestCase):
 
         captured = {}
 
-        def _ai(target, account, password, goal, options, domains, storage_state=None):
+        def _explore(target, account, password, config, storage_state=None):
             captured['storage_state'] = storage_state
-            return self._fake_har()
+            return self._fake_result()
 
         with patch('apps.api_testing.services.analyze_api_requests'), \
-                patch('apps.ui_automation.traffic_capture.capture_traffic_sync'), \
-                patch('apps.ui_automation.browser_explore.capture_traffic_ai_sync',
-                      side_effect=_ai), \
+                patch('apps.ui_automation.site_explorer.explore_site_sync',
+                      side_effect=_explore), \
                 patch('apps.pipeline.services._run_generation') as mock_gen:
             mock_gen.side_effect = self._fake_gen
             run = self._make_run(explore_mode='ai_explore', goal='g')
             run.input_config['api_scan']['reuse_storage_state'] = True
             run.save()
             run_phase1(str(run.id))  # 无凭据 → 走免密重跑
-        self.assertEqual(captured.get('storage_state'), fake_ss)
-
-    def test_reuse_storage_state_loads_prior_manual(self):
-        """manual 模式同样支持 reuse_storage_state 免密重跑。"""
-        from apps.pipeline.services import _encrypt_storage_state
-
-        fake_ss = {'cookies': [{'name': 'sid', 'value': 'prev2'}]}
-        prev = self._make_run(explore_mode='manual')
-        prev.status = 'completed'
-        prev.progress = 100
-        prev.input_config = {
-            'source': 'text', 'requirement_text': 'x',
-            'target_url': 'https://www.shop.com',
-            'api_scan': {'enabled': True, 'target_url': 'https://www.shop.com'},
-        }
-        prev.artifacts = {'api_scan_storage_state_enc': _encrypt_storage_state(fake_ss)}
-        prev.save()
-
-        captured = {}
-
-        def _manual(target, account, password, instruction, options, domains, storage_state=None):
-            captured['storage_state'] = storage_state
-            return self._fake_har()
-
-        with patch('apps.api_testing.services.analyze_api_requests'), \
-                patch('apps.ui_automation.browser_explore.capture_traffic_ai_sync'), \
-                patch('apps.ui_automation.traffic_capture.capture_traffic_sync',
-                      side_effect=_manual), \
-                patch('apps.pipeline.services._run_generation') as mock_gen:
-            mock_gen.side_effect = self._fake_gen
-            run = self._make_run(explore_mode='manual')
-            run.input_config['api_scan']['reuse_storage_state'] = True
-            run.save()
-            run_phase1(str(run.id))
         self.assertEqual(captured.get('storage_state'), fake_ss)

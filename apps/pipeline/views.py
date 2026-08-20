@@ -8,6 +8,7 @@ from .serializers import (
     PipelineRunSerializer, PipelineRunCreateSerializer, PipelineRunListSerializer,
 )
 from .tasks import run_pipeline_phase1
+from backend.celery import app as celery_app
 
 # 允许重新运行（重跑）的终态：失败 / 卡住未启动 / 已完成
 # （已完成走选项 C：清空上一轮真实产物后从零重跑）
@@ -102,16 +103,19 @@ class PipelineRunViewSet(viewsets.ModelViewSet):
         用于前端详情页提示「重跑是否会有响应」。
         - Redis：用 celery 自带 broker 连接探活（socket 超时 1s，跨平台可靠 bound，
           不依赖额外 redis 客户端，也不在线程里强杀——Windows 下无法杀线程）。
-        - Worker：celery control.ping（timeout=1），有任一 worker 回复即在线。
+        - Worker：先 celery control.ping（timeout=1），有任一 worker 回复即在线。
+          若 ping 超时（solo pool worker 正在跑长任务时无法响应控制消息），
+          退回查 Redis `unacked` 哈希：有任务在 unacked 说明 worker 正在处理，
+          仍算"在线（忙碌）"——避免把正常执行中的流水线误报为离线。
         任何异常都被吞掉并返回 False，保证该接口永不在 UI 加载时卡死。
         """
         import concurrent.futures
         from django.conf import settings
-        from backend.celery import app as celery_app
 
         def _probe():
             redis_ok = False
             worker_ok = False
+            busy = False
             try:
                 # broker_connection 复用 celery 配置，socket 超时确保 1s 内返回或抛错
                 with celery_app.broker_connection() as conn:
@@ -121,10 +125,26 @@ class PipelineRunViewSet(viewsets.ModelViewSet):
                 redis_ok = False
             try:
                 replies = celery_app.control.ping(timeout=1.0)
-                worker_ok = bool(replies)
+                if replies:
+                    worker_ok = True
             except Exception:
                 worker_ok = False
-            return {'redis': redis_ok, 'worker': worker_ok}
+            # ping 超时/无回应：查 unacked 是否有任务在处理
+            if not worker_ok and redis_ok:
+                try:
+                    # 直接用 celery broker 同一个 Redis 连接查 unacked
+                    # broker_connection 是 amqp/redis 抽象；用底层 _redis 客户端最稳
+                    with celery_app.broker_connection() as conn:
+                        # amqp 协议没有 unacked；redis 协议下 conn.channel().client 是 StrictRedis
+                        chan = conn.channel()
+                        client = getattr(chan, 'client', None) or getattr(conn, 'client', None)
+                        if client is not None and hasattr(client, 'hlen'):
+                            if client.hlen('unacked') > 0:
+                                worker_ok = True
+                                busy = True
+                except Exception:
+                    pass
+            return {'redis': redis_ok, 'worker': worker_ok, 'busy': busy}
 
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:

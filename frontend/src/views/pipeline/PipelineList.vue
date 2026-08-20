@@ -28,6 +28,7 @@
         <el-option label="已创建" value="created" />
         <el-option label="需求分析中" value="analyzing" />
         <el-option label="写入用例中" value="writing_cases" />
+        <el-option label="浏览器探索中" value="browser_exploring" />
         <el-option label="评审中" value="reviewing" />
         <el-option label="已完成" value="completed" />
         <el-option label="失败" value="failed" />
@@ -199,6 +200,16 @@
               <el-input v-model="createForm.api_account" :placeholder="$t('pipeline.loginAccount')" style="width: 48%; margin-right: 4%" />
               <el-input v-model="createForm.api_password" type="password" show-password :placeholder="$t('pipeline.loginPassword')" style="width: 48%" />
             </el-form-item>
+            <el-form-item :label="$t('pipeline.loginSelectors')">
+              <div style="width: 100%">
+                <div style="display: flex; gap: 8px">
+                  <el-input v-model="createForm.api_username_sel" :placeholder="$t('pipeline.usernameSelectorPlaceholder')" style="flex: 1" />
+                  <el-input v-model="createForm.api_password_sel" :placeholder="$t('pipeline.passwordSelectorPlaceholder')" style="flex: 1" />
+                  <el-input v-model="createForm.api_submit_sel" :placeholder="$t('pipeline.submitSelectorPlaceholder')" style="flex: 1" />
+                </div>
+                <div style="color: #909399; font-size: 12px; margin-top: 4px">{{ $t('pipeline.loginSelectorsTip') }}</div>
+              </div>
+            </el-form-item>
             <el-form-item :label="$t('pipeline.reuseStorageState')">
               <el-switch v-model="createForm.reuse_storage_state" />
               <span style="margin-left: 8px; color: #909399; font-size: 13px">{{ $t('pipeline.reuseStorageStateDesc') }}</span>
@@ -291,6 +302,9 @@ const createForm = reactive({
   api_strategy: 'crawl',
   api_account: '',
   api_password: '',
+  api_username_sel: '',
+  api_password_sel: '',
+  api_submit_sel: '',
   reuse_storage_state: false,
   api_mode: 'crawl',
   api_goal: '',
@@ -395,6 +409,7 @@ function showCreateDialog() {
     name: '', project_id: '', source: 'text', requirement_text: '', target_url: '',
     ai_instruction: t('pipeline.defaultAiInstruction'), auto_review: true,
     api_scan_enabled: false, api_project_id: '', api_strategy: 'crawl', api_account: '', api_password: '',
+    api_username_sel: '', api_password_sel: '', api_submit_sel: '',
     reuse_storage_state: false, api_mode: 'crawl', api_goal: '', api_domains: '', swagger_url: '',
     ui_automation_enabled: false, ui_project_id: '',
   })
@@ -530,6 +545,10 @@ async function handleCreate() {
         scan.strategy = createForm.api_mode === 'ai' ? 'ai_explore' : 'manual'
         scan.account = createForm.api_account
         scan.password = createForm.api_password
+        // 登录选择器（可选）：精确定位登录表单元素，空值不传
+        if (createForm.api_username_sel) scan.username_sel = createForm.api_username_sel.trim()
+        if (createForm.api_password_sel) scan.password_sel = createForm.api_password_sel.trim()
+        if (createForm.api_submit_sel) scan.submit_sel = createForm.api_submit_sel.trim()
       }
       data.api_scan = scan
     }

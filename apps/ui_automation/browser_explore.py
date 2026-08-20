@@ -71,6 +71,7 @@ async def capture_traffic_ai(
     options: dict = None,
     domains=None,
     storage_state: dict = None,
+    instruction: str = "",
 ) -> dict:
     """用 browser-use Agent 自主探索目标站并录制流量，返回与 manual 模式同构的 HAR dict。
 
@@ -126,7 +127,7 @@ async def capture_traffic_ai(
         elif account or password:
             try:
                 page = await session.get_current_page()
-                login_detected = await _do_login(page, account, password, '', target_url)
+                login_detected = await _do_login(page, account, password, instruction, target_url)
             except Exception as exc:
                 logger.warning(f'ai_explore 登录注入失败（best-effort）: {exc}')
 
@@ -138,7 +139,7 @@ async def capture_traffic_ai(
             use_vision=False,
             max_failures=3,
         )
-        max_steps = int(options.get('max_steps', 25))
+        max_steps = int(options.get('max_steps', 30))
         await agent.run(max_steps=max_steps)
 
         try:
@@ -205,8 +206,9 @@ def capture_traffic_ai_sync(
     options: dict = None,
     domains=None,
     storage_state: dict = None,
+    instruction: str = "",
 ) -> dict:
     """同步包装：供同步 Celery 任务 run_phase1 调用。"""
     return asyncio.run(
-        capture_traffic_ai(target_url, account, password, goal, options, domains, storage_state)
+        capture_traffic_ai(target_url, account, password, goal, options, domains, storage_state, instruction)
     )

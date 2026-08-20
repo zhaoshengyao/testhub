@@ -12,13 +12,15 @@ class PipelineRun(models.Model):
         ('created', '已创建'),
         ('analyzing', '需求分析中'),
         ('writing_cases', '写入用例中'),
-        ('generating_ui_cases', '生成 UI 自动化用例中'),
-        ('reviewing', '评审中'),
-        ('api_scanning', '接口扫描中'),
-        ('api_importing', '接口入库中'),
+        ('browser_exploring', '浏览器探索中'),
         ('api_analyzing', '接口分析中'),
+        ('reviewing', '评审中'),
         ('completed', '已完成'),
         ('failed', '失败'),
+        # 以下旧状态已弃用（第一批编排改造后不再产生），保留供历史记录展示
+        ('generating_ui_cases', '生成 UI 自动化用例中'),
+        ('api_scanning', '接口扫描中'),
+        ('api_importing', '接口入库中'),
     ]
 
     SOURCE_CHOICES = [

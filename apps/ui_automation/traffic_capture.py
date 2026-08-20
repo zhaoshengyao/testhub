@@ -217,7 +217,26 @@ async def _do_login(page, account: str, password: str, instruction: str, target_
             if submit_sel:
                 await page.locator(submit_sel).first.click(timeout=10000)
             else:
-                await page.get_by_role("button", name="登录").click(timeout=10000)
+                # 尝试多种提交按钮选择器（覆盖 Element Plus "登 录" 带空格、原生 button[type=submit] 等）
+                _submit_attempts = [
+                    lambda: page.locator('button[type=submit]'),
+                    lambda: page.locator('.el-button--primary'),
+                    lambda: page.get_by_role("button", name="登录"),
+                    lambda: page.get_by_role("button", name="登 录"),  # Element Plus letter-spacing
+                    lambda: page.get_by_role("button", name="Login"),
+                    lambda: page.locator('button:not([disabled])'),  # 最后兜底
+                ]
+                clicked = False
+                for attempt in _submit_attempts:
+                    try:
+                        btn = attempt()
+                        await btn.first.click(timeout=5000)
+                        clicked = True
+                        break
+                    except Exception:
+                        continue
+                if not clicked:
+                    raise RuntimeError('无法定位登录提交按钮')
             # 等待登录后跳转 / 令牌落地
             await page.wait_for_timeout(2000)
             return True

@@ -6,6 +6,7 @@
 import asyncio
 import json
 import logging
+import re
 import uuid
 from django.utils import timezone
 from django.db import transaction
@@ -202,10 +203,11 @@ def _adopt_to_testcases_with_steps(task, project, user):
 
 
 def _adopt_to_ui_cases(task, project, user):
-    """方案A：把生成任务 final_test_cases 轻量映射为 ui_automation.TestCase + TestCaseStep。
+    """[已弃用] 方案A：把生成任务 final_test_cases 轻量映射为 ui_automation.TestCase。
 
-    best-effort 草稿：无真实元素定位（element=None），仅做启发式 action_type 推断，
-    供用户在 UI 自动化模块中进一步编辑。critical 优先级收敛为 high（UI 模型无 critical）。
+    第一批改造已移除盲映射调用（run_phase1 不再调用此函数）。
+    第二批将基于浏览器探索产出的 page_snapshots 生成真实 UI 用例。
+    保留此函数供 clear_pipeline_artifacts 清理旧产物时参考。
 
     Returns: [ui_testcase_id, ...]
     """
@@ -435,8 +437,331 @@ def clear_pipeline_artifacts(artifacts):
         TestCaseGenerationTask.objects.filter(task_id=task_id).delete()
 
 
+def _fail_run(run, stage_key, msg):
+    """统一失败收尾：标记 failed + 记录失败阶段 key（供前端步骤条定位错误步骤）。
+
+    - stage_key 必须是 PipelineRun.STATUS_CHOICES 中的阶段 key（如 'browser_exploring'），
+      前端 PipelineDetail 的 stepStatusOf 依据 artifacts.failed_stage 定位错误步骤。
+    - 失败不降级（用户铁律）：调用方随后应 raise RuntimeError 中断流水线。
+    """
+    run.status = 'failed'
+    run.current_stage = f'{_STAGE_LABELS.get(stage_key, stage_key)}失败'
+    run.error_message = msg[:2000]
+    run.completed_at = timezone.now()
+    arts = run.artifacts or {}
+    arts['failed_stage'] = stage_key
+    run.artifacts = arts
+    append_stage_log(run, msg, 'error')
+    run.save()
+
+
+# 阶段 key → 中文标签（_fail_run 用）
+_STAGE_LABELS = {
+    'analyzing': '需求分析',
+    'writing_cases': '写入用例',
+    'browser_exploring': '浏览器探索',
+    'generating_ui_cases': 'UI用例生成',
+    'api_analyzing': '接口分析',
+    'reviewing': '评审',
+}
+
+
+# ──────────────────────────────────────────────
+# 第二批：基于浏览器探索页面快照生成 UI 自动化用例
+# ──────────────────────────────────────────────
+
+_UI_CASE_SYSTEM_PROMPT = (
+    "你是一名资深 UI 自动化测试工程师。下面是被浏览器真实探索采集到的"
+    "【单一】后台管理系统（SPA）页面快照，包含页面 URL、标题与可交互元素"
+    "（按钮及其文本、输入框及其 placeholder、链接）。请【仅为这一个页面】生成"
+    " 2~4 条可直接落地的 UI 自动化测试用例，必须覆盖该页面的核心业务操作。\n\n"
+    "硬性要求：\n"
+    "1. 仅依据下列真实快照生成，严禁臆造页面上不存在的元素/按钮。\n"
+    "2. 必须优先覆盖页面上的核心按钮，典型包括："
+    "『新增/新建/创建』『查询/筛选/搜索』『查看』『编辑』『删除』『导出』等。\n"
+    "3. 用例类型与写法：\n"
+    "   a) 查询类：在搜索输入框（用 placeholder 作为线索）填写测试条件 → "
+    "点击【查询/筛选/搜索】→ 断言列表/结果区变化（assert_type 用 textContains 或 urlContains）。\n"
+    "   b) 新增类：点击【新增/新建】按钮 → 用 waitFor 等待 + assert(isVisible) 断言新增对话框/表单出现"
+    " → 若快照中含表单输入框则 fill 填写合理测试数据（如『自动化测试项目』『测试』）并点击保存"
+    " → 断言成功提示或列表新增。\n"
+    "   c) 查看/编辑/删除类：点击列表第一行的【查看/编辑/删除】→ "
+    "用 waitFor/assert(isVisible) 断言弹窗或详情出现。\n"
+    "4. 步骤 action_type 仅取枚举：click / fill / getText / waitFor / hover / scroll / "
+    "screenshot / assert / wait / switchTab / keyPress。\n"
+    "   - fill 必须带 input_value（合理中文测试数据）。\n"
+    "   - assert 必须带 assert_type(textContains/textEquals/isVisible/exists/urlContains/urlEquals "
+    "之一) 与 assert_value。\n"
+    "   - 点击新增后弹窗：用 waitFor 等待 + assert(isVisible) 断言对话框可见。\n"
+    "5. 只输出严格 JSON 数组，不要 markdown 代码块，不要任何解释文字。\n"
+    "每条用例格式：\n"
+    '{"name":"用例名称","priority":"high|medium|low","description":"用例描述",'
+    '"steps":[{"action_type":"click","description":"点击【新增项目】按钮"},'
+    '{"action_type":"waitFor","description":"等待新增项目对话框出现"},'
+    '{"action_type":"assert","description":"新增对话框可见","assert_type":"isVisible","assert_value":"新增项目"}]}'
+)
+
+
+def _build_ui_prompt_for_page(snap, max_elements=120):
+    """把【单个】页面快照拼成给 LLM 的结构化文本（保留按钮+输入框全部信息）。"""
+    url = snap.get('url', '') or ''
+    title = snap.get('title', '') or '(无标题)'
+    lines = ['页面：', f'  URL: {url}', f'  标题: {title}']
+    elems = snap.get('elements', []) or []
+    if elems:
+        lines.append('  可交互元素（按钮/输入框/链接）：')
+        # 优先展示输入框（含 placeholder），再展示按钮/链接，确保表单字段不丢
+        inputs = [e for e in elems if e.get('tag') == 'input']
+        others = [e for e in elems if e.get('tag') != 'input']
+        shown = (inputs + others)[:max_elements]
+        for e in shown:
+            tag = e.get('tag')
+            if tag == 'input':
+                bits = []
+                if e.get('placeholder'):
+                    bits.append(f'placeholder={e["placeholder"]}')
+                if e.get('name'):
+                    bits.append(f'name={e["name"]}')
+                if e.get('type'):
+                    bits.append(f'type={e["type"]}')
+                lines.append(f'    - 输入框：{e.get("placeholder", "")} ({" ".join(bits)})')
+            elif tag == 'button':
+                lines.append(f'    - 按钮：{e.get("text", "")}')
+            elif tag == 'link':
+                lines.append(f'    - 链接：{e.get("text", "")} -> {e.get("href", "")}')
+            else:
+                lines.append(f'    - {tag}：{e.get("text", "")}')
+        if len(elems) > max_elements:
+            lines.append(f'    ...（另有 {len(elems) - max_elements} 个元素未列出）')
+    else:
+        lines.append('  可交互元素：(无)')
+    return '\n'.join(lines)
+
+
+def _parse_ui_cases_json(content):
+    """从模型输出中稳健提取 JSON 数组。
+
+    兼容：```json 代码块包裹、数组前/后附带说明文字、整体为对象且含列表字段
+    （如 {"cases": [...]}）。任一可解析出 list 即返回，否则返回 []。
+    """
+    if not content:
+        return []
+    text = content.strip()
+    m = re.search(r'```(?:json)?\s*(.*?)```', text, re.DOTALL)
+    if m:
+        text = m.group(1).strip()
+    # 优先：直接定位最外层数组 [ ... ]
+    start = text.find('[')
+    end = text.rfind(']')
+    if start != -1 and end > start:
+        try:
+            data = json.loads(text[start:end + 1])
+            if isinstance(data, list):
+                return data
+        except Exception:
+            pass
+    # 兜底：整体是 JSON 对象，尝试取其列表类型字段（如 {"cases": [...]}）
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, list):
+            return obj
+        if isinstance(obj, dict):
+            for v in obj.values():
+                if isinstance(v, list):
+                    return v
+    except Exception:
+        pass
+    return []
+
+
+_VALID_UI_ACTIONS = {
+    'click', 'fill', 'getText', 'waitFor', 'hover', 'scroll',
+    'screenshot', 'assert', 'wait', 'switchTab', 'keyPress',
+}
+
+_ACTION_ALIASES = {
+    '点击': 'click', '单击': 'click', '按下': 'click',
+    '输入': 'fill', '填写': 'fill', '录入': 'fill', '填入': 'fill',
+    '获取文本': 'getText', '读取文本': 'getText',
+    '等待元素': 'waitFor',
+    '悬停': 'hover',
+    '滚动': 'scroll',
+    '截图': 'screenshot',
+    '验证': 'assert', '校验': 'assert', '检查': 'assert', '断言': 'assert',
+    '等待': 'wait',
+    '切换标签': 'switchTab', '切换页': 'switchTab',
+    '按键': 'keyPress', '回车': 'keyPress',
+}
+
+
+def _ui_action_type(raw):
+    if not raw:
+        return 'click'
+    r = str(raw).strip().lower()
+    if r in _VALID_UI_ACTIONS:
+        return r
+    return _ACTION_ALIASES.get(raw.strip(), 'click')
+
+
+def _ui_priority(raw):
+    p = str(raw or '').strip().lower()
+    if p in ('high', '高', 'critical', '严重', 'p0', 'p1'):
+        return 'high'
+    if p in ('low', '低', 'p3'):
+        return 'low'
+    return 'medium'
+
+
+# UI 用例生成：逐页单独生成，保证每个核心业务页都产出用例（避免模型在批处理中挑页跳过）
+UI_CASE_MAX_TOKENS = 4096
+
+
+def _generate_ui_cases_from_snapshots(page_snapshots, project, user,
+                                       writer_model, usage_holder=None):
+    """基于浏览器探索采集的页面快照，逐页调用 writer 模型生成 UI 自动化用例。
+
+    采用【逐页生成】策略：每个快照单独一次 LLM 调用，强制模型为该页面产出
+    2~4 条用例。这解决了此前"分批生成时模型挑容易的页面出、核心业务 CRUD 页
+    被跳过"的缺陷（如 /idmp/project 有 87 个可交互元素却 0 条用例）。
+
+    落库 ui_automation.TestCase（真实 UI 步骤：click/fill/assert/waitFor...）
+    + TestCaseStep。
+
+    Returns: [ui_testcase_id, ...]
+    Raises: RuntimeError（快照为空 / 全部页面生成失败 —— 符合铁律：不降级）
+    """
+    from apps.ui_automation.models import (
+        TestCase as UiTestCase,
+        TestCaseStep as UiTestCaseStep,
+    )
+    from apps.requirement_analysis.models import AIModelService
+
+    if not page_snapshots:
+        raise RuntimeError(
+            'UI 用例生成失败：浏览器探索未采集到任何页面快照（page_snapshots 为空），'
+            '无法生成真实 UI 用例。请检查目标系统是否成功登录并能渲染菜单。'
+        )
+
+    total = len(page_snapshots)
+    logger.info('UI 用例生成：逐页生成，共 %d 个页面快照', total)
+    all_ui_ids = []
+    first_error = None
+    skipped_pages = 0
+    for idx, snap in enumerate(page_snapshots, 1):
+        url = snap.get('url', '')
+        try:
+            ids = _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder)
+            if ids:
+                logger.info('UI 用例(页 %d/%d %s)：生成 %d 条', idx, total, url, len(ids))
+                all_ui_ids.extend(ids)
+            else:
+                skipped_pages += 1
+                logger.warning('UI 用例(页 %d/%d %s)：模型返回 0 条（页面可能无可交互元素）',
+                               idx, total, url)
+        except Exception as exc:
+            logger.warning('UI 用例(页 %d/%d %s)生成失败（跳过该页）：%s', idx, total, url, exc)
+            if first_error is None:
+                first_error = exc
+
+    if not all_ui_ids:
+        detail = f'（根因：{first_error}）' if first_error else ''
+        raise RuntimeError(
+            'UI 用例生成失败：所有页面均未生成有效用例。'
+            f'建议检查 writer 模型可用性/配置。{detail}'
+        )
+    logger.info('基于 %d 个页面快照逐页共生成 %d 条 UI 自动化用例（跳过 %d 个空页）',
+                total, len(all_ui_ids), skipped_pages)
+    return all_ui_ids
+
+
+def _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder=None):
+    """单页快照的 UI 用例生成（构建 prompt → 调模型 → 解析 → 落库）。"""
+    from apps.ui_automation.models import (
+        TestCase as UiTestCase,
+        TestCaseStep as UiTestCaseStep,
+    )
+    from apps.requirement_analysis.models import AIModelService
+
+    page_text = _build_ui_prompt_for_page(snap)
+    if not page_text.strip() or '可交互元素：(无)' in page_text:
+        logger.warning('UI 用例单页：无可交互元素，跳过 %s', snap.get('url'))
+        return []
+
+    messages = [
+        {'role': 'system', 'content': _UI_CASE_SYSTEM_PROMPT},
+        {'role': 'user', 'content': page_text},
+    ]
+
+    # 同步触发 LLM（在 Celery 同步上下文新建事件循环）
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        try:
+            resp = loop.run_until_complete(
+                asyncio.wait_for(
+                    AIModelService.call_openai_compatible_api(
+                        writer_model, messages, max_tokens=UI_CASE_MAX_TOKENS),
+                    timeout=300,
+                )
+            )
+        except asyncio.TimeoutError:
+            raise RuntimeError('UI 用例生成超时（>300s），请稍后重试或检查 writer 模型可用性。')
+    finally:
+        loop.close()
+
+    content = (resp.get('choices', [{}])[0].get('message', {}).get('content', '') or '')
+
+    # 累积 token 用量（位点 C：UI 用例生成）
+    if usage_holder is not None:
+        u = resp.get('usage', {}) or {}
+        usage_holder['prompt_tokens'] = usage_holder.get('prompt_tokens', 0) + u.get('prompt_tokens', 0)
+        usage_holder['completion_tokens'] = usage_holder.get('completion_tokens', 0) + u.get('completion_tokens', 0)
+        usage_holder['total_tokens'] = usage_holder.get('total_tokens', 0) + u.get('total_tokens', 0)
+
+    cases = _parse_ui_cases_json(content)
+    if not cases:
+        logger.warning('UI 用例单页(%s)解析为空；模型原始输出首尾(各200字)：%s ... %s',
+                       snap.get('url'), content[:200], content[-200:])
+        return []
+
+    ui_ids = []
+    for c in cases:
+        name = (c.get('name') or 'UI 测试用例').strip() or 'UI 测试用例'
+        ui_tc = UiTestCase.objects.create(
+            name=name,
+            description=(c.get('description') or name),
+            project=project,
+            status='draft',
+            priority=_ui_priority(c.get('priority', '中')),
+            created_by=user,
+        )
+        steps = c.get('steps') or []
+        for i, s in enumerate(steps, 1):
+            act = _ui_action_type(s.get('action_type'))
+            is_assert = act == 'assert'
+            UiTestCaseStep.objects.create(
+                test_case=ui_tc,
+                step_number=i,
+                action_type=act,
+                description=(s.get('description') or ''),
+                input_value=(s.get('input_value') or ''),
+                assert_type=(s.get('assert_type') or ('textContains' if is_assert else '')),
+                assert_value=(s.get('assert_value') or ''),
+            )
+        ui_ids.append(ui_tc.id)
+
+    return ui_ids
+
+
 def run_phase1(pipeline_run_id, api_credentials=None):
-    """Phase 1 主流程：需求分析 → 写用例（含步骤） → 自动评审 →（可选）接口扫描。
+    """主流程：需求分析 → 写用例 → 浏览器探索 → 接口分析 → 自动评审。
+
+    新编排（第一批改造）：
+    - 移除旧的 Stage 2.5 盲映射 UI 用例（第二批将基于浏览器探索产出的
+      page_snapshots 生成真实 UI 用例）
+    - 浏览器探索前置于接口分析，确保 API 采集质量
+    - 探索失败不降级（用户铁律：宁愿不生产用例都不要降级）
+    - 评审移至最后，统一收尾
 
     幂等保证：重复调用（含 Celery 重试）不会重复写入用例 / 评审。
     - 已完成：直接返回
@@ -456,8 +781,9 @@ def run_phase1(pipeline_run_id, api_credentials=None):
 
     run = PipelineRun.objects.get(id=pipeline_run_id)
 
-    # token 用量采集 holder（位点 A 在 Stage1，位点 B 在 Stage6 接口分析）
+    # token 用量采集 holder（位点 A 在 Stage1，位点 B 在 Stage6 接口分析，位点 C 在 UI 用例生成）
     usage_b = None
+    usage_c = None
 
     # 幂等保护
     if run.status == 'completed':
@@ -503,7 +829,7 @@ def run_phase1(pipeline_run_id, api_credentials=None):
     usage_a['model'] = writer_model.model_name
 
     run.artifacts['requirement_task_id'] = task.task_id
-    run.progress = 35
+    run.progress = 30
     append_stage_log(run, '需求分析完成', 'success')
     run.save()
 
@@ -519,77 +845,32 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             if not testcase_ids:
                 raise RuntimeError('需求生成完成但解析出 0 条用例')
             run.artifacts['testcase_ids'] = testcase_ids
-    run.progress = 75
+    run.progress = 50
     append_stage_log(run, f'已写入 {len(testcase_ids)} 条功能用例（含步骤）', 'success')
     run.save()
 
-    # ── Stage 2.5: UI 自动化用例映射（方案A，best-effort + 幂等）──
-    ui_cfg = (run.input_config or {}).get('ui_automation') or {}
-    if ui_cfg.get('enabled'):
-        from apps.projects.models import Project
-
-        ui_project = Project.objects.get(id=ui_cfg['ui_project_id'])
-
-        run.status = 'generating_ui_cases'
-        run.current_stage = '生成 UI 自动化用例中'
-        run.progress = 80
-        append_stage_log(run, '开始生成 UI 自动化用例（方案A 轻量映射）', 'info')
-        run.save()
-
-        ui_case_ids = run.artifacts.get('ui_case_ids')
-        if not ui_case_ids:
-            with transaction.atomic():
-                try:
-                    ui_case_ids = _adopt_to_ui_cases(task, ui_project, run.created_by)
-                    run.artifacts['ui_case_ids'] = ui_case_ids
-                    run.artifacts['ui_case_count'] = len(ui_case_ids)
-                    append_stage_log(run, f'Stage 2.5 已生成 {len(ui_case_ids)} 条 UI 自动化用例', 'success')
-                except Exception as exc:  # noqa: BLE001
-                    # best-effort：主链路（需求/用例/评审）已完成，UI 映射失败不拖垮整体
-                    logger.error(f'UI 自动化用例生成失败（best-effort，跳过）: {exc}', exc_info=True)
-                    run.artifacts.update({
-                        'ui_case_error': str(exc)[:500],
-                        'ui_case_skipped': True,
-                    })
-                    append_stage_log(run, f'UI 自动化用例生成失败（best-effort，跳过）：{exc}', 'error')
-
-    # ── Stage 3: 评审自动通过（幂等 + 事务） ──
-    auto_review = run.options.get('auto_review', True)
-    if auto_review:
-        run.status = 'reviewing'
-        run.current_stage = '评审中'
-        run.progress = 90
-        append_stage_log(run, '开始自动评审', 'info')
-        run.save()
-
-        if not run.artifacts.get('review_id'):
-            with transaction.atomic():
-                review = _auto_review(testcase_ids, run)
-                run.artifacts['review_id'] = review.id
-
-    # ── Stage 4-6: 接口扫描（Phase 2，依赖 input_config.api_scan.enabled）──
+    # ── Stage 3: 浏览器探索（新编排：在用例生成后、评审前执行）──
+    # 第一批：浏览器引擎 + 流水线编排，让 API 扫描质量先提升
+    # UI 用例基于真实页面生成作为第二批（此阶段产出 page_snapshots 供第二批使用）
     if api_scan_cfg.get('enabled'):
         from apps.projects.models import Project
 
-        # 存在性 + 可见性已在 serializer 校验；此处取目标 Project
         api_project = Project.objects.get(id=api_scan_cfg['api_project_id'])
 
-        # 采集策略：swagger（规范抓取）/ manual / ai_explore（浏览器全量扫描）。
-        # strategy 优先，缺省回退到 explore_mode（向后兼容）。
+        # 采集策略：swagger（规范抓取）/ manual / ai_explore（浏览器探索）
         strategy = (
             api_scan_cfg.get('strategy')
             or (api_scan_cfg.get('explore_mode') or 'manual')
         ).lower()
 
-        run.status = 'api_scanning'
-        run.current_stage = '接口扫描中'
-        run.progress = 92
-        append_stage_log(run, f'开始接口扫描（策略：{strategy}）', 'info')
+        run.status = 'browser_exploring'
+        run.current_stage = '浏览器探索中'
+        run.progress = 55
+        append_stage_log(run, f'开始浏览器探索（策略：{strategy}）', 'info')
         run.save()
 
         creds = api_credentials or {}
-        # 生产路径：凭据优先取运行时入参（测试/兼容），否则从加密落库的
-        # input_config 解密（避免凭据经 Celery broker 明文透传）。
+        # 凭据优先取运行时入参，否则从加密落库的 input_config 解密
         if not creds and api_scan_cfg:
             _enc = api_scan_cfg.get('credentials_enc')
             if _enc:
@@ -599,60 +880,33 @@ def run_phase1(pipeline_run_id, api_credentials=None):
         collection = None
         request_count = 0
         login_detected = False
+        page_snapshot_count = 0
 
         if strategy == 'swagger':
-            # ── Swagger/OpenAPI 规范抓取（与浏览器探索并行的第二种采集策略）──
+            # ── Swagger/OpenAPI 规范抓取 ──
             swagger_url = api_scan_cfg.get('swagger_url', '')
             if not swagger_url:
-                run.artifacts.update({
-                    'api_scan_error': 'swagger 策略缺少 swagger_url',
-                    'api_scan_skipped': True,
-                })
-                run.status = 'completed'
-                run.current_stage = '已完成'
-                run.progress = 100
-                run.completed_at = timezone.now()
-                run.save()
-                return run
+                _fail_run(run, 'browser_exploring', 'swagger 策略缺少 swagger_url')
+                raise RuntimeError('swagger 策略缺少 swagger_url')
 
-            # SSRF 防护：swagger_url 仅允许 http/https，拒绝 file:// 等危险协议
+            # SSRF 防护：swagger_url 仅允许 http/https
             try:
                 from apps.core.security import validate_url_scheme
                 validate_url_scheme(swagger_url)
-            except Exception as exc:  # noqa: BLE001
-                logger.error(f'Swagger 抓取 URL 协议不被允许（SSRF 防护，跳过）: {exc}')
-                run.artifacts.update({
-                    'api_scan_error': f'SSRF 防护：swagger_url 协议不被允许 - {exc}',
-                    'api_scan_skipped': True,
-                })
-                run.status = 'completed'
-                run.current_stage = '已完成'
-                run.progress = 100
-                run.completed_at = timezone.now()
-                run.save()
-                return run
+            except Exception as exc:
+                _fail_run(run, 'browser_exploring', f'SSRF 防护：swagger_url 协议不被允许 - {exc}')
+                raise RuntimeError(f'SSRF 防护：swagger_url 协议不被允许 - {exc}') from exc
 
             from apps.api_testing.openapi_fetch import fetch_openapi_spec
             try:
                 spec = fetch_openapi_spec(swagger_url)
-            except Exception as exc:  # noqa: BLE001
-                # best-effort：需求/用例/评审已完成，不因抓取失败而整体失败
-                logger.error(f'Swagger 规范抓取失败（best-effort，跳过入库与分析）: {exc}', exc_info=True)
-                run.artifacts.update({
-                    'api_scan_error': str(exc)[:500],
-                    'api_scan_skipped': True,
-                })
-                run.status = 'completed'
-                run.current_stage = '已完成'
-                run.progress = 100
-                run.completed_at = timezone.now()
-                run.save()
-                return run
+            except Exception as exc:
+                # 失败不降级：直接标记 failed
+                _fail_run(run, 'browser_exploring', f'Swagger 规范抓取失败：{exc}')
+                raise RuntimeError(f'Swagger 规范抓取失败：{exc}') from exc
 
-            # Stage 5: 落库（SwaggerImporter 解析 spec → ApiRequest；事务 + 去重幂等）
-            run.status = 'api_importing'
-            run.current_stage = '接口入库中'
-            run.progress = 95
+            # 落库（SwaggerImporter 解析 spec → ApiRequest；事务 + 去重幂等）
+            run.progress = 70
             append_stage_log(run, '接口规范导入中（Swagger → 接口集合）', 'info')
             run.save()
             from apps.api_testing.importers import get_importer
@@ -667,81 +921,67 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             with transaction.atomic():
                 result = importer.import_data(spec)
             api_ids = [it['id'] for it in result.items]
-            # 直接用 importer.collection 拿真实集合 id（P3-3）
             collection = importer.collection
             request_count = result.total
         else:
-            # ── 浏览器全量扫描（manual / ai_explore）──
+            # ── 浏览器探索（manual / ai_explore）──
             target = api_scan_cfg.get('target_url') or (run.input_config or {}).get('target_url', '')
 
-            # SSRF 防护：target_url 仅允许 http/https，拒绝 file:// / gopher:// 等危险协议
+            # SSRF 防护：target_url 仅允许 http/https
             if target:
                 try:
                     from apps.core.security import validate_url_scheme
                     validate_url_scheme(target)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error(f'接口扫描 target_url 协议不被允许（SSRF 防护，跳过扫描）: {exc}')
-                    run.artifacts.update({
-                        'api_scan_error': f'SSRF 防护：target_url 协议不被允许 - {exc}',
-                        'api_scan_skipped': True,
-                    })
-                    run.status = 'completed'
-                    run.current_stage = '已完成'
-                    run.progress = 100
-                    run.completed_at = timezone.now()
-                    run.save()
-                    return run
+                except Exception as exc:
+                    _fail_run(run, 'browser_exploring', f'SSRF 防护：target_url 协议不被允许 - {exc}')
+                    raise RuntimeError(f'SSRF 防护：target_url 协议不被允许 - {exc}') from exc
 
-            # 免密重跑（P3-1 闭环）：开启 reuse_storage_state 且无凭据时，
-            # 复用同项目同 target_url 最近一次已完成运行的登录态，避免再次输入密码。
+            # 免密重跑：复用同项目同 target_url 最近一次已完成运行的登录态
             reuse_storage_state = api_scan_cfg.get('reuse_storage_state')
             storage_state = None
             if reuse_storage_state and not (creds.get('account') or creds.get('password')):
                 storage_state = _load_reusable_storage_state(run, target)
+                if storage_state:
+                    append_stage_log(run, '复用上次登录态，跳过登录', 'info')
 
-            traffic = None
+            # 调用统一浏览器探索引擎（失败不降级，直接抛错）
+            from apps.ui_automation.site_explorer import explore_site_sync
             try:
-                if strategy == 'ai_explore':
-                    from apps.ui_automation.browser_explore import capture_traffic_ai_sync
-                    traffic = capture_traffic_ai_sync(
-                        target, creds.get('account', ''), creds.get('password', ''),
-                        api_scan_cfg.get('goal', ''), api_scan_cfg, api_scan_cfg.get('domains'),
-                        storage_state=storage_state,
-                    )
-                else:
-                    from apps.ui_automation.traffic_capture import capture_traffic_sync
-                    traffic = capture_traffic_sync(
-                        target, creds.get('account', ''), creds.get('password', ''),
-                        api_scan_cfg.get('instruction', ''), api_scan_cfg, api_scan_cfg.get('domains'),
-                        storage_state=storage_state,
-                    )
+                explore_config = dict(api_scan_cfg)
+                # 注入 login_selectors（前端提供的三组 CSS 选择器）
+                login_selectors = {}
+                for k in ('username_sel', 'password_sel', 'submit_sel'):
+                    v = api_scan_cfg.get(k)
+                    if v:
+                        login_selectors[k] = v
+                if login_selectors:
+                    explore_config['login_selectors'] = login_selectors
+
+                traffic = explore_site_sync(
+                    target, creds.get('account', ''), creds.get('password', ''),
+                    explore_config, storage_state=storage_state,
+                )
             except Exception as exc:
-                # best-effort：需求/用例/评审已完成，不因浏览器/LLM 失败而整体失败
-                logger.error(f'接口扫描阶段失败（best-effort，跳过入库与分析）: {exc}', exc_info=True)
-                run.artifacts.update({
-                    'api_scan_error': str(exc)[:500],
-                    'api_scan_skipped': True,
-                })
-                run.status = 'completed'
-                run.current_stage = '已完成'
-                run.progress = 100
-                run.completed_at = timezone.now()
-                run.save()
-                return run
+                # 失败不降级（用户铁律：宁愿不生产用例都不要降级）
+                _fail_run(run, 'browser_exploring', f'浏览器探索失败：{exc}')
+                raise RuntimeError(f'浏览器探索失败：{exc}') from exc
 
             har = traffic['har']
-            # 集合名用 run.id 保证每次运行独立集合（P3-1）
+            # 集合名用 run.id 保证每次运行独立集合
             har.setdefault('log', {}).setdefault('pages', [{'title': f"接口扫描-{run.id}"}])
 
-            # 持久化登录态（加密），供后续免密重跑复用（P3-1）
+            # 持久化登录态（加密），供后续免密重跑复用
             _ss = traffic.get('storage_state')
             if _ss:
                 run.artifacts['api_scan_storage_state_enc'] = _encrypt_storage_state(_ss)
 
-            # Stage 5: 落库（只调 import_data，集合自动建；事务包裹 + 去重幂等）
-            run.status = 'api_importing'
-            run.current_stage = '接口入库中'
-            run.progress = 95
+            # 保存页面快照（供第二批 UI 用例生成）
+            page_snapshots = traffic.get('page_snapshots', [])
+            page_snapshot_count = len(page_snapshots)
+            run.artifacts['page_snapshots'] = page_snapshots
+
+            # 落库（HAR → 接口集合；事务包裹 + 去重幂等）
+            run.progress = 70
             append_stage_log(run, '接口流量导入中（HAR → 接口集合）', 'info')
             run.save()
             from apps.api_testing.importers import get_importer
@@ -756,16 +996,55 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             with transaction.atomic():
                 result = importer.import_data(har)
             api_ids = [it['id'] for it in result.items]
-            # 直接用 importer.collection 拿真实集合 id（P3-3）
             collection = importer.collection
             request_count = traffic.get('request_count', 0)
             login_detected = traffic.get('login_detected', False)
 
-        # Stage 6: AI 分析补全（自写 prompt + requests.post，复用 AIServiceConfig）
+            append_stage_log(
+                run,
+                f'浏览器探索完成：采集 {request_count} 个请求，'
+                f'{page_snapshot_count} 个页面快照',
+                'success',
+            )
+
+        # ── Stage 3.5: UI 用例生成（基于浏览器探索的页面快照，第二批）──
+        # 仅当浏览器探索真正采集到页面快照时才生成；swagger 策略无页面快照则跳过。
+        # 幂等：已存在 ui_case_ids（重跑且已生成过）则跳过，避免重复落库。
+        ui_case_ids = run.artifacts.get('ui_case_ids') or []
+        if page_snapshot_count > 0 and not ui_case_ids:
+            run.status = 'generating_ui_cases'
+            run.current_stage = 'UI用例生成中'
+            run.progress = 72
+            append_stage_log(
+                run,
+                f'开始基于 {page_snapshot_count} 个页面快照生成 UI 自动化用例',
+                'info',
+            )
+            run.save()
+            usage_c = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
+            try:
+                with transaction.atomic():
+                    ui_case_ids = _generate_ui_cases_from_snapshots(
+                        page_snapshots, run.project, run.created_by,
+                        writer_model, usage_holder=usage_c,
+                    )
+            except Exception as exc:
+                # 失败不降级（用户铁律：宁愿不生产用例都不要降级）
+                _fail_run(run, 'generating_ui_cases', f'UI 用例生成失败：{exc}')
+                raise RuntimeError(f'UI 用例生成失败：{exc}') from exc
+            if not ui_case_ids:
+                _fail_run(run, 'generating_ui_cases',
+                          'UI 用例生成完成但解析出 0 条用例（疑似模型输出被截断或格式不符）')
+                raise RuntimeError('UI 用例生成完成但解析出 0 条用例')
+            run.artifacts['ui_case_ids'] = ui_case_ids
+            append_stage_log(run, f'已生成 {len(ui_case_ids)} 条 UI 自动化用例', 'success')
+            run.save()
+
+        # ── Stage 4: AI 接口分析 ──
         if api_ids:
             run.status = 'api_analyzing'
             run.current_stage = '接口分析中'
-            run.progress = 98
+            run.progress = 75
             append_stage_log(run, f'开始 AI 接口分析（{len(api_ids)} 个接口）', 'info')
             run.save()
             from apps.api_testing.services import analyze_api_requests
@@ -778,7 +1057,22 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             'api_collection_id': collection.id if collection else None,
             'api_analyzed_count': len(api_ids),
             'api_scan_strategy': strategy,
+            'page_snapshot_count': page_snapshot_count,
         })
+
+    # ── Stage 5: 评审自动通过（移至浏览器探索 + 接口分析之后）──
+    auto_review = run.options.get('auto_review', True)
+    if auto_review:
+        run.status = 'reviewing'
+        run.current_stage = '评审中'
+        run.progress = 90
+        append_stage_log(run, '开始自动评审', 'info')
+        run.save()
+
+        if not run.artifacts.get('review_id'):
+            with transaction.atomic():
+                review = _auto_review(testcase_ids, run)
+                run.artifacts['review_id'] = review.id
 
     # ── Token 用量归集（位点 A 需求生成 + 位点 B 接口分析）──
     token_segments = []
@@ -791,9 +1085,7 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             'completion_tokens': usage_a.get('completion_tokens', 0),
             'total_tokens': usage_a.get('total_tokens', 0),
         })
-    # P2 修复：接口分析只要"确实跑了"（api 启用且抓到请求并调用了 LLM）就展示该段，
-    # 即使 provider 未返回 usage（total=0），前端也会显示"（未返回用量）"，
-    # 从而区分"跑了但无用量"与"根本没跑（api 未启用）"两种情形。
+    # 接口分析只要"确实跑了"（api 启用且抓到请求并调用了 LLM）就展示该段
     if api_scan_cfg.get('enabled') and usage_b is not None:
         token_segments.append({
             'stage': 'api_analysis',
@@ -802,6 +1094,16 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             'prompt_tokens': usage_b.get('prompt_tokens', 0),
             'completion_tokens': usage_b.get('completion_tokens', 0),
             'total_tokens': usage_b.get('total_tokens', 0),
+        })
+    # UI 用例生成（位点 C）：仅在确实运行且产出 token 时展示
+    if api_scan_cfg.get('enabled') and usage_c is not None and (usage_c.get('total_tokens') or 0) > 0:
+        token_segments.append({
+            'stage': 'ui_case_generation',
+            'label': 'UI用例生成 (writer)',
+            'model': writer_model.model_name,
+            'prompt_tokens': usage_c.get('prompt_tokens', 0),
+            'completion_tokens': usage_c.get('completion_tokens', 0),
+            'total_tokens': usage_c.get('total_tokens', 0),
         })
     if token_segments:
         run.artifacts['token_usage'] = {
@@ -813,10 +1115,9 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             },
         }
     else:
-        # 明确标记：本次运行未产生可采集的 LLM 用量（如重跑复用已完成生成、provider 未返回 usage）
         run.artifacts['token_usage'] = {'segments': [], 'totals': None, 'collected': False}
 
-    # ── 统一收尾（P1-2：放在 api 阶段之后；原 reviewing 处的 completed 已下移至此）──
+    # ── 统一收尾 ──
     run.status = 'completed'
     run.current_stage = '已完成'
     run.progress = 100
@@ -824,8 +1125,9 @@ def run_phase1(pipeline_run_id, api_credentials=None):
     append_stage_log(
         run,
         f"流水线完成：功能用例 {len(testcase_ids) if testcase_ids else 0} 条"
-        + (f"，UI 用例 {run.artifacts.get('ui_case_count', 0)} 条" if ui_cfg.get('enabled') else '')
-        + (f"，接口 {run.artifacts.get('api_request_count', 0)} 条" if api_scan_cfg.get('enabled') else ''),
+        + (f"，接口 {run.artifacts.get('api_request_count', 0)} 条" if api_scan_cfg.get('enabled') else '')
+        + (f"，页面快照 {run.artifacts.get('page_snapshot_count', 0)} 个" if api_scan_cfg.get('enabled') else '')
+        + (f"，UI用例 {len(ui_case_ids)} 条" if ui_case_ids else ''),
         'success',
     )
     run.save()
@@ -833,6 +1135,6 @@ def run_phase1(pipeline_run_id, api_credentials=None):
     logger.info(
         f'Pipeline 完成: {run.name}, 用例 {len(testcase_ids) if testcase_ids else 0} 条'
         + (f', 接口 {run.artifacts.get("api_request_count", 0)} 条' if api_scan_cfg.get('enabled') else '')
-        + (f', UI 用例 {run.artifacts.get("ui_case_count", 0)} 条' if ui_cfg.get('enabled') else '')
+        + (f', UI用例 {len(ui_case_ids)} 条' if ui_case_ids else '')
     )
     return run

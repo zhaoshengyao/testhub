@@ -105,6 +105,7 @@ class PipelineRunSerializer(serializers.ModelSerializer):
             'functional': len(preview['functional']),
             'ui': len(preview['ui']),
             'api': len(preview['api']),
+            'page_snapshots': arts.get('page_snapshot_count') or 0,
         }
         return preview
 
@@ -183,6 +184,11 @@ class PipelineRunSerializer(serializers.ModelSerializer):
             'api_scan': {
                 'enabled': bool(api.get('enabled')),
                 'strategy': (api.get('strategy') or api.get('explore_mode') or 'manual'),
+                'target_url': api.get('target_url') or '',
+                'has_login_selectors': bool(
+                    api.get('username_sel') or api.get('password_sel') or api.get('submit_sel')
+                ),
+                'page_snapshot_count': (obj.artifacts or {}).get('page_snapshot_count') or 0,
                 **_project_info(api.get('api_project_id')),
             },
         }
@@ -231,17 +237,18 @@ class PipelineRunCreateSerializer(serializers.Serializer):
     api_scan = serializers.JSONField(
         required=False,
         default=dict,
-        help_text='接口扫描配置（enabled/api_project_id/explore_mode/reuse_storage_state/'
-                  'manual→instruction | ai_explore→goal/max_steps/max_depth/max_requests/'
-                  'domains/account/password）。reuse_storage_state=true 时复用上一次运行的登录态免密重跑；'
-                  '凭据仅运行时使用，不持久化',
+        help_text='接口扫描配置（enabled/api_project_id/strategy(manual|ai_explore|swagger)/'
+                  'target_url/account/password/reuse_storage_state/domains/'
+                  'login_selectors: {username_sel, password_sel, submit_sel} CSS选择器/'
+                  'swagger_url(swagger策略)/goal(ai_explore策略)/'
+                  'max_depth/max_pages/max_interactions_per_page 探索深度）。'
+                  '凭据仅运行时使用，加密落库不持久化明文',
     )
     ui_automation = serializers.JSONField(
         required=False,
         default=dict,
-        help_text='UI 自动化用例生成配置（方案A 轻量映射）。启用时需提供 ui_project_id（目标 UI 项目，'
-                  '须当前用户可访问），流水线会把生成的功能用例映射为 ui_automation 草稿用例，'
-                  '无真实元素定位，供后续编辑。结构：{enabled, ui_project_id}',
+        help_text='UI 自动化用例生成配置（第二批：基于浏览器探索的 page_snapshots 生成真实 UI 用例）。'
+                  '第一批暂不处理，配置仅存储。结构：{enabled, ui_project_id}',
     )
 
     def validate_project_id(self, value):
@@ -313,6 +320,15 @@ class PipelineRunCreateSerializer(serializers.Serializer):
                     raise serializers.ValidationError('domains 必须为字符串数组')
                 if not all(isinstance(d, str) for d in domains):
                     raise serializers.ValidationError('domains 元素必须为字符串')
+
+            # 登录选择器校验（可选，提供时须为非空字符串）
+            for sel_key in ('username_sel', 'password_sel', 'submit_sel'):
+                sel_val = api_scan.get(sel_key)
+                if sel_val is not None:
+                    if not isinstance(sel_val, str) or not sel_val.strip():
+                        raise serializers.ValidationError(
+                            f'{sel_key} 必须为非空字符串（CSS 选择器）'
+                        )
 
         # UI 自动化用例生成配置校验（方案A）
         ui_automation = data.get('ui_automation') or {}

@@ -10,6 +10,7 @@
 """
 
 import uuid
+from unittest.mock import patch
 from django.test import TestCase, override_settings
 from django.contrib.auth import get_user_model
 from django.utils import timezone
@@ -47,10 +48,11 @@ class PipelineRunModelTests(TestCase):
     def test_status_choices(self):
         from apps.pipeline.models import PipelineRun
         valid_statuses = [
-            'created', 'analyzing', 'writing_cases', 'generating_ui_cases',
-            'reviewing',
-            'api_scanning', 'api_importing', 'api_analyzing',
+            'created', 'analyzing', 'writing_cases', 'browser_exploring',
+            'api_analyzing', 'reviewing',
             'completed', 'failed',
+            # 旧状态已弃用，保留供历史记录展示
+            'generating_ui_cases', 'api_scanning', 'api_importing',
         ]
         self.assertEqual(
             [c[0] for c in PipelineRun.STATUS_CHOICES],
@@ -290,13 +292,72 @@ class PipelineRunViewSetTests(TestCase):
         self.assertIsNone(run.started_at)
 
     def test_health_endpoint(self):
-        """health 接口返回 {redis, worker} 布尔结构，且不因 broker 异常而 500"""
+        """health 接口返回 {redis, worker, busy} 结构，且不因 broker 异常而 500"""
         resp = self.client.get('/api/pipeline/runs/health/')
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn('redis', resp.data)
         self.assertIn('worker', resp.data)
+        self.assertIn('busy', resp.data)
         self.assertIsInstance(resp.data['redis'], bool)
         self.assertIsInstance(resp.data['worker'], bool)
+        self.assertIsInstance(resp.data['busy'], bool)
+
+    @patch('apps.pipeline.views.celery_app')
+    def test_health_busy_when_ping_fails_but_unacked_has_tasks(self, mock_celery):
+        """ping 超时（worker 正在跑长任务）时，回查 Redis unacked 判定为 busy 但 worker 仍在线。
+
+        背景：--pool=solo 的 celery worker 执行长任务时无法响应 control.ping，
+        旧逻辑会误报 worker 离线；新逻辑查 unacked 哈希，有任务就判 busy+在线。
+        """
+        from backend.celery import app as real_app
+        mock_celery.broker_connection.return_value.__enter__.return_value.ensure_connection.return_value = None
+        # ping 返回空（worker 正在忙）
+        mock_celery.control.ping.return_value = {}
+
+        # 模拟一个 fake Redis client，hlen('unacked') > 0
+        class FakeRedis:
+            def hlen(self, key):
+                return 1 if key == 'unacked' else 0
+
+        fake_chan = type('Chan', (), {'client': FakeRedis()})()
+        mock_celery.broker_connection.return_value.__enter__.return_value.channel.return_value = fake_chan
+
+        resp = self.client.get('/api/pipeline/runs/health/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data['redis'])
+        self.assertTrue(resp.data['worker'], 'unacked 有任务时 worker 应判为在线（忙碌）')
+        self.assertTrue(resp.data['busy'])
+
+    @patch('apps.pipeline.views.celery_app')
+    def test_health_offline_when_ping_fails_and_no_unacked(self, mock_celery):
+        """ping 失败且 unacked 为空 → 真正离线"""
+        mock_celery.broker_connection.return_value.__enter__.return_value.ensure_connection.return_value = None
+        mock_celery.control.ping.return_value = {}
+
+        class FakeRedis:
+            def hlen(self, key):
+                return 0
+        fake_chan = type('Chan', (), {'client': FakeRedis()})()
+        mock_celery.broker_connection.return_value.__enter__.return_value.channel.return_value = fake_chan
+
+        resp = self.client.get('/api/pipeline/runs/health/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(resp.data['worker'])
+        self.assertFalse(resp.data['busy'])
+
+    @patch('apps.pipeline.views.celery_app')
+    def test_health_idle_when_ping_succeeds(self, mock_celery):
+        """ping 返回非空 → worker 空闲在线，不查 unacked"""
+        mock_celery.broker_connection.return_value.__enter__.return_value.ensure_connection.return_value = None
+        mock_celery.control.ping.return_value = {'celery@host': {'ok': 'pong'}}
+
+        resp = self.client.get('/api/pipeline/runs/health/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data['worker'])
+        self.assertFalse(resp.data['busy'])
+        # ping 已通时不应调用 unacked 检查（broker_connection 第二个 with 块）
+        # 由于 ping 通就短路，只有 broker_connection(ensure_connection) 调用一次
+        self.assertEqual(mock_celery.broker_connection.call_count, 1)
 
     def test_retry_running_pipeline_rejected(self):
         """运行中的流水线不允许重新运行 → 400"""

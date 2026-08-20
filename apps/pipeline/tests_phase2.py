@@ -1,14 +1,17 @@
-"""AI 测试流水线 - Phase 2 接口扫描测试
+"""AI 测试流水线 - Phase 2 浏览器探索 + 接口分析测试
 
-覆盖:
-- run_phase1 的 Stage 4-6（抓包→落库→AI 分析）编排
+覆盖（第一批编排改造后）:
+- run_phase1 编排：需求分析 → 写用例 → 浏览器探索 → 接口分析 → 自动评审
+- explore_site_sync 统一浏览器引擎的调用契约（凭据/登录选择器/storage_state 透传）
+- 探索失败不降级（fail-hard）：run.status='failed' + artifacts.failed_stage 记录
 - 凭据 runtime 透传、不落库
 - 幂等（重入 skip_existing 不重复建 ApiRequest）
 - AI 分析失败不阻断主流程
 - serializer 对 api_project_id 的存在性 + 可见性校验
 """
 
-from unittest.mock import patch, MagicMock
+import json
+from unittest.mock import patch, MagicMock, AsyncMock
 
 from django.test import TestCase, override_settings
 from django.contrib.auth import get_user_model
@@ -41,6 +44,22 @@ class Phase2ApiScanTests(TestCase):
                                       title='TC2', status='draft', test_type='functional')
         self.testcase_ids = [tc1.id, tc2.id]
 
+        # 第二批 Stage 3.5（UI 用例生成）需要 writer 模型走 LLM；
+        # 集成测试不连真实模型，统一 mock 为返回 1 条合法 UI 用例。
+        # 真实生成逻辑由 tests_ui_cases.py 单独覆盖。
+        self._ui_llm_patcher = patch(
+            'apps.requirement_analysis.models.AIModelService.call_openai_compatible_api',
+            new=AsyncMock(return_value={
+                'choices': [{'message': {'content': json.dumps([
+                    {'name': '集成测试UI用例', 'priority': 'medium', 'steps': [
+                        {'action_type': 'click', 'description': '点击菜单'}]}
+                ])}}],
+                'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2},
+            }),
+        )
+        self._ui_llm_patcher.start()
+        self.addCleanup(self._ui_llm_patcher.stop)
+
     def _make_run(self):
         from apps.pipeline.models import PipelineRun
         run = PipelineRun.objects.create(
@@ -62,6 +81,7 @@ class Phase2ApiScanTests(TestCase):
         return run
 
     def _fake_har(self):
+        """模拟 explore_site_sync 的返回契约（统一浏览器探索引擎）。"""
         return {
             'har': {'log': {'entries': [
                 {'request': {'url': 'https://api.example.com/api/login', 'method': 'POST',
@@ -71,19 +91,25 @@ class Phase2ApiScanTests(TestCase):
                 {'request': {'url': 'https://api.example.com/api/users', 'method': 'GET'},
                  'response': {'status': 200}},
             ]}},
-            'login_detected': True, 'request_count': 2, 'storage_state': {},
+            'login_detected': True, 'login_success': True,
+            'auth_headers': [], 'request_count': 2, 'storage_state': {},
+            'page_snapshots': [
+                {'url': 'https://api.example.com/login', 'title': '登录'},
+                {'url': 'https://api.example.com/users', 'title': '用户列表'},
+            ],
+            'error': None,
         }
 
     @patch('apps.api_testing.services.analyze_api_requests')
-    @patch('apps.ui_automation.traffic_capture.capture_traffic_sync')
+    @patch('apps.ui_automation.site_explorer.explore_site_sync')
     @patch('apps.pipeline.services._run_generation')
-    def test_run_phase1_api_scan(self, mock_gen, mock_capture, mock_analyze):
+    def test_run_phase1_api_scan(self, mock_gen, mock_explore, mock_analyze):
         def _fake_gen(task, usage_holder=None):
             task.status = 'completed'
             task.final_test_cases = '场景：登录'
             task.save()
         mock_gen.side_effect = _fake_gen
-        mock_capture.return_value = self._fake_har()
+        mock_explore.return_value = self._fake_har()
         mock_analyze.return_value = {'analyzed': 2, 'failed': False}
 
         run = self._make_run()
@@ -102,15 +128,15 @@ class Phase2ApiScanTests(TestCase):
                 collection_id=result.artifacts['api_collection_id']).count(), 2)
 
     @patch('apps.api_testing.services.analyze_api_requests')
-    @patch('apps.ui_automation.traffic_capture.capture_traffic_sync')
+    @patch('apps.ui_automation.site_explorer.explore_site_sync')
     @patch('apps.pipeline.services._run_generation')
-    def test_idempotent_skip_existing(self, mock_gen, mock_capture, mock_analyze):
+    def test_idempotent_skip_existing(self, mock_gen, mock_explore, mock_analyze):
         def _fake_gen(task, usage_holder=None):
             task.status = 'completed'
             task.final_test_cases = '场景：登录'
             task.save()
         mock_gen.side_effect = _fake_gen
-        mock_capture.return_value = self._fake_har()
+        mock_explore.return_value = self._fake_har()
         mock_analyze.return_value = {'analyzed': 2, 'failed': False}
 
         run = self._make_run()
@@ -126,15 +152,15 @@ class Phase2ApiScanTests(TestCase):
         self.assertEqual(ApiRequest.objects.count(), count_after_first)
 
     @patch('apps.api_testing.services.analyze_api_requests')
-    @patch('apps.ui_automation.traffic_capture.capture_traffic_sync')
+    @patch('apps.ui_automation.site_explorer.explore_site_sync')
     @patch('apps.pipeline.services._run_generation')
-    def test_analyze_failure_not_block(self, mock_gen, mock_capture, mock_analyze):
+    def test_analyze_failure_not_block(self, mock_gen, mock_explore, mock_analyze):
         def _fake_gen(task, usage_holder=None):
             task.status = 'completed'
             task.final_test_cases = 'x'
             task.save()
         mock_gen.side_effect = _fake_gen
-        mock_capture.return_value = self._fake_har()
+        mock_explore.return_value = self._fake_har()
         mock_analyze.return_value = {'analyzed': 0, 'failed': True}
 
         run = self._make_run()
@@ -164,14 +190,13 @@ class Phase2ApiScanTests(TestCase):
             task.final_test_cases = '场景：登录'
             task.save()
 
-        def _manual(target, account, password, instruction, options, domains, storage_state=None):
+        def _manual(target, account, password, config, storage_state=None):
             captured['account'] = account
             captured['password'] = password
             return self._fake_har()
 
         with patch('apps.api_testing.services.analyze_api_requests'), \
-                patch('apps.ui_automation.browser_explore.capture_traffic_ai_sync'), \
-                patch('apps.ui_automation.traffic_capture.capture_traffic_sync',
+                patch('apps.ui_automation.site_explorer.explore_site_sync',
                       side_effect=_manual), \
                 patch('apps.pipeline.services._run_generation') as mock_gen:
             mock_gen.side_effect = _fake_gen
@@ -226,8 +251,8 @@ class Phase2ApiScanTests(TestCase):
             ApiRequest.objects.filter(collection_id=coll.id).count(), 3)
 
     @patch('apps.pipeline.services._run_generation')
-    def test_run_phase1_api_scan_swagger_ssrf_skips(self, mock_gen):
-        """swagger_url 使用危险协议时，SSRF 防护跳过扫描且不创建接口。"""
+    def test_run_phase1_api_scan_swagger_ssrf_fails_hard(self, mock_gen):
+        """swagger_url 使用危险协议时，SSRF 防护直接失败（不降级、不产用例）。"""
         def _fake_gen(task, usage_holder=None):
             task.status = 'completed'
             task.final_test_cases = 'x'
@@ -240,13 +265,139 @@ class Phase2ApiScanTests(TestCase):
         run.save()
 
         from apps.pipeline.services import run_phase1
-        result = run_phase1(str(run.id))
+        with self.assertRaises(RuntimeError) as ctx:
+            run_phase1(str(run.id))
 
-        self.assertEqual(result.status, 'completed')
-        self.assertTrue(result.artifacts.get('api_scan_skipped'))
-        self.assertIn('SSRF', result.artifacts.get('api_scan_error', ''))
+        self.assertIn('SSRF', str(ctx.exception))
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertEqual(run.artifacts.get('failed_stage'), 'browser_exploring')
+        self.assertIn('SSRF', run.error_message or '')
         from apps.api_testing.models import ApiRequest
         self.assertEqual(ApiRequest.objects.count(), 0)
+
+    # ────────────────────────────────────────────────────────────
+    # 新增：fail-hard / 登录选择器透传 / 页面快照 / 阶段顺序
+    # ────────────────────────────────────────────────────────────
+
+    @patch('apps.ui_automation.site_explorer.explore_site_sync')
+    @patch('apps.pipeline.services._run_generation')
+    def test_explore_failure_fails_run_no_degradation(self, mock_gen, mock_explore):
+        """浏览器探索失败 → run 失败不降级：status='failed'、failed_stage 记录、
+        不创建接口、不执行自动评审（用户铁律：宁愿不生产用例都不要降级）。"""
+        def _fake_gen(task, usage_holder=None):
+            task.status = 'completed'
+            task.final_test_cases = '场景：登录'
+            task.save()
+        mock_gen.side_effect = _fake_gen
+        mock_explore.side_effect = RuntimeError('登录失败：未检测到登录成功标志')
+
+        run = self._make_run()
+        from apps.pipeline.services import run_phase1
+        with self.assertRaises(RuntimeError) as ctx:
+            run_phase1(str(run.id))
+
+        self.assertIn('浏览器探索失败', str(ctx.exception))
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertEqual(run.artifacts.get('failed_stage'), 'browser_exploring')
+        self.assertIn('浏览器探索失败', run.current_stage or '')
+        # 功能用例已产出（Stage 2 先行），但接口/评审不产出
+        self.assertTrue(run.artifacts.get('testcase_ids'))
+        self.assertIsNone(run.artifacts.get('api_collection_id'))
+        self.assertIsNone(run.artifacts.get('review_id'))
+        from apps.api_testing.models import ApiRequest
+        self.assertEqual(ApiRequest.objects.count(), 0)
+        # 错误日志已记录
+        err_logs = [l for l in (run.stage_logs or []) if l.get('level') == 'error']
+        self.assertTrue(any('浏览器探索失败' in l['msg'] for l in err_logs))
+
+    @patch('apps.api_testing.services.analyze_api_requests')
+    @patch('apps.ui_automation.site_explorer.explore_site_sync')
+    @patch('apps.pipeline.services._run_generation')
+    def test_login_selectors_passed_to_explorer(self, mock_gen, mock_explore, mock_analyze):
+        """前端三组登录 CSS 选择器应注入 explore_config['login_selectors'] 透传给引擎。"""
+        def _fake_gen(task, usage_holder=None):
+            task.status = 'completed'
+            task.final_test_cases = 'x'
+            task.save()
+        mock_gen.side_effect = _fake_gen
+        mock_explore.return_value = self._fake_har()
+        mock_analyze.return_value = {'analyzed': 2, 'failed': False}
+
+        run = self._make_run()
+        run.input_config['api_scan'].update({
+            'username_sel': 'input[name="username"]',
+            'password_sel': 'input[type="password"]',
+            'submit_sel': 'button.login-btn',
+        })
+        run.save()
+
+        from apps.pipeline.services import run_phase1
+        run_phase1(str(run.id))
+
+        mock_explore.assert_called_once()
+        call_args = mock_explore.call_args
+        config = call_args.args[3] if call_args.args else call_args.kwargs.get('config')
+        self.assertEqual(config.get('login_selectors'), {
+            'username_sel': 'input[name="username"]',
+            'password_sel': 'input[type="password"]',
+            'submit_sel': 'button.login-btn',
+        })
+
+    @patch('apps.api_testing.services.analyze_api_requests')
+    @patch('apps.ui_automation.site_explorer.explore_site_sync')
+    @patch('apps.pipeline.services._run_generation')
+    def test_page_snapshots_saved_to_artifacts(self, mock_gen, mock_explore, mock_analyze):
+        """探索产出的 page_snapshots 应存入 artifacts（供第二批 UI 用例生成）。"""
+        def _fake_gen(task, usage_holder=None):
+            task.status = 'completed'
+            task.final_test_cases = 'x'
+            task.save()
+        mock_gen.side_effect = _fake_gen
+        fake = self._fake_har()
+        mock_explore.return_value = fake
+        mock_analyze.return_value = {'analyzed': 2, 'failed': False}
+
+        run = self._make_run()
+        from apps.pipeline.services import run_phase1
+        result = run_phase1(str(run.id))
+
+        self.assertEqual(len(result.artifacts.get('page_snapshots', [])), 2)
+        self.assertEqual(result.artifacts.get('page_snapshot_count'), 2)
+
+    @patch('apps.api_testing.services.analyze_api_requests')
+    @patch('apps.ui_automation.site_explorer.explore_site_sync')
+    @patch('apps.pipeline.services._run_generation')
+    def test_review_runs_after_api_analysis(self, mock_gen, mock_explore, mock_analyze):
+        """新编排：自动评审在浏览器探索 + 接口分析之后执行（stage_logs 顺序佐证）。"""
+        def _fake_gen(task, usage_holder=None):
+            task.status = 'completed'
+            task.final_test_cases = '场景：登录'
+            task.save()
+        mock_gen.side_effect = _fake_gen
+        mock_explore.return_value = self._fake_har()
+        mock_analyze.return_value = {'analyzed': 2, 'failed': False}
+
+        run = self._make_run()
+        from apps.pipeline.services import run_phase1
+        result = run_phase1(str(run.id))
+
+        msgs = [l['msg'] for l in (result.stage_logs or [])]
+        idx_explore_done = next(
+            (i for i, m in enumerate(msgs) if m.startswith('浏览器探索完成')), -1)
+        idx_api_analyze = next(
+            (i for i, m in enumerate(msgs) if m.startswith('开始 AI 接口分析')), -1)
+        idx_review = next(
+            (i for i, m in enumerate(msgs) if m == '开始自动评审'), -1)
+        self.assertGreaterEqual(idx_explore_done, 0, '缺少浏览器探索完成日志')
+        self.assertGreaterEqual(idx_api_analyze, 0, '缺少接口分析日志')
+        self.assertGreaterEqual(idx_review, 0, '缺少自动评审日志')
+        self.assertLess(idx_explore_done, idx_api_analyze)
+        self.assertLess(idx_api_analyze, idx_review)
+        # 评审产物与接口产物都存在
+        self.assertIsNotNone(result.artifacts.get('review_id'))
+        self.assertIsNotNone(result.artifacts.get('api_collection_id'))
 
 
 @override_settings(IS_TESTING=True)
@@ -304,6 +455,31 @@ class PipelineApiScanValidationTests(TestCase):
         p = self._payload(self.my_api.id, with_creds=False)
         p['api_scan']['strategy'] = 'swagger'
         resp = self.client.post('/api/pipeline/runs/', p, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_login_selectors_validation(self):
+        """登录选择器必须是字符串；空白字符串应被拒绝（空选择器无意义）。"""
+        # 合法：非空 CSS 选择器
+        ok = self._payload(self.my_api.id)
+        ok['api_scan']['username_sel'] = 'input[name="user"]'
+        ok['api_scan']['password_sel'] = 'input[type="password"]'
+        ok['api_scan']['submit_sel'] = 'button[type="submit"]'
+        resp = self.client.post('/api/pipeline/runs/', ok, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        from apps.pipeline.models import PipelineRun
+        run = PipelineRun.objects.get(id=resp.data['id'])
+        self.assertEqual(run.input_config['api_scan']['username_sel'], 'input[name="user"]')
+
+        # 非法：空白字符串
+        bad_blank = self._payload(self.my_api.id)
+        bad_blank['api_scan']['username_sel'] = '   '
+        resp = self.client.post('/api/pipeline/runs/', bad_blank, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 非法：非字符串类型
+        bad_type = self._payload(self.my_api.id)
+        bad_type['api_scan']['submit_sel'] = 123
+        resp = self.client.post('/api/pipeline/runs/', bad_type, format='json')
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_swagger_strategy_accepts_valid_url(self):

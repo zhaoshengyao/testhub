@@ -51,9 +51,10 @@
       </div>
 
       <div class="health-banner" :class="healthBannerClass">
-        <span class="hb-item">Celery Worker：<b :class="health.worker ? 'ok' : 'bad'">{{ health.worker ? $t('pipeline.online') : $t('pipeline.offline') }}</b></span>
+        <span class="hb-item">Celery Worker：<b :class="health.worker ? 'ok' : 'bad'">{{ health.worker ? (health.busy ? $t('pipeline.busy') : $t('pipeline.online')) : $t('pipeline.offline') }}</b></span>
         <span class="hb-item">Redis：<b :class="health.redis ? 'ok' : 'bad'">{{ health.redis ? $t('pipeline.connected') : $t('pipeline.disconnected') }}</b></span>
         <span class="hb-warn" v-if="!health.worker">{{ $t('pipeline.workerOfflineWarning') }}</span>
+        <span class="hb-warn" v-else-if="health.busy">{{ $t('pipeline.workerBusyHint') }}</span>
       </div>
     </div>
 
@@ -305,7 +306,7 @@ const detail = ref({})
 const loading = ref(false)
 const executing = ref(false)
 const rerunning = ref(false)
-const health = ref({ redis: false, worker: false })
+const health = ref({ redis: false, worker: false, busy: false })
 const elapsed = ref('')
 const logPanelRef = ref(null)
 let pollTimer = null
@@ -317,20 +318,16 @@ let elapsedTimer = null
 const ALL_STAGES = [
   { key: 'analyzing', label: t('pipeline.stepAnalyze') },
   { key: 'writing_cases', label: t('pipeline.stepWriteCases') },
-  { key: 'generating_ui_cases', label: t('pipeline.stepGenUi') },
-  { key: 'reviewing', label: t('pipeline.stepReview') },
-  { key: 'api_scanning', label: t('pipeline.stepScan') },
-  { key: 'api_importing', label: t('pipeline.stepImport') },
+  { key: 'browser_exploring', label: t('pipeline.stepBrowserExplore') },
   { key: 'api_analyzing', label: t('pipeline.stepAnalyzeApi') },
+  { key: 'reviewing', label: t('pipeline.stepReview') },
 ]
-const API_STEP_KEYS = ['api_scanning', 'api_importing', 'api_analyzing']
+const API_STEP_KEYS = ['browser_exploring', 'api_analyzing']
 
 const visibleStages = computed(() => {
   const cfg = detail.value.input_config || {}
-  const ui = cfg.ui_automation || {}
   const scan = cfg.api_scan || {}
   return ALL_STAGES.filter((s) => {
-    if (s.key === 'generating_ui_cases') return !!ui.enabled
     if (API_STEP_KEYS.includes(s.key)) return !!scan.enabled
     return true
   })
@@ -340,7 +337,10 @@ function stepStatusOf(index) {
   const st = detail.value.status
   if (st === 'completed') return 'finish'
   if (st === 'failed') {
-    const failIdx = visibleStages.value.findIndex((s) => s.key === detail.value.current_stage)
+    // 后端在 artifacts.failed_stage 记录失败阶段 key（如 'browser_exploring'）
+    const failedKey = detail.value.artifacts?.failed_stage || ''
+    const failIdx = visibleStages.value.findIndex((s) => s.key === failedKey)
+    if (failIdx === -1) return 'wait'
     if (index < failIdx) return 'finish'
     if (index === failIdx) return 'error'
     return 'wait'
@@ -354,14 +354,14 @@ function stepStatusOf(index) {
 const healthBannerClass = computed(() => (health.value.worker ? 'hb-ok' : 'hb-bad'))
 
 const isActiveStatus = (st) =>
-  ['created', 'analyzing', 'writing_cases', 'reviewing', 'api_scanning', 'api_importing', 'api_analyzing', 'generating_ui_cases'].includes(st)
+  ['created', 'analyzing', 'writing_cases', 'browser_exploring', 'api_analyzing', 'reviewing'].includes(st)
 
 async function loadHealth() {
   try {
     const res = await getPipelineHealth()
-    health.value = res.data || res || { redis: false, worker: false }
+    health.value = res.data || res || { redis: false, worker: false, busy: false }
   } catch (e) {
-    health.value = { redis: false, worker: false }
+    health.value = { redis: false, worker: false, busy: false }
   }
 }
 
@@ -398,6 +398,7 @@ const statusMap = {
   created: t('pipeline.statusCreated'),
   analyzing: t('pipeline.statusAnalyzing'),
   writing_cases: t('pipeline.statusWritingCases'),
+  browser_exploring: t('pipeline.statusBrowserExploring'),
   reviewing: t('pipeline.statusReviewing'),
   api_scanning: t('pipeline.statusApiScanning'),
   api_importing: t('pipeline.statusApiImporting'),
@@ -414,8 +415,8 @@ function statusLabel(status) {
 function statusTagType(status) {
   const map = {
     created: 'info', analyzing: 'warning', writing_cases: 'warning', reviewing: 'warning',
-    api_scanning: 'warning', api_importing: 'warning', api_analyzing: 'warning',
-    generating_ui_cases: 'warning',
+    browser_exploring: 'warning', api_scanning: 'warning', api_importing: 'warning',
+    api_analyzing: 'warning', generating_ui_cases: 'warning',
     completed: 'success', failed: 'danger',
   }
   return map[status] || 'info'
