@@ -17,8 +17,12 @@ logger = logging.getLogger(__name__)
 
 
 def _set_auth_cookies(response, access_token, refresh_token=None):
-    """将 JWT 写入 httpOnly + Secure + SameSite Cookie（配合前端 withCredentials 降低 XSS 窃取风险）。"""
-    secure = not settings.DEBUG
+    """将 JWT 写入 httpOnly + Secure + SameSite Cookie（配合前端 withCredentials 降低 XSS 窃取风险）。
+
+    Secure 由 settings.COOKIE_SECURE 统一控制：纯 HTTP 部署必须为 False，
+    否则浏览器会丢弃该 Cookie，导致认证失效。
+    """
+    secure = getattr(settings, 'COOKIE_SECURE', not settings.DEBUG)
     access_max_age = int(settings.SIMPLE_JWT['ACCESS_TOKEN_LIFETIME'].total_seconds())
     response.set_cookie(
         'access_token', access_token,
@@ -53,13 +57,13 @@ class CookieTokenRefreshView(TokenRefreshView):
         if validated.get('access'):
             response.set_cookie(
                 'access_token', validated['access'],
-                httponly=True, secure=not settings.DEBUG, samesite='Lax', path='/',
+                httponly=True, secure=getattr(settings, 'COOKIE_SECURE', not settings.DEBUG), samesite='Lax', path='/',
                 max_age=int(settings.SIMPLE_JWT['ACCESS_TOKEN_LIFETIME'].total_seconds()),
             )
         if validated.get('refresh'):
             response.set_cookie(
                 'refresh_token', validated['refresh'],
-                httponly=True, secure=not settings.DEBUG, samesite='Lax', path='/',
+                httponly=True, secure=getattr(settings, 'COOKIE_SECURE', not settings.DEBUG), samesite='Lax', path='/',
                 max_age=int(settings.SIMPLE_JWT['REFRESH_TOKEN_LIFETIME'].total_seconds()),
             )
         return response

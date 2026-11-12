@@ -945,7 +945,7 @@ export function getUiUsers(params) {
   })
 }
 
-// ==================== AI 智能模式相关API ====================
+// ==================== AI 探索测试相关API ====================
 
 // 获取 AI 用例列表
 export function getAICases(params) {

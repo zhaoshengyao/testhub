@@ -23,6 +23,14 @@ from .models import RequirementDocument, RequirementAnalysis, BusinessRequiremen
 
 logger = logging.getLogger(__name__)
 
+# 浏览器探索总时间预算（秒）。
+# ① 传给浏览器代理的 should_stop：到点后代理在下一步边界自行中止（on_step_end 抛 KeyboardInterrupt）；
+# ② pipeline/services.py 的外层 wait_for 用同一常量 +60s 收尾余量，保证取消真正生效。
+# 历史教训（2026-10-13 两次 AI 流水线失败）：原先 with ThreadPoolExecutor() 的 __exit__
+# 会 shutdown(wait=True) 阻塞到代理线程自然结束，120s 外层超时到点后代理仍继续跑数分钟、
+# 继续烧 LLM 调用，超时异常被拖到线程结束才抛出——盖子根本刹不停车。
+BROWSER_EXPLORATION_TIME_BUDGET_SECONDS = 900
+
 
 class DocumentProcessor:
     """文档处理服务 - 使用 DocumentParserEngine 智能解析"""
@@ -137,17 +145,30 @@ class AIService:
             
             def run_browser_agent():
                 """在线程池中运行浏览器代理"""
-                # 直接使用run_full_process_sync函数
+                # 时钟从线程真正启动时算起
+                deadline = time.monotonic() + BROWSER_EXPLORATION_TIME_BUDGET_SECONDS
+                # 直接使用run_full_process_sync函数；
+                # should_stop 绑定同一预算：到点后代理在下一步边界抛 KeyboardInterrupt 自行退出，
+                # 使下方 executor.shutdown(wait=True) 有界（2026-10-13 修复）
                 return run_full_process_sync(
                     task_description,
                     execution_mode='text',
-                    enable_gif=False
+                    enable_gif=False,
+                    should_stop=lambda: time.monotonic() >= deadline,
                 )
-            
+
             # 使用线程池执行器来运行同步/异步混合操作
-            loop = asyncio.get_event_loop()
-            with concurrent.futures.ThreadPoolExecutor() as executor:
+            loop = asyncio.get_running_loop()
+            # 关键修复（2026-10-13）：弃用 with ThreadPoolExecutor()。
+            # with 块退出时的 shutdown(wait=True) 会无限期等待代理线程自然结束——
+            # 外层 wait_for 到点后代理仍在跑并继续烧 LLM 调用，超时异常被拖到线程结束才抛出。
+            # 现在代理到点自行中止，finally 里的 shutdown(wait=True) 通常数秒返回，
+            # 最坏也只等多完一个在途 LLM 调用（受 llm_timeout=240 约束）。
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            try:
                 result = await loop.run_in_executor(executor, run_browser_agent)
+            finally:
+                executor.shutdown(wait=True)
             
             # 处理不同类型的返回值
             page_content = ''

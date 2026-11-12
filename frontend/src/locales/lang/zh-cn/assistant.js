@@ -6,7 +6,7 @@ export default {
   noProviderHint: '请先在配置中心配置AI Provider',
 
   // 欢迎页
-  title: 'AI 智能助手',
+  title: 'AI助手',
   subtitle: '我是您的专业测试助手，有什么可以帮您？',
   chatInputPlaceholder: '输入消息，按回车发送...',
 

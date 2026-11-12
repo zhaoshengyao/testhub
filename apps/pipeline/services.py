@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import uuid
 from django.utils import timezone
 from django.db import transaction
@@ -109,7 +110,7 @@ def _run_generation(task, usage_holder=None):
     生成完成后手动持久化（模型方法只 return 文本，不落库）。
     usage_holder: 可选可变字典，用于累积本次 writer 模型生成的 token 用量。
     """
-    from apps.requirement_analysis.services import AIService
+    from apps.requirement_analysis.services import AIService, BROWSER_EXPLORATION_TIME_BUDGET_SECONDS
     from apps.requirement_analysis.models import AIModelService
 
     loop = asyncio.new_event_loop()
@@ -117,14 +118,18 @@ def _run_generation(task, usage_holder=None):
     try:
         if task.task_type == 'ai_recognition' and task.target_url:
             # ai_recognition 模式：先访问页面，再从内容生成
-            # wait_for 防止外部 URL 访问无限阻塞 worker 线程
+            # wait_for 仅作兜底，防止浏览器代理无限阻塞 worker 线程。
+            # 超时值 = 代理自停预算 + 60s 收尾余量：代理到点后经 should_stop 自行中止，
+            # 余量保证其正常收尾、局部结果可用，而不是被硬取消成 failed。
+            # 历史教训（2026-10-13）：原先 120s 硬顶把一次已自行恢复的探索判了死刑，
+            # 且 with ThreadPoolExecutor 导致超时后代理仍继续跑数分钟。
             page_content = loop.run_until_complete(
                 asyncio.wait_for(
                     AIService.access_and_analyze_page(
                         task.target_url,
                         task.ai_instruction or '',
                     ),
-                    timeout=120,
+                    timeout=BROWSER_EXPLORATION_TIME_BUDGET_SECONDS + 60,
                 )
             )
             full_content = loop.run_until_complete(
@@ -421,6 +426,20 @@ def clear_pipeline_artifacts(artifacts):
         UiTestCaseStep.objects.filter(test_case_id__in=ui_ids).delete()
         UiTestCase.objects.filter(id__in=ui_ids).delete()
 
+    # 2.5) 流水线自动采集的 UI 元素（绑定在本轮生成的用例步骤上）
+    # 在 UI 步骤删除之后再清元素，并仅删除已无步骤引用的孤儿元素，
+    # 避免误删被其他（非本轮）用例复用的元素。
+    elem_ids = [i for i in (a.get('ui_element_ids') or []) if i]
+    if elem_ids:
+        referenced = set(
+            UiTestCaseStep.objects.filter(element_id__in=elem_ids)
+            .values_list('element_id', flat=True)
+        )
+        orphan_ids = [eid for eid in elem_ids if eid not in referenced]
+        if orphan_ids:
+            from apps.ui_automation.models import Element
+            Element.objects.filter(id__in=orphan_ids).delete()
+
     # 3) 自动评审（级联删 ReviewAssignment 与 testcases M2M 中间表）
     review_id = a.get('review_id')
     if review_id:
@@ -435,6 +454,80 @@ def clear_pipeline_artifacts(artifacts):
     task_id = a.get('requirement_task_id')
     if task_id:
         TestCaseGenerationTask.objects.filter(task_id=task_id).delete()
+
+
+def _assert_explore_yielded(run, strategy, request_count, page_snapshot_count,
+                            site_reports=None, api_request_count=None):
+    """探索产出校验：0 请求 + 0 快照 = 采集链路实际失败，必须 fail-hard。
+
+    2026-10-15 事故：ai_explore 的 HAR 录制（BrowserProfile.record_har_path）
+    在 browser_use 0.10.1 里是死代码，Agent 真实探索 13 分钟、踩到 25+ 接口，
+    最终采集 0 请求、0 快照，流水线却一路走到 completed——"失败不降级"
+    铁律只挡住了异常，没挡住空结果。
+
+    api_request_count（2026-10-19）：**接口只认测试环境**。用户明确
+    「原型站你去采集什么请求，接口肯定是要在测试环境去采集」——
+    target_url（原型站）是页面站点，只出页面快照；domains 里的测试环境才是
+    接口站点。因此当本次存在接口站点时，以**接口站点的请求数**为准，
+    原型站没有接口不再算失败。
+
+    放行规则：
+    - （有接口站点时）api_request_count > 0：正常；
+      （无接口站点时）request_count > 0：正常；
+    - 接口为 0 但有页面快照（manual 遍历正常、站点本身无 XHR/Fetch 接口）：
+      仅告警放行，UI 用例阶段仍有产出；
+    - 两者皆 0：_fail_run + RuntimeError（调用方负责中断流水线）。
+    """
+    # 有接口站点时以接口站点为准，否则回退到总数（向后兼容）
+    effective = request_count if api_request_count is None else api_request_count
+    if effective > 0:
+        return
+    if page_snapshot_count > 0:
+        logger.warning(
+            '策略 %s 未采集到接口请求（接口站点 %s），但遍历到 %d 个页面快照'
+            '（站点可能无 XHR/Fetch 接口，继续生成 UI 用例）',
+            strategy, effective, page_snapshot_count,
+        )
+        return
+    if strategy == 'swagger':
+        msg = ('Swagger 规范解析出 0 个接口：规范为空、URL 不可达或格式不符。'
+               '请检查 swagger_url 后重试。')
+    else:
+        msg = ('浏览器探索未采集到任何接口请求或页面快照'
+               f'（策略 {strategy}）。可能原因：采集链路异常、登录态失效'
+               '只采到登录页、或目标站点不可达。请检查目标站点与登录配置后重试。')
+        # 多站点时给出逐站明细——否则「明明配了测试环境却 0 接口」无从下手
+        if site_reports:
+            def _one(r):
+                # 角色要说清：接口站点没采到 = 真失败；页面站点没采到是预期的
+                role = '接口站' if r.get('role') == 'api' else '页面站'
+                s = (f'{r.get("url")}[{role}]: {r.get("request_count", 0)} 请求/'
+                     f'{r.get("snapshot_count", 0)} 快照')
+                # 预算也要写出来：接口站分到的秒数太少同样会"0 请求"，
+                # 不写清楚就会被误判成站点没接口/登录失败。
+                if r.get('budget'):
+                    s += f'（预算 {r["budget"]}s）'
+                if r.get('error'):
+                    s += f'[失败 {r["error"][:60]}]'
+                # 浏览器进程崩溃要单独点名：它和「站点没接口」是两回事，
+                # 混在一起会把人引去查站点/登录（教训 #0）。
+                if r.get('cdp_disconnected'):
+                    s += '[浏览器崩溃: CDP 连接中断]'
+                return s
+
+            detail = '；'.join(_one(r) for r in site_reports)
+            msg += f' 逐站明细：{detail}'
+            # 接口站点一个请求都没有 → 大概率没登录进去，直接指向凭据/选择器
+            if any(r.get('role') == 'api' and not r.get('request_count')
+                   for r in site_reports):
+                msg += ('。测试环境（接口站点）0 请求：请确认该站点的账号密码正确、'
+                        '且能真正登录进去——登录失败时请查看上方服务端返回的原因。')
+            if any(r.get('cdp_disconnected') for r in site_reports):
+                msg += ('。其中至少一站的浏览器进程中途崩溃（CDP 连接中断），'
+                        '本轮剩余步数不会再产出数据，建议直接重跑；'
+                        '若反复发生请改用「手动指令探索（Playwright）」模式。')
+    _fail_run(run, 'browser_exploring', msg)
+    raise RuntimeError(msg)
 
 
 def _fail_run(run, stage_key, msg):
@@ -472,69 +565,152 @@ _STAGE_LABELS = {
 
 _UI_CASE_SYSTEM_PROMPT = (
     "你是一名资深 UI 自动化测试工程师。下面是被浏览器真实探索采集到的"
-    "【单一】后台管理系统（SPA）页面快照，包含页面 URL、标题与可交互元素"
-    "（按钮及其文本、输入框及其 placeholder、链接）。请【仅为这一个页面】生成"
-    " 2~4 条可直接落地的 UI 自动化测试用例，必须覆盖该页面的核心业务操作。\n\n"
-    "硬性要求：\n"
-    "1. 仅依据下列真实快照生成，严禁臆造页面上不存在的元素/按钮。\n"
-    "2. 必须优先覆盖页面上的核心按钮，典型包括："
-    "『新增/新建/创建』『查询/筛选/搜索』『查看』『编辑』『删除』『导出』等。\n"
-    "3. 用例类型与写法：\n"
-    "   a) 查询类：在搜索输入框（用 placeholder 作为线索）填写测试条件 → "
-    "点击【查询/筛选/搜索】→ 断言列表/结果区变化（assert_type 用 textContains 或 urlContains）。\n"
-    "   b) 新增类：点击【新增/新建】按钮 → 用 waitFor 等待 + assert(isVisible) 断言新增对话框/表单出现"
-    " → 若快照中含表单输入框则 fill 填写合理测试数据（如『自动化测试项目』『测试』）并点击保存"
-    " → 断言成功提示或列表新增。\n"
-    "   c) 查看/编辑/删除类：点击列表第一行的【查看/编辑/删除】→ "
-    "用 waitFor/assert(isVisible) 断言弹窗或详情出现。\n"
-    "4. 步骤 action_type 仅取枚举：click / fill / getText / waitFor / hover / scroll / "
+    "【单一】后台管理系统（SPA）页面快照，包含页面 URL、标题、可交互元素"
+    "（按钮及其文本、输入框及其 placeholder、链接），以及【对话框表单】区块"
+    "（点击『新增/新建/创建』按钮后弹窗里才出现的表单字段）。\n\n"
+    "请【仅为这一个页面】生成 3~5 条可直接落地的 UI 自动化测试用例，"
+    "必须覆盖该页面的核心业务操作：新增、查询、查看、编辑、删除。\n\n"
+    "★★★ 最高优先级铁律：每条用例必须是一个【完整、可执行的业务事务】，"
+    "禁止停留在『点开弹窗→断言弹窗可见』这种无业务价值的浅用例。★★★\n\n"
+    "各类用例的标准写法（步骤必须连贯成完整流）：\n"
+    "1) 新增类（最重要，必须有完整填表）：\n"
+    "   click 新增按钮 → waitFor 等待弹窗 → "
+    "fill 对话框里【每一个必填字段】到合理测试数据(引用对话框字段的 element_ref) → "
+    "click 保存/提交按钮 → waitFor 等待 → "
+    "assert 成功提示（assert_type=textContains, assert_value='成功' 或 '新增成功'）"
+    "或断言列表出现刚新增的数据。\n"
+    "   ❌ 错误示例：click 新增 → wait → assert 弹窗可见（到此为止，没填表没提交）。\n"
+    "   ✅ 正确示例：click 新增 → wait → fill 项目编号 → fill 项目名称 → click 保存 → wait → assert '成功'。\n"
+    "2) 查询类：fill 查询输入框（用 placeholder 定位）→ click 查询/筛选 → waitFor → "
+    "assert 结果区变化（textContains 查询条件）。\n"
+    "3) 查看类：click 列表第一行【查看】(引用重复按钮说明里的编号) → waitFor → "
+    "assert 详情/弹窗可见，并尽量 assert 详情中含某已知文本。\n"
+    "4) 编辑类：click 列表第一行【编辑】→ waitFor 弹窗 → fill 修改某字段 → click 保存 → waitFor → assert 成功。\n"
+    "5) 删除类：click 列表第一行【删除】→ 若出现确认弹窗则 click 确认 → waitFor → "
+    "assert 成功提示或列表该项消失。\n\n"
+    "步骤 action_type 仅取枚举：click / fill / getText / waitFor / hover / scroll / "
     "screenshot / assert / wait / switchTab / keyPress。\n"
-    "   - fill 必须带 input_value（合理中文测试数据）。\n"
-    "   - assert 必须带 assert_type(textContains/textEquals/isVisible/exists/urlContains/urlEquals "
-    "之一) 与 assert_value。\n"
-    "   - 点击新增后弹窗：用 waitFor 等待 + assert(isVisible) 断言对话框可见。\n"
-    "5. 只输出严格 JSON 数组，不要 markdown 代码块，不要任何解释文字。\n"
+    "   - fill 必须带 input_value（合理中文测试数据，如『自动化测试项目』『测试』）。\n"
+    "   - assert 必须带 assert_type(textContains/textEquals/isVisible/exists/urlContains/urlEquals 之一)"
+    " 与 assert_value。\n"
+    "   - 涉及具体元素的步骤（click / fill / hover / getText / keyPress）【必须】带 'element_ref'（整数），"
+    "值为上方【可交互元素】里该元素的 [编号]；【对话框表单】里的字段也要用其编号引用。"
+    "系统据此自动绑定真实 DOM 定位器，缺少 element_ref 的步骤将无法执行。\n"
+    "   - assert / waitFor / wait / screenshot / scroll / switchTab 不对准具体元素，请勿填 element_ref。\n"
+    "   - 若某用例确实无需填表（如纯查看），也要保证 click 引用了真实存在的按钮编号。\n\n"
+    "只输出严格 JSON 数组，不要 markdown 代码块，不要任何解释文字。\n"
     "每条用例格式：\n"
     '{"name":"用例名称","priority":"high|medium|low","description":"用例描述",'
-    '"steps":[{"action_type":"click","description":"点击【新增项目】按钮"},'
-    '{"action_type":"waitFor","description":"等待新增项目对话框出现"},'
-    '{"action_type":"assert","description":"新增对话框可见","assert_type":"isVisible","assert_value":"新增项目"}]}'
+    '"steps":[{"action_type":"click","element_ref":1,"description":"点击【新增项目】按钮"},'
+    '{"action_type":"waitFor","description":"等待新增弹窗出现"},'
+    '{"action_type":"fill","element_ref":12,"description":"填写项目编号","input_value":"AUTO001"},'
+    '{"action_type":"fill","element_ref":13,"description":"填写项目名称","input_value":"自动化测试项目"},'
+    '{"action_type":"click","element_ref":14,"description":"点击保存"},'
+    '{"action_type":"waitFor","description":"等待提交完成"},'
+    '{"action_type":"assert","description":"断言新增成功","assert_type":"textContains","assert_value":"成功"}]}'
 )
 
 
-def _build_ui_prompt_for_page(snap, max_elements=120):
-    """把【单个】页面快照拼成给 LLM 的结构化文本（保留按钮+输入框全部信息）。"""
+def _iter_numbered_elements(snap):
+    """生成 (seq, element) 序列：先整页元素，后各对话框表单元素（连续编号）。
+
+    供 prompt 展示与 element_ref 解析【共用】，保证编号完全一致：
+    LLM 在步骤里返回的 element_ref 即此 seq，生成阶段据此定位真实元素。
+    """
+    seq = 0
+    for e in (snap.get('elements') or []):
+        seq += 1
+        yield seq, e
+    for dlg in (snap.get('dialogs') or []):
+        for e in (dlg.get('elements') or []):
+            seq += 1
+            yield seq, e
+
+
+def _build_ui_prompt_for_page(snap, max_elements=160):
+    """把【单个】页面快照拼成给 LLM 的结构化文本。
+
+    关键改进（解决"用例少且不可用"）：
+    1. 用 _iter_numbered_elements 给【整页元素 + 对话框表单元素】连续编号，
+       对话框里的输入框/保存按钮因此可被 element_ref 精确引用 —— 这是生成
+       "打开弹窗→填表→提交→校验"完整 CRUD 流的前提（表单字段此前从未被采集）。
+    2. 去噪：列表页每行重复的『查看/编辑/删除』折叠为单条并注明"对每行重复"，
+       避免 69 个按钮淹没模型；只突出工具栏按钮 + 查询框 + 对话框表单字段。
+    """
+    from collections import Counter
+
     url = snap.get('url', '') or ''
     title = snap.get('title', '') or '(无标题)'
     lines = ['页面：', f'  URL: {url}', f'  标题: {title}']
-    elems = snap.get('elements', []) or []
-    if elems:
-        lines.append('  可交互元素（按钮/输入框/链接）：')
-        # 优先展示输入框（含 placeholder），再展示按钮/链接，确保表单字段不丢
-        inputs = [e for e in elems if e.get('tag') == 'input']
-        others = [e for e in elems if e.get('tag') != 'input']
-        shown = (inputs + others)[:max_elements]
-        for e in shown:
-            tag = e.get('tag')
-            if tag == 'input':
-                bits = []
-                if e.get('placeholder'):
-                    bits.append(f'placeholder={e["placeholder"]}')
-                if e.get('name'):
-                    bits.append(f'name={e["name"]}')
-                if e.get('type'):
-                    bits.append(f'type={e["type"]}')
-                lines.append(f'    - 输入框：{e.get("placeholder", "")} ({" ".join(bits)})')
-            elif tag == 'button':
-                lines.append(f'    - 按钮：{e.get("text", "")}')
-            elif tag == 'link':
-                lines.append(f'    - 链接：{e.get("text", "")} -> {e.get("href", "")}')
-            else:
-                lines.append(f'    - {tag}：{e.get("text", "")}')
-        if len(elems) > max_elements:
-            lines.append(f'    ...（另有 {len(elems) - max_elements} 个元素未列出）')
-    else:
+
+    numbered = list(_iter_numbered_elements(snap))
+    if not numbered:
         lines.append('  可交互元素：(无)')
+        return '\n'.join(lines)
+
+    # 按钮文本频次（用于去重展示）
+    button_texts = [e.get('text', '') for (_, e) in numbered
+                    if e.get('tag') == 'button' and e.get('text')]
+    freq = Counter(button_texts)
+    rendered_button_texts = set()
+    dup_notes = []
+
+    # 对话框字段的编号区间（用于在合适位置插入区块标题）
+    page_count = len(snap.get('elements') or [])
+    dialog_ranges = []
+    cur = page_count
+    for dlg in (snap.get('dialogs') or []):
+        n = len(dlg.get('elements') or [])
+        if n:
+            dialog_ranges.append({'start': cur + 1, 'end': cur + n, 'name': dlg.get('name', '')})
+            cur += n
+    printed_dialogs = set()
+
+    lines.append('  可交互元素（用 [编号] 引用，生成步骤时填 element_ref=该编号）：')
+    for seq, e in numbered:
+        # 进入对话框区块时打印标题
+        for d in dialog_ranges:
+            if d['start'] <= seq <= d['end'] and d['start'] not in printed_dialogs:
+                printed_dialogs.add(d['start'])
+                lines.append(
+                    f'  【对话框表单】点击『{d["name"]}』按钮后弹窗中出现的字段'
+                    f'（新增/编辑用例必须 fill 这些字段并点击保存/提交，'
+                    f'禁止止于"断言弹窗可见"）：'
+                )
+        tag = e.get('tag')
+        loc = e.get('locator') or {}
+        loc_desc = f' | 定位器: {loc.get("strategy")}={loc.get("value")}' if loc.get('value') else ''
+        if tag == 'button':
+            t = e.get('text', '')
+            if t in rendered_button_texts:
+                continue
+            rendered_button_texts.add(t)
+            lines.append(f'    - [{seq}] 按钮：{t}{loc_desc}')
+            if freq.get(t, 0) > 1:
+                dup_notes.append((t, seq, freq[t]))
+        elif tag == 'input':
+            bits = []
+            if e.get('placeholder'):
+                bits.append(f'placeholder={e["placeholder"]}')
+            if e.get('name'):
+                bits.append(f'name={e["name"]}')
+            if e.get('type'):
+                bits.append(f'type={e["type"]}')
+            lines.append(f'    - [{seq}] 输入框：{e.get("placeholder", "")} ({" ".join(bits)}){loc_desc}')
+        elif tag == 'link':
+            lines.append(f'    - [{seq}] 链接：{e.get("text", "")} -> {e.get("href", "")}{loc_desc}')
+        else:
+            lines.append(f'    - [{seq}] {tag}：{e.get("text", "")}{loc_desc}')
+
+    # 重复按钮汇总说明
+    for t, seq, count in dup_notes:
+        lines.append(
+            f'    （注：按钮『{t}』在列表中出现 {count} 次，每行一个、操作逻辑相同；'
+            f'引用 [{seq}] 即代表"列表任意行的{t}"）'
+        )
+
+    if len(numbered) > max_elements:
+        lines.append(f'    ...（另有 {len(numbered) - max_elements} 个元素未列出）')
     return '\n'.join(lines)
 
 
@@ -612,12 +788,69 @@ def _ui_priority(raw):
     return 'medium'
 
 
+def _ensure_element(project, user, elem, page_url):
+    """按快照元素创建/复用 Element，并返回其对象。
+
+    将浏览器探索阶段采集的稳定定位器（strategy/value/backups）落到 Element
+    模型，供后续执行引擎（playwright_engine）按 locator 真实定位 DOM 元素。
+
+    - 定位策略 LocatorStrategy 按需 get_or_create（按 name 复用已有策略行）。
+    - 元素按 (project, page, name) 去重，重跑同一页面时复用而非重复建库。
+    - 若快照元素无可用定位器（value 为空），返回 None，调用方令步骤 element=None
+      （该步骤执行将失败，但不污染元素库）。
+
+    Returns: Element | None
+    """
+    from apps.ui_automation.models import Element, LocatorStrategy
+
+    loc = elem.get('locator') or {}
+    strategy_name = (loc.get('strategy') or 'css')
+    value = (loc.get('value') or '').strip()
+    backups = loc.get('backups') or []
+    if not value:
+        return None
+
+    ls, _ = LocatorStrategy.objects.get_or_create(
+        name=strategy_name, defaults={'description': strategy_name})
+
+    tag = elem.get('tag')
+    type_map = {'input': 'INPUT', 'button': 'BUTTON', 'link': 'LINK'}
+    elem_type = type_map.get(tag, 'BUTTON')
+    label = (elem.get('text') or elem.get('name') or elem.get('placeholder') or tag or '元素')[:80]
+    name = f'{label}@{page_url}'
+
+    el, _created = Element.objects.get_or_create(
+        project=project, page=page_url or '', name=name,
+        defaults={
+            'element_type': elem_type,
+            'locator_strategy': ls,
+            'locator_value': value,
+            'backup_locators': backups or None,
+            'created_by': user,
+            'description': f'流水线自动采集：{tag} {label}',
+        },
+    )
+    return el
+
+
 # UI 用例生成：逐页单独生成，保证每个核心业务页都产出用例（避免模型在批处理中挑页跳过）
-UI_CASE_MAX_TOKENS = 4096
+# 8192：一条完整 CRUD 流含多字段 fill，4096 易截断导致用例"半成品"。
+UI_CASE_MAX_TOKENS = 8192
+# 逐页生成时每页之间的请求间隔（秒），避免 12 页连续快速打智谱触发限流
+UI_PAGE_INTERVAL = 1.5
+
+
+def _looks_like_rate_limit(exc):
+    """判断异常是否由 LLM 供应商限流（HTTP 429）引起。"""
+    msg = str(exc)
+    return any(k in msg for k in (
+        '429', '速率限制', '限流', 'Too Many Requests',
+        '1302', 'RESOURCE_EXHAUSTED', 'rate limit', 'rate_limit',
+    ))
 
 
 def _generate_ui_cases_from_snapshots(page_snapshots, project, user,
-                                       writer_model, usage_holder=None):
+                                       writer_model, usage_holder=None, run=None):
     """基于浏览器探索采集的页面快照，逐页调用 writer 模型生成 UI 自动化用例。
 
     采用【逐页生成】策略：每个快照单独一次 LLM 调用，强制模型为该页面产出
@@ -625,9 +858,10 @@ def _generate_ui_cases_from_snapshots(page_snapshots, project, user,
     被跳过"的缺陷（如 /idmp/project 有 87 个可交互元素却 0 条用例）。
 
     落库 ui_automation.TestCase（真实 UI 步骤：click/fill/assert/waitFor...）
-    + TestCaseStep。
+    + TestCaseStep，并为每个对准具体元素的步骤绑定真实 Element（定位器来自
+    浏览器探索快照）。
 
-    Returns: [ui_testcase_id, ...]
+    Returns: ([ui_testcase_id, ...], [ui_element_id, ...])
     Raises: RuntimeError（快照为空 / 全部页面生成失败 —— 符合铁律：不降级）
     """
     from apps.ui_automation.models import (
@@ -645,21 +879,38 @@ def _generate_ui_cases_from_snapshots(page_snapshots, project, user,
     total = len(page_snapshots)
     logger.info('UI 用例生成：逐页生成，共 %d 个页面快照', total)
     all_ui_ids = []
+    all_element_ids = []
     first_error = None
     skipped_pages = 0
     for idx, snap in enumerate(page_snapshots, 1):
+        # 页面间间隔，避免连续快速请求触发智谱限流（首页不打，避免无谓延迟）
+        if idx > 1:
+            time.sleep(UI_PAGE_INTERVAL)
         url = snap.get('url', '')
         try:
-            ids = _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder)
+            ids, elem_ids = _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder)
             if ids:
                 logger.info('UI 用例(页 %d/%d %s)：生成 %d 条', idx, total, url, len(ids))
                 all_ui_ids.extend(ids)
+                all_element_ids.extend(elem_ids)
             else:
                 skipped_pages += 1
                 logger.warning('UI 用例(页 %d/%d %s)：模型返回 0 条（页面可能无可交互元素）',
                                idx, total, url)
         except Exception as exc:
             logger.warning('UI 用例(页 %d/%d %s)生成失败（跳过该页）：%s', idx, total, url, exc)
+            # 限流（429）跳过的页面记入 stage_log，让用户能在详情页看到影响
+            if run is not None and _looks_like_rate_limit(exc):
+                append_stage_log(
+                    run,
+                    f'第 {idx}/{total} 页（{url}）因智谱限流跳过，'
+                    f'重跑时将自动重试',
+                    'warning',
+                )
+                try:
+                    run.save()
+                except Exception:
+                    pass
             if first_error is None:
                 first_error = exc
 
@@ -671,11 +922,14 @@ def _generate_ui_cases_from_snapshots(page_snapshots, project, user,
         )
     logger.info('基于 %d 个页面快照逐页共生成 %d 条 UI 自动化用例（跳过 %d 个空页）',
                 total, len(all_ui_ids), skipped_pages)
-    return all_ui_ids
+    return all_ui_ids, all_element_ids
 
 
 def _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder=None):
-    """单页快照的 UI 用例生成（构建 prompt → 调模型 → 解析 → 落库）。"""
+    """单页快照的 UI 用例生成（构建 prompt → 调模型 → 解析 → 落库 + 绑定 Element）。
+
+    Returns: ([ui_testcase_id, ...], [ui_element_id, ...])
+    """
     from apps.ui_automation.models import (
         TestCase as UiTestCase,
         TestCaseStep as UiTestCaseStep,
@@ -685,7 +939,13 @@ def _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder=
     page_text = _build_ui_prompt_for_page(snap)
     if not page_text.strip() or '可交互元素：(无)' in page_text:
         logger.warning('UI 用例单页：无可交互元素，跳过 %s', snap.get('url'))
-        return []
+        return [], []
+
+    # 建立 连续编号(seq) → 元素快照 映射（与 prompt 共用 _iter_numbered_elements），
+    # 覆盖整页元素 + 对话框表单元素，供解析 element_ref 时定位
+    index_map = {}
+    for seq, e in _iter_numbered_elements(snap):
+        index_map[seq] = e
 
     messages = [
         {'role': 'system', 'content': _UI_CASE_SYSTEM_PROMPT},
@@ -701,11 +961,11 @@ def _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder=
                 asyncio.wait_for(
                     AIModelService.call_openai_compatible_api(
                         writer_model, messages, max_tokens=UI_CASE_MAX_TOKENS),
-                    timeout=300,
+                    timeout=600,
                 )
             )
         except asyncio.TimeoutError:
-            raise RuntimeError('UI 用例生成超时（>300s），请稍后重试或检查 writer 模型可用性。')
+            raise RuntimeError('UI 用例生成超时（>600s），请稍后重试或检查 writer 模型可用性。')
     finally:
         loop.close()
 
@@ -722,9 +982,10 @@ def _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder=
     if not cases:
         logger.warning('UI 用例单页(%s)解析为空；模型原始输出首尾(各200字)：%s ... %s',
                        snap.get('url'), content[:200], content[-200:])
-        return []
+        return [], []
 
     ui_ids = []
+    element_ids = []
     for c in cases:
         name = (c.get('name') or 'UI 测试用例').strip() or 'UI 测试用例'
         ui_tc = UiTestCase.objects.create(
@@ -738,11 +999,28 @@ def _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder=
         steps = c.get('steps') or []
         for i, s in enumerate(steps, 1):
             act = _ui_action_type(s.get('action_type'))
+
+            # 解析 element_ref → 快照元素 → 真实 Element，绑定到步骤
+            step_element = None
+            ref = s.get('element_ref')
+            if ref is not None:
+                try:
+                    target = index_map.get(int(ref))
+                except (TypeError, ValueError):
+                    target = None
+                if target is not None:
+                    el = _ensure_element(project, user, target, snap.get('url', ''))
+                    if el is not None:
+                        step_element = el
+                        if el.id not in element_ids:
+                            element_ids.append(el.id)
+
             is_assert = act == 'assert'
             UiTestCaseStep.objects.create(
                 test_case=ui_tc,
                 step_number=i,
                 action_type=act,
+                element=step_element,
                 description=(s.get('description') or ''),
                 input_value=(s.get('input_value') or ''),
                 assert_type=(s.get('assert_type') or ('textContains' if is_assert else '')),
@@ -750,7 +1028,7 @@ def _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder=
             )
         ui_ids.append(ui_tc.id)
 
-    return ui_ids
+    return ui_ids, element_ids
 
 
 def run_phase1(pipeline_run_id, api_credentials=None):
@@ -881,6 +1159,10 @@ def run_phase1(pipeline_run_id, api_credentials=None):
         request_count = 0
         login_detected = False
         page_snapshot_count = 0
+        # 浏览器探索的返回体（仅 browser 策略有值；swagger 策略下保持 None）。
+        # 必须在此显式初始化：0 产出校验在两种策略共用的分支里读它，
+        # 否则 swagger 路径会 UnboundLocalError（2026-10-19 回归新增错误）。
+        traffic = None
 
         if strategy == 'swagger':
             # ── Swagger/OpenAPI 规范抓取 ──
@@ -979,6 +1261,7 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             page_snapshots = traffic.get('page_snapshots', [])
             page_snapshot_count = len(page_snapshots)
             run.artifacts['page_snapshots'] = page_snapshots
+            run.artifacts['explorer_patch'] = traffic.get('explorer_patch')
 
             # 落库（HAR → 接口集合；事务包裹 + 去重幂等）
             run.progress = 70
@@ -1007,6 +1290,11 @@ def run_phase1(pipeline_run_id, api_credentials=None):
                 'success',
             )
 
+        # ── 探索产出校验（0 请求 + 0 快照 = 实际失败，fail-hard）──
+        _assert_explore_yielded(run, strategy, request_count, page_snapshot_count,
+                                (traffic or {}).get('site_reports'),
+                                (traffic or {}).get('api_request_count'))
+
         # ── Stage 3.5: UI 用例生成（基于浏览器探索的页面快照，第二批）──
         # 仅当浏览器探索真正采集到页面快照时才生成；swagger 策略无页面快照则跳过。
         # 幂等：已存在 ui_case_ids（重跑且已生成过）则跳过，避免重复落库。
@@ -1024,9 +1312,9 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             usage_c = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
             try:
                 with transaction.atomic():
-                    ui_case_ids = _generate_ui_cases_from_snapshots(
+                    ui_case_ids, ui_element_ids = _generate_ui_cases_from_snapshots(
                         page_snapshots, run.project, run.created_by,
-                        writer_model, usage_holder=usage_c,
+                        writer_model, usage_holder=usage_c, run=run,
                     )
             except Exception as exc:
                 # 失败不降级（用户铁律：宁愿不生产用例都不要降级）
@@ -1037,7 +1325,13 @@ def run_phase1(pipeline_run_id, api_credentials=None):
                           'UI 用例生成完成但解析出 0 条用例（疑似模型输出被截断或格式不符）')
                 raise RuntimeError('UI 用例生成完成但解析出 0 条用例')
             run.artifacts['ui_case_ids'] = ui_case_ids
-            append_stage_log(run, f'已生成 {len(ui_case_ids)} 条 UI 自动化用例', 'success')
+            run.artifacts['ui_element_ids'] = ui_element_ids
+            append_stage_log(
+                run,
+                f'已生成 {len(ui_case_ids)} 条 UI 自动化用例，'
+                f'绑定 {len(ui_element_ids)} 个真实元素定位器',
+                'success',
+            )
             run.save()
 
         # ── Stage 4: AI 接口分析 ──

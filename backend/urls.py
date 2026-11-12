@@ -33,6 +33,8 @@ urlpatterns = [
     path('api/requirement-analysis/', include('apps.requirement_analysis.urls')),
     path('api/ui-automation/', include('apps.ui_automation.urls')),
     path('api/app-automation/', include('apps.app_automation.urls')),  # APP自动化测试
+    path('api/perf-testing/', include('apps.perf_testing.urls')),  # 性能测试
+    path('api/security-testing/', include('apps.security_testing.urls')),  # 安全扫描
     path('api/', include('apps.api_testing.urls')),
     path('api/core/', include('apps.core.urls')),
     path('api/data-factory/', include('apps.data_factory.urls')),

@@ -83,6 +83,8 @@ LOCAL_APPS = [
     'apps.variables.apps.VariablesConfig',
     'apps.mock_server.apps.MockServerConfig',
     'apps.pipeline.apps.PipelineConfig',
+    'apps.perf_testing.apps.PerfTestingConfig',
+    'apps.security_testing.apps.SecurityTestingConfig',
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -216,6 +218,12 @@ MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 # 报告仅经签名端点 /api-testing/test-executions/<id>/report/ 访问）。
 REPORTS_ROOT = config('REPORTS_ROOT', default=os.path.join(BASE_DIR, 'private_reports'))
 
+# 长任务运行目录（性能测试 / 安全扫描 / MQTT 三模块共用）
+# ⚠️ 绝不能放 MEDIA_ROOT —— MEDIA_URL='/media/' 意味着其下文件无需认证即可公开访问，
+#    而这里会存放压测报告、扫描 raw JSON（含源码路径与片段）、MQTT 消息 payload（可能含敏感数据）。
+#    与 REPORTS_ROOT 同理，产物一律经签名端点下载。清理策略见清理命令 cleanup_task_runs。
+TASK_RUNS_ROOT = config('TASK_RUNS_ROOT', default=os.path.join(BASE_DIR, 'private_task_runs'))
+
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Custom User Model
@@ -227,12 +235,17 @@ REST_FRAMEWORK = {
         'apps.users.auth.CookieJWTAuthentication',  # 优先 Cookie(httpOnly) 读 JWT，回退 Bearer 头
         'rest_framework_simplejwt.authentication.JWTAuthentication',  # 标准 Bearer 头（API 客户端）
         'rest_framework.authentication.TokenAuthentication',  # 保留Token认证（兼容）
-        'rest_framework.authentication.SessionAuthentication',
+        # Session 认证：豁免认证生命周期端点的 CSRF（防残留 Cookie 把登录 403 锁死），
+        # 详见 apps/users/auth.py 的注释（2026-10-12 登录 403 事故）
+        'apps.users.auth.AuthEndpointSafeSessionAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
-    'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
+    # 统一使用 apps.core.pagination.StandardPagination（支持 ?page_size=n）
+    # 此前用原生 PageNumberPagination，page_size 被静默忽略、固定每页 20 条，
+    # 导致列表截断、全量导出只出第一页等问题（2026-09-01 修复）。
+    'DEFAULT_PAGINATION_CLASS': 'apps.core.pagination.StandardPagination',
     'PAGE_SIZE': 20,
     'DEFAULT_FILTER_BACKENDS': [
         'django_filters.rest_framework.DjangoFilterBackend',
@@ -281,18 +294,24 @@ SIMPLE_JWT = {
     'SLIDING_TOKEN_REFRESH_LIFETIME': timedelta(days=1),
 }
 
+# Cookie Secure 总开关（统一管理 CSRF 与 JWT 三类 Cookie）
+# ⚠️ 只有当站点真正跑在 HTTPS 下才能为 True。若站点是纯 HTTP（如内网 http://ip:8090），
+# 浏览器会直接丢弃带 Secure 的 Cookie：csrftoken 缺失 → 所有写操作被 CSRF 校验拦成 403，
+# access_token/refresh_token 缺失 → 认证退化为 session 通道。故此处改为显式可配置。
+COOKIE_SECURE = config('COOKIE_SECURE', default=not DEBUG, cast=bool)
+
 # CSRF Settings - 根据DEBUG模式设置
 if DEBUG:
-    CSRF_COOKIE_SECURE = False
     CSRF_USE_SESSIONS = False
     CSRF_COOKIE_HTTPONLY = False
     CSRF_COOKIE_SAMESITE = 'Lax'
 else:
-    CSRF_COOKIE_SECURE = True
     # 注意：csrftoken（双提交 CSRF）Cookie 必须可被 JS 读取，故保持 httponly=False（Django 默认）；
     # 真正的会话令牌 access_token/refresh_token 由后端单独以 httponly=True 写入（review P2-1）。
     CSRF_COOKIE_HTTPONLY = False
-    CSRF_COOKIE_SAMESITE = 'Strict'
+    CSRF_COOKIE_SAMESITE = config('CSRF_COOKIE_SAMESITE', default='Strict')
+
+CSRF_COOKIE_SECURE = COOKIE_SECURE
 
 # CORS Settings
 import socket
@@ -375,10 +394,55 @@ else:
     CORS_EXPOSE_HEADERS = ['Content-Type', 'Cache-Control']
 
 # CSRF Settings
+#
+# ⚠️ 为什么需要白名单（2026-10-12 登录 403 事故）：
+#   前端 vite 开发服务器的代理是 `changeOrigin: true`（见 frontend/vite.config.js），
+#   它会把转发到 8000 的请求 Host 改写成 127.0.0.1:8000，而浏览器发出的 Origin 仍是
+#   用户实际访问的地址（LAN IP / 反代域名）。Django 的 CSRF origin 校验同时比对
+#   Origin == http(s)://Host 与 CSRF_TRUSTED_ORIGINS，两者都不匹配就 403。
+#   → 用 LAN IP（如 http://192.168.2.168:3000）访问时，凡走 session 认证的 POST 都会 403。
+#   除本白名单外，还需保证认证生命周期端点不受 session CSRF 约束（见
+#   apps/users/auth.py::AuthEndpointSafeSessionAuthentication）。
+
+
+def _csv_config(key):
+    """读取逗号分隔的配置项，去空、去尾斜杠。"""
+    return [s.strip().rstrip('/') for s in config(key, default='').split(',') if s.strip()]
+
+
+def _dev_lan_origins(port):
+    """DEBUG 下枚举本机局域网 IP，生成 http://<ip>:<port> 来源（多网卡/换 IP 免改配置）。"""
+    import socket
+
+    ips = set()
+    try:
+        # 主机名解析（可拿到多张网卡的地址）
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            ips.add(ip)
+    except Exception:
+        pass
+    try:
+        # 取默认出口网卡地址（更贴近浏览器实际访问用的那个 IP）
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(('8.8.8.8', 80))
+            ips.add(sock.getsockname()[0])
+        finally:
+            sock.close()
+    except Exception:
+        pass
+    return [f'http://{ip}:{port}' for ip in sorted(ips) if ip and not ip.startswith('127.')]
+
+
 CSRF_TRUSTED_ORIGINS = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
+    # 额外来源（LAN IP / 反向代理域名，逗号分隔）：EXTRA_CSRF_TRUSTED_ORIGINS=http://a:3000,https://b.com
+    *_csv_config('EXTRA_CSRF_TRUSTED_ORIGINS'),
 ]
+if DEBUG:
+    CSRF_TRUSTED_ORIGINS += _dev_lan_origins(3000)
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(CSRF_TRUSTED_ORIGINS))  # 去重保序
 
 # Spectacular Settings
 SPECTACULAR_SETTINGS = {
@@ -396,13 +460,60 @@ CELERY_BROKER_URL = REDIS_URL
 CELERY_RESULT_BACKEND = REDIS_URL
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 
-# Celery Beat 定时任务配置
+# 任务队列路由
+# ⚠️ 三模块的 A 类任务（压测 / 安全扫描）必须走 longrun 队列，绝不进默认 celery 队列 ——
+#    本机 worker 是 --pool=solo --concurrency=1，一个长任务即可独占整条队列，
+#    让 app_automation / pipeline / 环境健康检查全部饿死。
+#    longrun 队列由 start_dev.bat 中的专用 worker 消费（独立进程，与默认队列互不影响）。
+# 注意：MQTT 长监听不在此列 —— 它属 B 类，由视图直接拉起独立进程，永不进 Celery。
+CELERY_TASK_ROUTES = {
+    'apps.perf_testing.tasks.*': {'queue': 'longrun'},
+    'apps.security_testing.tasks.*': {'queue': 'longrun'},
+}
+
+# 外部工具路径表（性能 / 安全 / MQTT 三模块共用，由 apps.core.tool_registry 消费）
+# 留空表示不显式指定，由注册表按 which() → `python -m <module>` 顺序自动解析。
+# ⚠️ 铁律 9：这里**只允许 pip 包**（装主 venv 或独立 venv 均可），
+#    不登记任何需要下载 exe / 安装软件的工具（DAST 已整体砍掉，见方案 §1.2）。
+EXTERNAL_TOOL_PATHS = {
+    # SAST：独立 venv（依赖树含 opentelemetry 全家桶 + cryptography 50，绝不能进主 venv）
+    'semgrep': config(
+        'SEMGREP_PATH',
+        default=os.path.join(BASE_DIR, 'venv-semgrep', 'Scripts', 'semgrep.exe'),
+    ),
+    # 以下是主 venv 内的 console script，留空走自动解析
+    'bandit': '',
+    'detect_secrets': '',
+    'pip_audit': '',
+    # Node 内置子命令（非 pip 包，但前端项目本身依赖 Node，符合铁律 9）
+    'npm': '',
+}
+
+# ⚠️ 死配置，切勿依赖（2026-09-14 实测）：全仓无任何代码读取 CELERY_BEAT_SCHEDULE，
+#    start_dev.bat 也没有拉起 `celery beat` 进程 —— 所以下面这条
+#    environment-health-check（每 5 分钟）**从未执行过**。
+#    真实调度器 = 自定义命令 `manage.py run_all_scheduled_tasks`（start_dev.bat 内，
+#    --interval 60），新增定时任务请挂到它的主循环里（见 core/scheduler_state.py）。
 CELERY_BEAT_SCHEDULE = {
     'environment-health-check': {
         'task': 'api_testing.health_check_all_environments',
-        'schedule': 300.0,  # 每5分钟检查一次
+        'schedule': 300.0,  # 每5分钟检查一次（当前无人调度，仅历史遗留）
     },
 }
+
+# 长任务维护开关（由 run_all_scheduled_tasks 主循环消费，非 Celery Beat）
+# 产物清理默认关闭 —— 删除文件属危险操作，需显式开启后才每日自动执行
+CLEANUP_TASK_RUNS_ENABLED = config('CLEANUP_TASK_RUNS_ENABLED', default=False, cast=bool)
+CLEANUP_TASK_RUNS_DAYS = config('CLEANUP_TASK_RUNS_DAYS', default=30, cast=int)
+# Finding 观测行裁剪**独立开关**且默认关闭 —— 它删的是 **DB 行**（不只磁盘），
+# 刻意不搭在 CLEANUP_TASK_RUNS_ENABLED 上：否则"打开磁盘清理"会连带开始删数据库记录，
+# 语义被悄悄放大。裁剪只删较老的观测行，代表行（Max id）始终保留（见 C6 方案）。
+CLEANUP_FINDINGS_ENABLED = config('CLEANUP_FINDINGS_ENABLED', default=False, cast=bool)
+CLEANUP_FINDINGS_KEEP_OBSERVATIONS = config(
+    'CLEANUP_FINDINGS_KEEP_OBSERVATIONS', default=5, cast=int,
+)
+# 僵尸任务判定默认开启 —— 只改状态不改数据，判据保守（30 分钟无心跳 / 60 分钟未被领取）
+MARK_ZOMBIE_RUNS_ENABLED = config('MARK_ZOMBIE_RUNS_ENABLED', default=True, cast=bool)
 
 # Channels Configuration
 CHANNEL_LAYERS = {
@@ -441,6 +552,14 @@ log_dir = os.path.join(BASE_DIR, 'logs')
 os.makedirs(log_dir, exist_ok=True)
 
 # Logging
+# 日志轮转参数（可用环境变量覆盖）：
+#   LOG_MAX_BYTES=52428800 → 单个日志文件上限(默认 50MB)，超过即滚动
+#   LOG_BACKUP_COUNT=5     → 保留的历史备份数(默认 5)，超出自动删除最旧的
+# 注：daphne/celery/scheduler 多个进程会写同一个 app.log，轮转瞬间存在极小的竞态，
+#     演示/内网场景可接受；supervisor 层面对各服务 stdout/stderr 另有独立轮转做兜底。
+LOG_MAX_BYTES = config('LOG_MAX_BYTES', default=50 * 1024 * 1024, cast=int)
+LOG_BACKUP_COUNT = config('LOG_BACKUP_COUNT', default=5, cast=int)
+
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
@@ -457,14 +576,20 @@ LOGGING = {
     'handlers': {
         'file': {
             'level': 'INFO',
-            'class': 'logging.FileHandler',
-            'filename': os.path.join(BASE_DIR, 'logs', 'app.log'),
+            'class': 'logging.handlers.RotatingFileHandler',
+            'filename': os.path.join(log_dir, 'app.log'),
+            'maxBytes': LOG_MAX_BYTES,
+            'backupCount': LOG_BACKUP_COUNT,
+            'encoding': 'utf-8',
             'formatter': 'verbose',
         },
         'error_file': {
             'level': 'ERROR',
-            'class': 'logging.FileHandler',
-            'filename': os.path.join(BASE_DIR, 'logs', 'error.log'),
+            'class': 'logging.handlers.RotatingFileHandler',
+            'filename': os.path.join(log_dir, 'error.log'),
+            'maxBytes': LOG_MAX_BYTES,
+            'backupCount': max(2, LOG_BACKUP_COUNT - 2),
+            'encoding': 'utf-8',
             'formatter': 'verbose',
         },
         'console': {
@@ -521,9 +646,16 @@ SIMPLEUI_LOGIN_PARTICLES = True
 # # 自定义首页图标 首页图标,支持element-ui和fontawesome的图标，参考https://fontawesome.com/icons图标
 # SIMPLEUI_HOME_ICON = 'fa fa-gauge'
 # 设置simpleui 点击首页图标跳转的地址
-SIMPLEUI_INDEX = 'http://localhost:3000'
-# 自定义后台的Logo
-SIMPLEUI_LOGO = 'https://static.djangoproject.com/img/favicon.6dbf28c0650e.ico'
+# 不要写死 IP/端口：本地开发(Debug=True)前端跑在 3000，生产由 Nginx 同源托管前端，
+# 直接用 '/' 即可（访问 admin 的同一地址的根路径就是前端界面）。
+# 需要指向独立域名/端口时，用环境变量覆盖：SIMPLEUI_INDEX=http://xxx:8090
+SIMPLEUI_INDEX = config(
+    'SIMPLEUI_INDEX',
+    default=('http://localhost:3000' if DEBUG else '/'),
+)
+# 自定义后台的Logo：留空则使用 simpleui 自带的本地 logo。
+# （原来指向 https://static.djangoproject.com/... 外网图标，内网环境加载不出来还会拖慢后台首屏）
+SIMPLEUI_LOGO = config('SIMPLEUI_LOGO', default='')
 # 是否显示首页信息
 SIMPLEUI_HOME_INFO = False
 # 是否显示快捷入口

@@ -38,7 +38,7 @@
 
       <div class="cards-container">
         <!-- 第一行 -->
-        <!-- AI用例生成 -->
+        <!-- 智能测试用例 -->
         <div class="nav-card" @click="handleNavigate('ai')" role="button" tabindex="0">
           <div class="card-icon ai-icon">
             <el-icon><MagicStick /></el-icon>
@@ -47,7 +47,7 @@
           <p>{{ $t('home.aiCaseGenerationDesc') }}</p>
         </div>
 
-        <!-- AI 智能模式（已合并 AI 测试流水线入口） -->
+        <!-- AI 探索测试（已合并 AI 测试流水线入口） -->
         <div class="nav-card" @click="handleNavigate('ai-intelligent')" role="button" tabindex="0">
           <div class="card-icon ai-intelligent-icon">
             <el-icon><Cpu /></el-icon>
@@ -56,7 +56,7 @@
           <p>{{ $t('home.aiIntelligentModeDesc') }}</p>
         </div>
 
-        <!-- AI智能助手 -->
+        <!-- AI助手 -->
         <div class="nav-card" @click="handleNavigate('assistant')" role="button" tabindex="0">
           <div class="card-icon assistant-icon">
             <el-icon><ChatDotRound /></el-icon>
@@ -128,6 +128,24 @@
           <h3>{{ $t('home.dataFactory') }}</h3>
           <p>{{ $t('home.dataFactoryDesc') }}</p>
         </div>
+
+        <!-- 性能测试 -->
+        <div class="nav-card" @click="handleNavigate('perf')" role="button" tabindex="0">
+          <div class="card-icon perf-icon">
+            <el-icon><Odometer /></el-icon>
+          </div>
+          <h3>{{ $t('home.perfTesting') }}</h3>
+          <p>{{ $t('home.perfTestingDesc') }}</p>
+        </div>
+
+        <!-- 安全扫描 -->
+        <div class="nav-card" @click="handleNavigate('security')" role="button" tabindex="0">
+          <div class="card-icon security-icon">
+            <el-icon><WarningFilled /></el-icon>
+          </div>
+          <h3>{{ $t('home.securityTesting') }}</h3>
+          <p>{{ $t('home.securityTestingDesc') }}</p>
+        </div>
       </div>
     </div>
   </div>
@@ -140,7 +158,7 @@ import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/stores/user'
 import { useAppStore } from '@/stores/app'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { MagicStick, Link, Monitor, DataLine, Cpu, Setting, ChatDotRound, UserFilled, ArrowDown, Cellphone, Document, Connection } from '@element-plus/icons-vue'
+import { MagicStick, Link, Monitor, DataLine, Cpu, Setting, ChatDotRound, UserFilled, ArrowDown, Cellphone, Document, Connection, Odometer, WarningFilled } from '@element-plus/icons-vue'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -184,7 +202,9 @@ const handleNavigate = (type) => {
     'assistant': '/assistant/chat',
     'config': '/configuration/ai-model',
     'data': '/data-factory',
-    'mock-server': '/projects?category=mock'
+    'mock-server': '/projects?category=mock',
+    'perf': '/perf-testing/scenarios',
+    'security': '/security-testing/tasks'
   }
 
   if (routes[type]) {
@@ -412,6 +432,16 @@ const handleNavigate = (type) => {
   &.mock-icon {
     background: #fde2e2;
     color: #f5222d;
+  }
+
+  &.perf-icon {
+    background: #f3e5f5;
+    color: #7b1fa2;
+  }
+
+  &.security-icon {
+    background: #fef0f0;
+    color: #f56c6c;
   }
 }
 

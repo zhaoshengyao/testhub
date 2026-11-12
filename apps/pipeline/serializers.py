@@ -188,6 +188,8 @@ class PipelineRunSerializer(serializers.ModelSerializer):
                 'has_login_selectors': bool(
                     api.get('username_sel') or api.get('password_sel') or api.get('submit_sel')
                 ),
+                # 编辑对话框用：提示"已设置凭据，留空不修改"（密文本身永不外泄）
+                'has_credentials': bool(api.get('credentials_enc')),
                 'page_snapshot_count': (obj.artifacts or {}).get('page_snapshot_count') or 0,
                 **_project_info(api.get('api_project_id')),
             },
@@ -386,6 +388,56 @@ class PipelineRunCreateSerializer(serializers.Serializer):
             status='created',
             progress=0,
         )
+
+
+class PipelineRunUpdateSerializer(PipelineRunCreateSerializer):
+    """流水线编辑序列化器（仅终态 run 可编辑：failed / created / completed）。
+
+    与创建序列化器复用全部字段校验；差异只在写入策略：
+    - 凭据留空 = 沿用上一轮的加密密文（credentials_enc），不回显、不重输；
+    - 填了账号/密码 = 重新加密覆盖；
+    - 关闭接口扫描 = 同时清掉旧密文，不残留。
+    """
+
+    def update(self, instance, validated_data):
+        project = Project.objects.get(id=validated_data['project_id'])
+
+        old_scan = (instance.input_config or {}).get('api_scan') or {}
+        new_scan = dict(validated_data.get('api_scan') or {})
+        account = new_scan.pop('account', None)
+        password = new_scan.pop('password', None)
+
+        if new_scan.get('enabled') and (account or password):
+            import json as _json
+            from apps.api_testing.crypto import VariableCrypto
+            new_scan['credentials_enc'] = VariableCrypto().encrypt(
+                _json.dumps({'account': account, 'password': password}, ensure_ascii=False)
+            )
+        elif new_scan.get('enabled') and 'credentials_enc' in old_scan:
+            # 留空 = 沿用旧密文（前端密码框不回显，空值表示不修改）
+            new_scan['credentials_enc'] = old_scan['credentials_enc']
+        else:
+            # 未启用接口扫描（或旧 run 从未配过凭据）：不残留密文
+            new_scan.pop('credentials_enc', None)
+
+        instance.name = validated_data['name']
+        instance.project = project
+        instance.source = validated_data['source']
+        instance.input_config = {
+            'source': validated_data['source'],
+            'requirement_text': validated_data.get('requirement_text', ''),
+            'target_url': validated_data.get('target_url', ''),
+            'ai_instruction': validated_data.get('ai_instruction', ''),
+            'api_scan': new_scan,
+            'ui_automation': validated_data.get('ui_automation') or {},
+        }
+        instance.options = {
+            'auto_review': validated_data.get('auto_review', True),
+        }
+        instance.save(update_fields=[
+            'name', 'project', 'source', 'input_config', 'options',
+        ])
+        return instance
 
 
 class PipelineRunListSerializer(serializers.ModelSerializer):

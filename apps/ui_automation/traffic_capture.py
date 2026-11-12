@@ -95,16 +95,35 @@ def _build_allow_domains(domains, target_url: str) -> set:
     """构造允许域名（base domain）集合，实现 hybrid 域名过滤策略。
 
     - 显式 domains 优先：用户意图最准，保留跨子域真实接口（www 与 api 分离）。
-    - 为空时回退到 target_url 的注册域 eTLD+1：保留 api.shop.com，丢弃
-      google-analytics.com / cdn.jsdelivr.net 等第三方噪声。
+    - **target_url 的注册域始终并入**：用户可能把 domains 填成别的站点
+      （2026-10-14 事故：domains 填了 192.168.2.68:6089，而 target 是
+      192.168.2.33:1236），只认 domains 会把目标站自己的请求全部拦掉，
+      Agent 也被 allowed_domains 挡住，最终采集 0 个请求。
+    - domains 为空时回退到 target_url 的注册域 eTLD+1：保留 api.shop.com，
+      丢弃 google-analytics.com / cdn.jsdelivr.net 等第三方噪声。
     """
+    result = set()
     if domains:
         # 容错：domains 可能误传为逗号/空格分隔字符串（序列化器未强制 list 类型）
         if isinstance(domains, str):
             domains = [d for d in domains.replace(',', ' ').split() if d]
-        cleaned = {str(d).strip().lower() for d in domains if d}
-        if cleaned:
-            return cleaned
+        for d in domains:
+            if not d:
+                continue
+            # 归一化：用户常把完整 URL 填进 domains（"http://192.168.2.68:6089/"），
+            # 原样入库会和 hostname 永远匹配不上（2026-10-14 事故现场）。
+            # 只提取 hostname，**不做 eTLD+1 降级**——用户显式列出 api.shop.com 时，
+            # 意图就是只放行该子域，不能擅自放宽到整个 shop.com。
+            s = str(d).strip().lower()
+            if '://' in s:
+                try:
+                    s = urlparse(s).hostname or s
+                except Exception:
+                    pass
+            s = s.split(':')[0].strip('.')
+            if s:
+                result.add(s)
+
     try:
         host = urlparse(target_url).hostname or ""
     except Exception as exc:
@@ -113,8 +132,8 @@ def _build_allow_domains(domains, target_url: str) -> set:
     if host:
         reg = _registrable_domain(host)
         if reg:
-            return {reg}
-    return set()
+            result.add(reg)
+    return result
 
 
 def _to_har_entry(snapshot: dict) -> dict:

@@ -116,9 +116,12 @@ class DomainFilterTests(TestCase):
 
     def test_build_allow_domains_explicit_priority(self):
         from apps.ui_automation.traffic_capture import _build_allow_domains
-        # 显式 domains 优先，保留跨子域真实接口
+        # 显式 domains 优先，保留跨子域真实接口（**且不做 eTLD+1 降级**：
+        # 用户列出 api.shop.com 就是只放行该子域，不擅自放宽到 shop.com）
+        # target 注册域始终并入（2026-10-14 修复：否则用户把 domains
+        # 填成别的站点时，目标站自己的请求会被整体过滤掉，采集 0 个请求）
         res = _build_allow_domains(['api.shop.com', 'cdn.shop.com'], 'https://other.com')
-        self.assertEqual(res, {'api.shop.com', 'cdn.shop.com'})
+        self.assertEqual(res, {'api.shop.com', 'cdn.shop.com', 'other.com'})
 
     def test_build_allow_domains_fallback_to_etld(self):
         from apps.ui_automation.traffic_capture import _build_allow_domains
@@ -136,7 +139,8 @@ class DomainFilterTests(TestCase):
         )
         from urllib.parse import urlparse
         allow = _build_allow_domains('api.shop.com, cdn.shop.com', 'https://www.shop.com')
-        self.assertEqual(allow, {'api.shop.com', 'cdn.shop.com'})
+        # 显式子域原样保留 + target 注册域 shop.com 并入
+        self.assertEqual(allow, {'api.shop.com', 'cdn.shop.com', 'shop.com'})
         # 真实过滤行为：目标域子域被保留，第三方被丢弃
         captured = []
         for url in ['https://api.shop.com/v1/x', 'https://evil.com/y']:

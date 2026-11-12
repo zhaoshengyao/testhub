@@ -46,6 +46,272 @@ try:
 except Exception as e:
     logger.warning(f"⚠️ Failed to modify ActionModel config: {e}")
 
+# ── 网关降级响应的抢救（2026-10-14 事故修复） ──
+# 实测：内网共享网关（new-api + Qwen3.8-27B-FP8，192.168.2.10:3000）在
+# **高压/限流时段**会返回"降级响应"：
+#   a) completion_tokens > 0 但 message.content 为空字符串（内容被上游丢弃），秒回；
+#   b) 长字符串中途切断（json 报 "Unterminated string starting at line N"），一步白烧 ~80s；
+#   c) HTTP 429 Too Many Requests。
+# 三种都不是模型 thinking 模式所致（实测 <arg_key:6124c78e> 与 chat_template_kwargs
+# 均无效，且网关空闲时连续请求 5/5 全部正常）——是网关侧的限流/降级。
+# 代码侧只能兜底：空响应与 429 用**指数退避**重试（秒回，成本远低于整步作废），
+# 截断响应抢救出可解析部分。根治要找运维给该 key 提配额或换专用端点。
+_MAX_LLM_ATTEMPTS = 6  # 单次调用最大尝试次数（空响应 / 429 时退避重试）
+# 实测网关降级是突发性的（2026-10-14 冒烟：1 次成功后连续 4 次空 content，
+# 间隔几分钟后 8/8 正常），4 次重试曾不够用。空响应秒回、重试成本极低，
+# 6 次 + 指数退避最坏约 46s，仍远小于 240s 单次预算。
+_LLM_RETRY_BASE_DELAY = 1.5  # 退避基数：1.5s → 3s → 6s → 12s → 24s
+
+
+def _strip_code_fence(text):
+    """剥掉 ```json ... ``` 代码围栏，返回裸 JSON 文本。"""
+    if not text:
+        return text
+    s = text.strip()
+    if s.startswith('```'):
+        nl = s.find('\n')
+        if nl != -1:
+            s = s[nl + 1:]
+        if s.rstrip().endswith('```'):
+            s = s.rstrip()[:-3]
+    return s.strip()
+
+
+def _is_rate_limit_error(exc):
+    """判断是否为网关限流（HTTP 429 / Too Many Requests）。
+
+    langchain / httpx 会把 429 包成不同异常类型，这里统一按文本识别，
+    避免漏判导致本可重试的限流直接判死整步。
+    """
+    text = f'{type(exc).__name__} {exc}'
+    lowered = text.lower()
+    return '429' in text or 'rate limit' in lowered or 'too many requests' in lowered
+
+
+def _is_native_browser_use_llm(llm) -> bool:
+    """判断是否为 browser-use 原生 LLM（browser_use.llm.ChatOpenAI 等）。
+
+    原生模型与 langchain 模型是两套完全不同的协议，补丁必须区别对待：
+    - 消息类型：原生用 browser_use.llm.messages（自己的 SystemMessage/UserMessage），
+      langchain 用 langchain_core.messages——互不兼容；
+    - 返回值：原生是 ChatInvokeCompletion（文本在 .completion），
+      langchain 是 AIMessage（文本在 .content）；
+    - output_format：原生自己解析结构化输出，langchain 需要 response_format 参数。
+
+    2026-10-14 事故：Phase 2 浏览器探索用原生模型，而 ai_base 的补丁无条件按
+    langchain 协议处理 → "Unknown message type: langchain_core...SystemMessage"，
+    探索 17 秒内 6 连败、采集 0 请求。凡涉及 llm 的补丁都必须先过这个判断。
+
+    2026-10-15 事故（第七轮修复自引入）：判定里放过 ``hasattr(llm,'provider')``
+    想兜住"被包装的原生模型"，但 BaseBrowserAgent.__init__（本文件 ~1041 行）
+    亲自给 **langchain** ChatOpenAI 设了 provider 属性 —— langchain 模型因此
+    被误判成原生 → 消息消毒被跳过 → browser_use 原生消息直进 langchain ainvoke
+    → "Unsupported message type: SystemMessage" → Stage 1 需求分析的浏览器代理
+    打开原型 13 秒即 6 连败（16:53 / 17:11 两次重跑复现）。
+    判定**只认类型定义所在模块**：langchain 模型（langchain_openai.*）挂什么
+    属性都不是原生；browser_use 原生模型（browser_use.llm.*）不加属性也是原生。
+    """
+    module = type(llm).__module__ or ''
+    return module.startswith('browser_use')
+
+
+def _extract_llm_content(response):
+    """从 LLM 响应提取文本内容，兼容 langchain 与 browser-use 原生两种返回。
+
+    - langchain（含 _ResponseWrapper）：.content 为字符串；
+    - browser-use 原生 ChatInvokeCompletion：字符串模式下 .completion 为字符串。
+    """
+    content = getattr(response, 'content', None)
+    if isinstance(content, str):
+        return content
+    completion = getattr(response, 'completion', None)
+    if isinstance(completion, str):
+        return completion
+    return None
+
+
+def _is_truncated_by_max_tokens(response):
+    """判断响应是否因 max_tokens 用尽而被切断（finish_reason=length）。
+
+    不同 Adapter 把 finish_reason 放在不同位置，这里都找一遍。
+    """
+    # browser-use 原生 ChatInvokeCompletion：finish_reason 在 stop_reason
+    if getattr(response, 'stop_reason', None) == 'length':
+        return True
+    for holder_name in ('response_metadata', 'additional_kwargs'):
+        holder = getattr(response, holder_name, None)
+        if isinstance(holder, dict) and holder.get('finish_reason') == 'length':
+            return True
+    # 少数情况下 finish_reason 被塞进 usage / 顶层
+    for holder_name in ('usage_metadata',):
+        holder = getattr(response, holder_name, None)
+        if isinstance(holder, dict):
+            for key in ('finish_reason', 'output_token_details'):
+                val = holder.get(key)
+                if val == 'length':
+                    return True
+                if isinstance(val, dict) and val.get('finish_reason') == 'length':
+                    return True
+    return False
+
+
+def _normalize_action_entries(raw_action):
+    """把模型返回的 action 归一成 browser-use 期望的 ``[{动作名: {参数}}]`` 结构。
+
+    实测模型（Qwen3.8-27B，字符串模式下无 schema 强约束）会产出多种畸形形状，
+    每一种都必须容错，否则一个畸形响应就炸掉整个 agent 循环：
+    1. 单个对象而非数组：``{"type": "click", "target_ids": [100]}``；
+    2. 动作名写在 ``type`` / ``action`` 字段，元素用 ``target_ids`` / ``target_id`` /
+       ``target`` 指代（browser-use 要的是 ``index``）；
+    3. 参数直接是 int（``click: 100``）或字符串（``switch_tab: "tab-1"``）；
+    4. 参数用 ``element_index`` 而不是 ``index``；
+    5. 整个 action 是字符串 / None / 别的类型。
+
+    ``get_model_output`` 补丁与 ``register_llm`` 补丁的响应包装**共用**本函数
+    （同一语义只保留一处实现，避免只改一处留下缺口）。
+    """
+    if isinstance(raw_action, dict):
+        raw_action = [raw_action]
+    if not isinstance(raw_action, list):
+        return []
+
+    normalized = []
+    for entry in raw_action:
+        if isinstance(entry, str):
+            # 模型把整个动作写成了 JSON 字符串
+            try:
+                entry = json.loads(entry)
+            except Exception:
+                logger.warning(f"⚠️ 跳过无法解析的 action 字符串: {entry[:80]}")
+                continue
+        if not isinstance(entry, dict) or not entry:
+            if entry:
+                logger.warning(f"⚠️ 跳过畸形 action 条目: {str(entry)[:80]}")
+            continue
+
+        # 形状 2：{"type": "click", "target_ids": [100]} → {"click": {"index": 100}}
+        name = entry.get('type') or entry.get('action')
+        if isinstance(name, str) and name:
+            params = {k: v for k, v in entry.items() if k not in ('type', 'action')}
+            target = params.pop('target_ids', None)
+            if target is None:
+                target = params.pop('target_id', None)
+            if target is None:
+                target = params.pop('target', None)
+            if isinstance(target, (list, tuple)) and target:
+                params['index'] = target[0]
+            elif target is not None:
+                params['index'] = target
+            entry = {name: params}
+
+        normalized_action = {}
+        for action_name, action_params in entry.items():
+            if isinstance(action_params, int) and not isinstance(action_params, bool):
+                # 形状 3：参数直接是元素序号
+                normalized_action[action_name] = {'index': action_params}
+            elif action_name == 'switch_tab' and isinstance(action_params, str):
+                normalized_action[action_name] = {'tab_id': action_params}
+            elif isinstance(action_params, dict):
+                params = {}
+                for k, v in action_params.items():
+                    params['index' if k == 'element_index' else k] = v
+                normalized_action[action_name] = params
+            else:
+                normalized_action[action_name] = action_params
+        normalized.append(normalized_action)
+    return normalized
+
+
+def _scan_json_state(text):
+    """扫描 JSON 文本，返回 (in_string, str_start, bracket_stack)。"""
+    in_string = False
+    escape = False
+    str_start = -1
+    stack = []
+    for i, ch in enumerate(text):
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+            str_start = i
+        elif ch in '{[':
+            stack.append(ch)
+        elif ch in '}]':
+            if stack:
+                stack.pop()
+    return in_string, str_start, stack
+
+
+def _salvage_truncated_json(text):
+    """从被截断的 JSON 里抢救出可解析的部分；抢救不出则返回 None。
+
+    现象（2026-10-14）：网关常在长字符串中途切断响应
+    （json 报 "Unterminated string starting at line N column M"），
+    导致整步作废、白烧一轮 ~80s。
+
+    策略（保守、逐层退让）：丢弃未完成字符串的残尾 → 补括号 → 尝试解析；
+    失败就砍掉最后一个顶层字段再试，最多退让 12 层。宁可少拿字段，
+    也不让整步白烧一轮。
+    """
+    if not text:
+        return None
+    s = _strip_code_fence(text)
+    start = s.find('{')
+    if start == -1:
+        return None
+    s = s[start:]
+
+    for _ in range(12):
+        in_string, str_start, stack = _scan_json_state(s)
+        if in_string:
+            # 截断发生在字符串内部：丢弃这个未完成的字符串（含其前的逗号）
+            candidate = s[:str_start].rstrip().rstrip(',')
+        else:
+            candidate = s.rstrip().rstrip(',')
+        # 按剩余未闭合的括号补齐（后开的先闭）
+        for ch in reversed(stack):
+            candidate += '}' if ch == '{' else ']'
+        try:
+            parsed = json_module.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+        # 退让一层：砍掉最后一个顶层字段
+        s2 = s.rstrip().rstrip(',')
+        cut = -1
+        depth = 0
+        instr = False
+        esc = False
+        for i, ch in enumerate(s2):
+            if instr:
+                if esc:
+                    esc = False
+                elif ch == '\\':
+                    esc = True
+                elif ch == '"':
+                    instr = False
+                continue
+            if ch == '"':
+                instr = True
+            elif ch in '{[':
+                depth += 1
+            elif ch in '}]':
+                depth -= 1
+            elif ch == ',' and depth == 1:
+                cut = i
+        if cut == -1:
+            return None
+        s = s2[:cut]
+    return None
+
+
 # Patch Agent.get_model_output 方法
 try:
     from browser_use.agent.service import Agent
@@ -63,76 +329,96 @@ try:
             logger.info("🔧 Task was marked as done, stopping LLM interaction")
             raise KeyboardInterrupt("Task finished")
 
-        kwargs = {'output_format': self.AgentOutput}
+        # browser-use 原生模型（Phase 2 浏览器探索的 browser_use.llm.ChatOpenAI）
+        # 必须走**字符串模式**（output_format=None）：
+        # ① 结构化模式会让它向网关发 response_format=json_schema，内网 new-api
+        #    网关普遍只支持 json_object，有 400 风险；
+        # ② 结构化模式下 ChatInvokeCompletion.completion 是已解析对象、没有 .content，
+        #    与下面的 JSON 抢救 / 截断检测链路不兼容。
+        # 字符串模式下 .completion 就是原始 JSON 文本，正好喂给下游解析。
+        _native_llm = _is_native_browser_use_llm(self.llm)
+        kwargs = {'output_format': None} if _native_llm else {'output_format': self.AgentOutput}
 
-        # Add retry logic for LLM invocation with timeout
-        max_retries = 2  # 重试次数为2次
+        # 超时不重试：wait_for 超时后底层 httpx 请求不会取消（迟到响应仍会触发回调），
+        # 重试只会让未取消请求堆积、把网关打满（2026-10-13 事故：60s×2 → Step10 起彻底无响应）。
+        # 但**空 content 是秒回的**（Qwen3 thinking 丢弃内容），必须重试——
+        # 否则每步都有约 2/3 概率白烧一轮 ~80s，整条流水线必然超时。
         last_exception = None
         response = None
-        for attempt in range(max_retries):
+        for attempt in range(_MAX_LLM_ATTEMPTS):
             try:
-                # 添加超时控制，设置为60秒（支持硅基流动等大模型API的响应时间）
+                # 超时预算与 Agent 的 llm_timeout 对齐（240s）。
+                # 实测内网网关 Qwen3.8-27B 生成仅 ~16 tok/s，正常步本身就要 13~80s。
                 response = await asyncio.wait_for(
                     self.llm.ainvoke(input_messages, **kwargs),
-                    timeout=60.0  # 超时时间60秒
+                    timeout=240.0  # 与 Agent(llm_timeout=240) 对齐
                 )
-                break
             except asyncio.TimeoutError as te:
                 last_exception = te
-                logger.warning(f"⚠️ LLM invocation timed out (attempt {attempt + 1}/{max_retries}): {te}")
-                if attempt < max_retries - 1:
-                    await asyncio.sleep(0.5)  # 重试间隔0.5秒
+                logger.warning(f"⚠️ LLM invocation timed out: {te}")
+                break
             except Exception as e:
                 last_exception = e
-                logger.warning(f"⚠️ LLM invocation failed (attempt {attempt + 1}/{max_retries}): {e}")
-                if attempt < max_retries - 1:
-                    await asyncio.sleep(0.5)  # 重试间隔0.5秒
-        else:
-            logger.error(f"❌ LLM invocation failed after {max_retries} attempts.")
-            raise last_exception
+                if _is_rate_limit_error(e) and attempt < _MAX_LLM_ATTEMPTS - 1:
+                    delay = _LLM_RETRY_BASE_DELAY * (2 ** attempt)  # 1.5s → 3s → 6s
+                    logger.warning(f"⚠️ 网关限流（429），{delay:.1f}s 后重试")
+                    await asyncio.sleep(delay)
+                    continue
+                logger.warning(f"⚠️ LLM invocation failed: {e}")
+                break
 
-        # 检查响应是否为空或无效
-        if not response or not hasattr(response, 'content'):
-            error_msg = "LLM returned invalid response (no content attribute)"
+            _content = _extract_llm_content(response)
+            if isinstance(_content, str) and _content.strip():
+                break  # 拿到非空内容，继续解析
+            logger.warning(
+                f"⚠️ LLM 返回空 content（网关降级，attempt {attempt + 1}/{_MAX_LLM_ATTEMPTS}），退避重试"
+            )
+            if attempt < _MAX_LLM_ATTEMPTS - 1:
+                await asyncio.sleep(_LLM_RETRY_BASE_DELAY * (2 ** attempt))
+
+        if response is None:
+            logger.error(f"❌ LLM invocation failed after {_MAX_LLM_ATTEMPTS} attempts.")
+            raise last_exception or ValueError('LLM returned no response')
+
+        # 提取文本内容：langchain 响应在 .content，browser-use 原生在 .completion
+        content = _extract_llm_content(response)
+        if not response or content is None:
+            error_msg = "LLM returned invalid response (no text content)"
             logger.error(f"❌ {error_msg}")
             raise ValueError(error_msg)
 
         # 检查content是否为空字符串
-        content = response.content
-        if not content or not isinstance(content, str) or not content.strip():
+        if not content.strip():
             error_msg = "LLM returned empty content - possible API error or timeout"
             logger.error(f"❌ {error_msg}")
             raise ValueError(error_msg)
 
-        try:
-            if hasattr(response, 'content') and isinstance(response.content, str):
-                content_dict = json_module.loads(response.content)
+        # 输出被 max_tokens 顶格切断：JSON 必然语法残缺，本步基本注定失败。
+        # 明确打日志，避免以后误判成「模型乱输出」而往错误方向排查
+        # （2026-10-14 事故：max_tokens=1536 时每一步都在同一位置整齐切断）。
+        if _is_truncated_by_max_tokens(response):
+            logger.error(
+                "❌ LLM 输出被 max_tokens 顶格切断（finish_reason=length）："
+                f"本次 content {len(content)} 字符，必然 JSON 语法残缺。"
+                "若频繁出现，请调大 ChatOpenAI(max_tokens=...)，不要用调小超时来掩盖。"
+            )
 
-                # 规范化 action 字典
+        try:
+            if content:
+                try:
+                    content_dict = json_module.loads(content)
+                except json_module.JSONDecodeError:
+                    # 网关常在字符串中途切断响应：抢救出可解析的部分，
+                    # 至少让本步有 action 可走，而不是整步作废白烧一轮 ~80s。
+                    salvaged = _salvage_truncated_json(content)
+                    if salvaged is None:
+                        raise
+                    logger.warning("🔧 截断响应已抢救出可解析 JSON（丢弃未完成字段）")
+                    content_dict = salvaged
+
+                # 规范化 action 字典（容错各种畸形形状，详见 _normalize_action_entries）
                 if 'action' in content_dict:
-                    normalized_actions = []
-                    for action_dict in content_dict['action']:
-                        normalized_action = {}
-                        for action_name, action_params in action_dict.items():
-                            # 自动修复: 将 int 参数转换为 index 字典
-                            if isinstance(action_params, int):
-                                normalized_action[action_name] = {'index': action_params}
-                            # 自动修复: switch_tab 的 tab_id 字符串参数
-                            elif action_name == 'switch_tab' and isinstance(action_params, str) and not isinstance(
-                                    action_params, dict):
-                                normalized_action[action_name] = {'tab_id': action_params}
-                            elif isinstance(action_params, dict):
-                                normalized_params = {}
-                                for k, v in action_params.items():
-                                    if k == 'element_index':
-                                        normalized_params['index'] = v
-                                    else:
-                                        normalized_params[k] = v
-                                normalized_action[action_name] = normalized_params
-                            else:
-                                normalized_action[action_name] = action_params
-                        normalized_actions.append(normalized_action)
-                    content_dict['action'] = normalized_actions
+                    content_dict['action'] = _normalize_action_entries(content_dict['action'])
 
                 parsed = AgentOutput.model_construct(
                     thinking=content_dict.get('thinking'),
@@ -181,9 +467,38 @@ try:
     from browser_use.tokens.service import TokenCost
     from langchain_core.messages import HumanMessage, SystemMessage as LangChainSystemMessage, AIMessage
 
+    _original_register_llm = TokenCost.register_llm  # 原始实现（原生模型透传用）
+
 
     def _patched_register_llm(self, llm):
         """修补后的 register_llm，修复 langchain 兼容性"""
+        # browser-use 原生模型（Phase 2 浏览器探索的 browser_use.llm.ChatOpenAI）：
+        # 有自己的消息类型与序列化器，套下面的 langchain 适配层会直接抛
+        # "Unknown message type"（2026-10-14 事故：探索 17 秒 6 连败、0 请求）。
+        # 只包一层「消息/output_format 透传 + 容错统计」，其余原样交给原生 ainvoke。
+        if _is_native_browser_use_llm(llm):
+            instance_id = str(id(llm))
+            if instance_id in self.registered_llms:
+                return llm
+
+            self.registered_llms[instance_id] = llm
+            _original_ainvoke = llm.ainvoke
+            _token_service = self
+
+            async def _native_tracked_ainvoke(messages, output_format=None, **kwargs):
+                result = await _original_ainvoke(messages, output_format, **kwargs)
+                if getattr(result, 'usage', None):
+                    try:
+                        _token_service.add_usage(llm.model, result.usage)
+                    except Exception as e:
+                        # TokenUsageEntry 校验与 ChatInvokeUsage 字段不匹配（已知问题），
+                        # 统计失败不能影响主流程
+                        logger.warning(f"Failed to add token usage: {e}")
+                return result
+
+            setattr(llm, 'ainvoke', _native_tracked_ainvoke)
+            return llm
+
         instance_id = str(id(llm))
         if instance_id in self.registered_llms:
             return llm
@@ -241,6 +556,11 @@ try:
                     break
                 except Exception as e:
                     last_exception = e
+                    if "'str' object has no attribute 'model_dump'" in str(e):
+                        logger.error(
+                            "❌ LLM 端点返回了非 JSON 内容（如 HTML 页面）。"
+                            "最常见原因：AI 配置中心的 base_url 缺少 /v1 后缀（代理把首页当 API 响应返回了）。"
+                            "请检查该角色的 base_url 配置。")
                     if "response_format" in str(e):
                         kwargs.pop('response_format', None)
                         # retry immediately without response_format
@@ -303,23 +623,9 @@ try:
             # Construct AgentOutput manually
             agent_output = None
             if parsed_data and 'action' in parsed_data:
-                # Normalize actions
-                normalized_actions = []
-                for action_dict in parsed_data['action']:
-                    normalized_action = {}
-                    for action_name, action_params in action_dict.items():
-                        if isinstance(action_params, dict):
-                            normalized_params = {}
-                            for k, v in action_params.items():
-                                if k == 'element_index':
-                                    normalized_params['index'] = v
-                                else:
-                                    normalized_params[k] = v
-                            normalized_action[action_name] = normalized_params
-                        else:
-                            normalized_action[action_name] = action_params
-                    normalized_actions.append(normalized_action)
-                parsed_data['action'] = normalized_actions
+                # 模型可能不按 AgentOutput 结构返回（action 是字符串/dict/缺元素），
+                # 归一化必须容错，否则一个畸形响应就炸掉整个 agent 循环
+                parsed_data['action'] = _normalize_action_entries(parsed_data.get('action'))
 
                 try:
                     from browser_use.agent.message_manager.service import AgentOutput
@@ -730,6 +1036,12 @@ class BaseBrowserAgent:
             api_key=self.api_key,
             base_url=self.base_url,
             temperature=final_temperature,
+            # 输出上限：内网共享网关（Qwen3.8-27B）实测生成 ~20 tok/s，单次调用预算 240s
+            # ⇒ 硬上限约 4800 token，这里取 3072（≈154s）留出收尾余量。
+            # ⚠️ 这个值**不能拍小**：2026-10-14 曾设为 1536，结果模型真实需要 ~1729 token，
+            # 每一步都在同一位置被 finish_reason=length 整齐切断 → JSON 语法错误 →
+            # 整步作废（连续 4 次失败、最终超时）。实测 3072 下同类请求 finish_reason=stop。
+            max_tokens=3072,
             callbacks=[RawResponseLogger()]
         )
 
@@ -761,6 +1073,12 @@ class BaseBrowserAgent:
 
             descriptions = []
             for name, params in action_dict.items():
+                # mark_task_complete 即便参数为空也必须显示出来——否则日志出现
+                # 神秘的空 "执行: " 行，用户无法对应"明细为什么被打勾"
+                if name == 'mark_task_complete':
+                    tid = params.get('task_id') if isinstance(params, dict) else params
+                    descriptions.append(f"✅ 标记任务{tid}完成")
+                    continue
                 if not params and name not in ['scroll_down', 'scroll_up', 'done']: continue
 
                 if name in ['go_to_url', 'navigate']:
@@ -779,7 +1097,8 @@ class BaseBrowserAgent:
                     url = params.get('url', params)
                     descriptions.append(f"新标签打开: {url}")
                 elif name == 'done':
-                    descriptions.append("任务完成")
+                    text = params.get('text', '') if isinstance(params, dict) else ''
+                    descriptions.append(f"🏁 结束: {text}" if text else "🏁 结束")
                 else:
                     descriptions.append(f"{name}")
             return " | ".join(descriptions)
@@ -788,7 +1107,17 @@ class BaseBrowserAgent:
 
     async def analyze_task(self, task_description: str):
         try:
-            prompt = f"Break down this task into steps: {task_description}. Return JSON list of strings."
+            # 明确要求：用户输入里的每个编号行 = 一个独立步骤，禁止合并。
+            # 此前弱 prompt 导致模型把 "1.访问…\n2.输入…\n3.输入…\n4.点击…" 合并成
+            # 一个元素，后续 mark_task_complete(task_id=1) 一勾全绿，明细完全失真。
+            prompt = (
+                "Break down this task into minimal atomic steps.\n"
+                "RULES:\n"
+                "1. Each numbered line in the user input is ONE separate step. NEVER merge multiple lines into one element.\n"
+                "2. Keep the same language and wording as the user input.\n"
+                f"Task:\n{task_description}\n"
+                "Return ONLY a JSON array of strings, one element per step."
+            )
             response = await self.llm.ainvoke(prompt)
             content = response.content.strip() if hasattr(response, 'content') else str(response)
 
@@ -799,18 +1128,44 @@ class BaseBrowserAgent:
                 if match: steps = json.loads(match.group(1))
             except Exception as e:
                 logger.warning(f"Failed to parse task analysis JSON: {e}")
-                steps = [s.strip() for s in task_description.split('\n') if s.strip()]
+                steps = []
 
-            # 彻底清理生成的步骤描述中的重复编号
+            if not steps:
+                steps = [s for s in task_description.split('\n') if s.strip()]
+
+            # 归一化（双保险）：
+            # 1) 模型仍可能把多行合并进一个元素（内含 \n）→ 按行二次拆分；
+            # 2) 递归去除每行开头的重复序号。
             cleaned_steps = []
             for s in steps:
-                desc = s
-                while True:
-                    match = re.match(r'^\s*\d+[\.\s、:]+(.*)', desc)
-                    if not match: break
-                    desc = match.group(1).strip()
-                if desc:
-                    cleaned_steps.append(desc)
+                for line in str(s).split('\n'):
+                    desc = line.strip()
+                    if not desc:
+                        continue
+                    while True:
+                        match = re.match(r'^\s*\d+[\.\s、:]+(.*)', desc)
+                        if not match: break
+                        desc = match.group(1).strip()
+                    if desc:
+                        cleaned_steps.append(desc)
+
+            # 兜底：用户输入里带了 N 个编号行，拆出的步骤却更少 → 直接按用户编号行来，
+            # 保证任务明细逐条对应用户写下的每个编号步骤（宁可多拆，不可合并）。
+            numbered_lines = [ln for ln in task_description.split('\n')
+                              if re.match(r'^\s*\d+', ln) and ln.strip()]
+            if numbered_lines and len(cleaned_steps) < len(numbered_lines):
+                logger.warning(
+                    f"⚠️ Task analysis produced {len(cleaned_steps)} steps but input has "
+                    f"{len(numbered_lines)} numbered lines; falling back to input lines.")
+                cleaned_steps = []
+                for line in numbered_lines:
+                    desc = line.strip()
+                    while True:
+                        match = re.match(r'^\s*\d+[\.\s、:]+(.*)', desc)
+                        if not match: break
+                        desc = match.group(1).strip()
+                    if desc:
+                        cleaned_steps.append(desc)
 
             return [{'id': i + 1, 'description': s, 'status': 'pending'} for i, s in enumerate(cleaned_steps)]
         except Exception:
@@ -1034,6 +1389,10 @@ class BaseBrowserAgent:
         except Exception as e:
             logger.warning(f"Failed to clean task description URLs: {e}")
 
+        # 浏览器配置：必须在使用前构建（此前直接引用未赋值的 browser_profile，导致
+        # AI 智能模式在分析阶段之后抛 NameError: name 'browser_profile' is not defined）
+        browser_profile = self._create_browser_profile()
+
         agent = Agent(
             task=final_task,
             llm=self.llm,
@@ -1042,9 +1401,10 @@ class BaseBrowserAgent:
             use_vision=False,
             max_actions_per_step=10,  # 增加步进密度，减少总步骤数，降低超时风险
             max_retries=1,  # 减少重试次数以提高速度 (从2改为1)
-            max_failures=2,  # 减少最大失败次数，避免过长等待 (从默认3改为2)
-            llm_timeout=60,  # 设置LLM调用超时为60秒（支持硅基流动等大模型API）
-            step_timeout=90,  # 设置每步超时为90秒
+            max_failures=5,  # 从2放宽到5：内网共享网关(new-api+27B)实测生成仅~16 tok/s、正常步已13~23s，
+                             # 服务端一次波动就连续穿60s，2连败即判死整个run（2026-10-13两次AI流水线失败根因）
+            llm_timeout=240,  # 从60放宽到240s：覆盖1536token输出上限(~96s)+大DOM预填充(~30s)+服务端波动余量
+            step_timeout=300,  # 必须大于llm_timeout：一步=LLM调用+动作执行，留60s给动作
             generate_gif=self.enable_gif,  # 根据开关决定是否生成GIF
         )
         agent._task_was_done = False
@@ -1102,7 +1462,7 @@ class BaseBrowserAgent:
                             if has_real_action:
                                 break
 
-                        action_str = " | ".join([self._format_action(a) for a in actions])
+                        action_str = " | ".join([self._format_action(a) for a in actions]) or "（本步无动作）"
                         log_content = f"\n[Step {i + 1}]\n执行: {action_str}\n"
 
                         if callback:
@@ -1129,10 +1489,15 @@ class BaseBrowserAgent:
                                     logger.warning(
                                         f"⚠️ Auto-fixing: Step {i + 1} had actions but no mark_task_complete. Auto-marking task {next_expected_task_id} as completed.")
                                     data = {'task_id': int(next_expected_task_id), 'status': 'completed'}
-                                    if asyncio.iscoroutinefunction(callback):
-                                        await callback(data)
-                                    else:
-                                        callback(data)
+                                    # 修复（2026-10-13）：callback 为 None 时（如 AI 流水线不传
+                                    # step_callback）原先直接调用会抛 'NoneType' object is not
+                                    # callable，被外层 except 吞掉只剩一条 warning，自动补标全部
+                                    # 静默丢失。与上方 1174 行日志回调保持一致判空。
+                                    if callback:
+                                        if asyncio.iscoroutinefunction(callback):
+                                            await callback(data)
+                                        else:
+                                            callback(data)
                                     last_marked_task_id = next_expected_task_id
 
                     except Exception as e:

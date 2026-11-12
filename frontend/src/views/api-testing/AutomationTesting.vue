@@ -788,6 +788,34 @@ const loadEnvironments = async () => {
   }
 }
 
+// 拉取当前项目下的全部接口请求（用于按集合构建树）
+// 原实现请求 /api-testing/requests/ 不带任何参数，会被全局分页截断在第 1 页，
+// 且跨项目混入无关请求。这里显式带 project 过滤并循环翻页。
+const fetchAllRequests = async () => {
+  const all = []
+  const pageSize = 200
+  let page = 1
+  let hasMore = true
+
+  while (hasMore) {
+    const response = await api.get('/api-testing/requests/', {
+      params: {
+        project: selectedProject.value,
+        page,
+        page_size: pageSize
+      }
+    })
+    const results = response.data.results || []
+    all.push(...results)
+
+    const total = response.data.count ?? all.length
+    hasMore = results.length > 0 && all.length < total
+    page += 1
+  }
+
+  return all
+}
+
 const loadRequestTree = async () => {
   if (!selectedProject.value) return
 
@@ -798,9 +826,8 @@ const loadRequestTree = async () => {
     })
     const collections = collectionsRes.data.results || collectionsRes.data
 
-    // 加载请求
-    const requestsRes = await api.get('/api-testing/requests/')
-    const requests = requestsRes.data.results || requestsRes.data
+    // 加载请求（按项目过滤 + 翻页取全量）
+    const requests = await fetchAllRequests()
 
     // 构建树形结构
     requestTree.value = buildRequestTree(collections, requests)

@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from .models import PipelineRun
 from .serializers import (
     PipelineRunSerializer, PipelineRunCreateSerializer, PipelineRunListSerializer,
+    PipelineRunUpdateSerializer,
 )
 from .tasks import run_pipeline_phase1
 from backend.celery import app as celery_app
@@ -24,12 +25,32 @@ class PipelineRunViewSet(viewsets.ModelViewSet):
             return PipelineRunCreateSerializer
         if self.action == 'list':
             return PipelineRunListSerializer
+        if self.action in ('update', 'partial_update'):
+            return PipelineRunUpdateSerializer
         return PipelineRunSerializer
 
     def get_queryset(self):
         return PipelineRun.objects.filter(
             created_by=self.request.user
         ).select_related('created_by', 'project').order_by('-created_at')
+
+    def update(self, request, *args, **kwargs):
+        """编辑流水线配置（PUT）。仅终态可编辑：运行中改配置会让正在跑的
+        worker 读到新旧混合状态，直接 400。"""
+        run = self.get_object()
+        if run.status not in RERUNNABLE_STATUS:
+            return Response(
+                {'detail': f'当前状态「{run.status}」不允许编辑，仅失败 / 卡住 / 已完成可编辑'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        super().update(request, *args, **kwargs)
+        # PipelineRunUpdateSerializer 是普通 Serializer，其 .data 只是输入字段；
+        # 与 create 一致，落库后用详情序列化器重输出（含 resolved_config 等派生字段）。
+        run.refresh_from_db()
+        return Response(PipelineRunSerializer(run).data)
+
+    def perform_update(self, serializer):
+        serializer.save()
 
     def create(self, request, *args, **kwargs):
         """创建并启动流水线"""

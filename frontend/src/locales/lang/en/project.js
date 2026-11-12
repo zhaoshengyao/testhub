@@ -100,7 +100,7 @@ export default {
     subtitle: 'All-in-One Intelligent Testing Solution',
 
     // Cards
-    aiCaseGeneration: 'AI Case Generation',
+    aiCaseGeneration: 'Intelligent Test Cases',
     aiCaseGenerationDesc: 'Intelligently analyze requirements, auto-generate test cases',
     testCaseManagement: 'Test Cases & Defects',
     testCaseManagementDesc: 'Full lifecycle management of test cases and defects',
@@ -112,7 +112,7 @@ export default {
     uiAutomationDesc: 'Visual Web/App UI automation testing',
     dataFactory: 'Data Factory',
     dataFactoryDesc: 'Flexible test data construction and management',
-    aiIntelligentMode: 'AI Intelligent Testing',
+    aiIntelligentMode: 'AI Exploratory Testing',
     aiIntelligentModeDesc: 'Natural language-based intelligent test execution',
     aiEvaluator: 'AI Assistant',
     aiEvaluatorDesc: 'Multi-provider smart chat',
@@ -122,6 +122,10 @@ export default {
     mockServerDesc: 'Simulate API responses with path params, template variables and proxy forwarding',
     appAutomation: 'APP Automation',
     appAutomationDesc: 'Airtest-based Android APP automation testing',
+    perfTesting: 'Performance Testing',
+    perfTestingDesc: 'Locust-based API load testing',
+    securityTesting: 'Security Scanning',
+    securityTestingDesc: 'Semgrep/Bandit SAST, dependency CVE and secret leak scanning',
     pipeline: 'AI Test Pipeline',
     pipelineDesc: 'Requirement → Cases → Review full-chain automation',
 

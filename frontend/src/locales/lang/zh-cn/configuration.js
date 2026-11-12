@@ -24,8 +24,8 @@ export default {
 
   // Dify 配置
   dify: {
-    title: 'AI评测师配置',
-    description: '配置Dify API以启用AI评测师功能',
+    title: 'AI助手配置',
+    description: '配置Dify API以启用AI助手功能',
     apiConfig: 'Dify API配置',
     apiUrl: 'API URL',
     apiUrlPlaceholder: 'https://api.dify.ai/v1',
@@ -73,19 +73,19 @@ export default {
     }
   },
 
-  // AI 智能模式配置
+  // AI 探索测试配置
   aiMode: {
-    title: 'AI智能模式配置',
-    description: '配置Browser-use执行时的智能模式与模型参数',
+    title: 'AI 探索测试配置',
+    description: '配置 AI 探索测试（Browser-use）执行时的模型参数',
     configList: '配置列表',
     addConfig: '添加配置',
     addFirstConfig: '添加第一个配置',
-    editConfig: '编辑AI智能模式配置',
-    addConfigTitle: '添加AI智能模式配置',
-    emptyTitle: '暂无AI智能模式配置',
+    editConfig: '编辑AI 探索测试配置',
+    addConfigTitle: '添加AI 探索测试配置',
+    emptyTitle: '暂无AI 探索测试配置',
     emptyDescription: '请添加您的AI模型配置以开始使用智能模式',
     configName: '配置名称',
-    configNamePlaceholder: '例如：OpenAI智能模式',
+    configNamePlaceholder: '例如：OpenAI 探索测试模型',
     modelProvider: '模型提供商',
     selectProvider: '请选择提供商',
     modelName: '模型名称',
@@ -138,7 +138,7 @@ export default {
 
   // AI 模型配置 (测试用例生成)
   aiModel: {
-    title: '🤖 AI用例生成模型配置',
+    title: '🤖 智能测试用例模型配置',
     description: '配置用于测试用例生成和评审的AI模型',
     configList: '模型配置列表',
     addConfig: '添加配置',

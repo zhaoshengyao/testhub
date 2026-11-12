@@ -1512,12 +1512,40 @@ const clearCollectionChildren = (collection) => {
   }
 }
 
+// 拉取当前项目下的全部接口请求（用于按集合构建树）
+// 说明：原实现请求 /api-testing/requests/ 不带任何参数，靠"拉全量+客户端分发"建树，
+// 全局分页开启后会被截断在第 1 页，导致新集合下看不到任何请求。
+// 这里显式带 project 过滤并循环翻页，避免跨项目混入与分页截断。
+const fetchAllRequests = async () => {
+  const all = []
+  const pageSize = 200
+  let page = 1
+  let hasMore = true
+
+  while (hasMore) {
+    const response = await api.get('/api-testing/requests/', {
+      params: {
+        project: selectedProject.value,
+        page,
+        page_size: pageSize
+      }
+    })
+    const results = response.data.results || []
+    all.push(...results)
+
+    const total = response.data.count ?? all.length
+    hasMore = results.length > 0 && all.length < total
+    page += 1
+  }
+
+  return all
+}
+
 const loadRequests = async () => {
   if (!selectedProject.value) return
 
   try {
-    const response = await api.get('/api-testing/requests/')
-    const requests = response.data.results || response.data || []
+    const requests = await fetchAllRequests()
 
     // 清空所有集合的子节点（请求�?
     collections.value.forEach(collection => {

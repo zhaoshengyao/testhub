@@ -133,3 +133,40 @@ class ProjectEnvironmentListCreateView(generics.ListCreateAPIView):
     def perform_create(self, serializer):
         project_id = self.kwargs['project_id']
         serializer.save(project_id=project_id)
+
+
+class ProjectEnvironmentProductionView(generics.GenericAPIView):
+    """生产环境标记开关（POST，唯一可写 ``is_production`` 的入口）。
+
+    背景：``ProjectEnvironmentListCreateView`` 只有 list / create 两个端点
+    （无 update / delete），若 ``is_production`` 仅在创建时可写，
+    存量环境将永远无法标记 → S4 的生产环境硬拦截形同虚设。
+    这里只开一条**改单个布尔**的窄端点，不扩大通用写面。
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, project_id, env_id):
+        user = request.user
+        qs = Project.objects.all()
+        if not (user.is_staff or user.is_superuser):
+            qs = qs.filter(models.Q(owner=user) | models.Q(members=user)).distinct()
+        project = qs.filter(id=project_id).first()
+        if project is None:
+            return Response({'error': '项目不存在或无权访问'}, status=status.HTTP_404_NOT_FOUND)
+
+        env = ProjectEnvironment.objects.filter(id=env_id, project=project).first()
+        if env is None:
+            return Response({'error': '环境不存在'}, status=status.HTTP_404_NOT_FOUND)
+
+        raw = request.data.get('is_production')
+        if raw is None:
+            return Response({'error': '缺少 is_production 参数'}, status=status.HTTP_400_BAD_REQUEST)
+        if isinstance(raw, bool):
+            env.is_production = raw
+        else:
+            env.is_production = str(raw).strip().lower() in ('1', 'true', 'yes', 'on')
+        env.save(update_fields=['is_production'])
+        return Response({
+            'id': env.id, 'name': env.name, 'is_production': env.is_production,
+        })

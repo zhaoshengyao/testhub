@@ -20,7 +20,7 @@ cachetools==6.2.4
 cdp-use==1.4.4
 celery==5.3.4
 certifi==2025.7.14
-cffi==1.17.1
+cffi==2.1.1  # 由 locust 依赖链推高（原 1.17.1）。已实测 cryptography==41.0.7 在 Windows 走 Rust 实现(_rust.pyd)、运行时不 import cffi，Fernet 加解密与 Django/DRF/Celery 导入均正常。切勿降回 1.17.1，否则 locust 依赖不满足。
 chardet==5.2.0
 charset-normalizer==3.4.2
 click==8.2.1

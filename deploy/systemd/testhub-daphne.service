@@ -1,0 +1,23 @@
+[Unit]
+Description=TestHub ASGI Server (Daphne)
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=testhub
+Group=testhub
+WorkingDirectory=/opt/testhub_platform
+Environment="DJANGO_SETTINGS_MODULE=backend.settings"
+Environment="PYTHONUNBUFFERED=1"
+EnvironmentFile=/opt/testhub_platform/.env
+# 仅监听本机回环，由 Nginx 反代对外；Daphne 同时承载 HTTP 与 WebSocket。
+ExecStart=/opt/testhub_platform/venv/bin/daphne -b 127.0.0.1 -p 8000 backend.asgi:application
+Restart=always
+RestartSec=5
+KillMode=mixed
+# 收尾时给正在处理的请求一点时间
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

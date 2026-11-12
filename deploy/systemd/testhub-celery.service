@@ -1,0 +1,21 @@
+[Unit]
+Description=TestHub Celery Worker (default queue)
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=testhub
+Group=testhub
+WorkingDirectory=/opt/testhub_platform
+Environment="DJANGO_SETTINGS_MODULE=backend.settings"
+Environment="PYTHONUNBUFFERED=1"
+EnvironmentFile=/opt/testhub_platform/.env
+# 只消费默认队列 celery（app_automation / pipeline / 环境健康检查等），
+# 绝不碰 longrun 队列，避免被长任务独占饿死其他任务。
+ExecStart=/opt/testhub_platform/venv/bin/celery -A backend worker -Q celery --loglevel=info --pool=solo --concurrency=1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

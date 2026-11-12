@@ -334,17 +334,27 @@ const fetchTestcases = async (projectIds) => {
     }
 
     // 获取所有选中项目的用例
-    const promises = projectIds.map(projectId =>
-      api.get('/testcases/', { params: { project: projectId } })
-    )
+    // 后端 testcases 分页默认 10 条、上限 100，需按页取全量
+    const PAGE_SIZE = 100
+    const promises = projectIds.map(async (projectId) => {
+      const collected = []
+      let page = 1
+      for (;;) {
+        const response = await api.get('/testcases/', {
+          params: { project: projectId, page_size: PAGE_SIZE, page }
+        })
+        const data = response.data || {}
+        const cases = data.results || data || []
+        collected.push(...cases)
+        if (!data.count || collected.length >= data.count || cases.length === 0) break
+        page += 1
+        if (page > 100) break // 防御：极端情况下的死循环保护
+      }
+      return collected
+    })
 
     const responses = await Promise.all(promises)
-    const allTestcases = []
-
-    responses.forEach(response => {
-      const cases = response.data.results || response.data || []
-      allTestcases.push(...cases)
-    })
+    const allTestcases = responses.flat()
 
     // 去重（基于用例ID）
     const uniqueTestcases = allTestcases.filter((testcase, index, self) =>

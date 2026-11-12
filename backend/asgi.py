@@ -17,12 +17,18 @@ logger = logging.getLogger(__name__)
 try:
     from channels.auth import AuthMiddlewareStack
     from channels.routing import ProtocolTypeRouter, URLRouter
-    from apps.app_automation import routing as app_automation_routing
+    from backend import routing as websocket_routing
+    from apps.core.ws_protocol import JWTCookieAuthMiddleware
 
     application = ProtocolTypeRouter({
         "http": django_asgi_app,
+        # JWT Cookie 中间件包在 AuthMiddlewareStack 之内、紧贴 URLRouter：
+        # 优先用 httpOnly Cookie 的 access_token 填充 scope['user']，session 兜底，
+        # 使 TaskRunConsumer.require_auth=True 能真正生效（P3）。
         "websocket": AuthMiddlewareStack(
-            URLRouter(app_automation_routing.websocket_urlpatterns)
+            JWTCookieAuthMiddleware(
+                URLRouter(websocket_routing.websocket_urlpatterns)
+            )
         ),
     })
     logger.info("ASGI 已启用 WebSocket 支持 (需通过 Daphne 启动)")

@@ -1,5 +1,6 @@
 from django.core.management.base import BaseCommand
 from django.utils import timezone
+import io
 import time
 import logging
 import sys
@@ -30,12 +31,17 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(f"{'='*60}"))
         self.stdout.write(self.style.SUCCESS("启动统一定时任务调度器"))
         self.stdout.write(self.style.SUCCESS(f"检查间隔: {interval}秒"))
-        self.stdout.write(self.style.SUCCESS(f"调度模块: API测试 + UI自动化 + APP自动化"))
+        self.stdout.write(self.style.SUCCESS(f"调度模块: API测试 + UI自动化 + APP自动化 + 性能测试 + 长任务维护"))
         self.stdout.write(self.style.SUCCESS(f"{'='*60}"))
 
         while True:
             try:
                 now = timezone.now()
+                # 调度器心跳：供 check_external_tools --check-scheduler 反向发现
+                # 「调度器根本没起来」——那是与 R14/R15 同类的静默失败
+                from apps.core import scheduler_state as sched
+                sched.mark_scheduler_alive(now)
+
                 self.stdout.write(f"\n[{now.strftime('%Y-%m-%d %H:%M:%S')}] 开始检查任务...")
 
                 # 调度 API 测试模块的定时任务
@@ -47,9 +53,15 @@ class Command(BaseCommand):
                 # 调度 APP 自动化模块的定时任务
                 app_count = self.schedule_app_tasks()
 
-                total_count = api_count + ui_count + app_count
+                # 调度性能测试模块的定时任务（P4-a）
+                perf_count = self.schedule_perf_tasks()
+
+                # 长任务维护作业（R9 产物清理 / R15 僵尸判定）
+                maint_count = self.run_maintenance()
+
+                total_count = api_count + ui_count + app_count + perf_count + maint_count
                 if total_count > 0:
-                    self.stdout.write(self.style.SUCCESS(f"✓ 本次调度执行了 {total_count} 个任务 (API: {api_count}, UI: {ui_count}, APP: {app_count})"))
+                    self.stdout.write(self.style.SUCCESS(f"✓ 本次调度执行了 {total_count} 个任务 (API: {api_count}, UI: {ui_count}, APP: {app_count}, 性能: {perf_count}, 维护: {maint_count})"))
                 else:
                     self.stdout.write("  没有需要执行的任务")
 
@@ -70,6 +82,81 @@ class Command(BaseCommand):
                     break
                 self.stdout.write(f"等待 {interval} 秒后重试...")
                 time.sleep(interval)
+
+    # ------------------------------------------------------------------ #
+    # 长任务维护作业（R9 / R15）
+    # ------------------------------------------------------------------ #
+
+    def run_maintenance(self):
+        """清理过期产物 + 判定僵尸任务。
+
+        节流靠 ``apps.core.scheduler_state``（文件型），**不依赖 Celery Beat** ——
+        本项目 ``CELERY_BEAT_SCHEDULE`` 无人读取、beat 进程也没起来（见 2026-09-14 记录），
+        所以新增的定时任务必须挂在这个主循环里。
+
+        ⚠️ 产物清理默认**关闭**：删除文件属危险操作，需在 settings 里显式打开
+           ``CLEANUP_TASK_RUNS_ENABLED=True``。僵尸判定默认开启（只改状态不改数据，
+           且判据保守：30 分钟无心跳 / 60 分钟未被领取）。
+
+        ⚠️ Finding 观测行裁剪（C6）是**另一个默认关闭的开关**
+           （``CLEANUP_FINDINGS_ENABLED``）—— 它删的是 DB 行，不搭在产物清理开关上，
+           否则"打开磁盘清理"会连带开始删数据库记录。
+        """
+        from django.conf import settings
+        from apps.core import scheduler_state as sched
+
+        ran = 0
+
+        if getattr(settings, 'MARK_ZOMBIE_RUNS_ENABLED', True) and sched.job_due(
+            'mark_zombie_runs', sched.ZOMBIE_INTERVAL
+        ):
+            ran += self._call_job(
+                '僵尸任务判定', 'mark_zombie_runs', ['--yes'], 'mark_zombie_runs'
+            )
+
+        if getattr(settings, 'CLEANUP_TASK_RUNS_ENABLED', False) and sched.job_due(
+            'cleanup_task_runs', sched.CLEANUP_INTERVAL
+        ):
+            days = str(getattr(settings, 'CLEANUP_TASK_RUNS_DAYS', 30))
+            ran += self._call_job(
+                '过期产物清理', 'cleanup_task_runs', ['--yes', '--days', days],
+                'cleanup_task_runs',
+            )
+
+        if getattr(settings, 'CLEANUP_FINDINGS_ENABLED', False) and sched.job_due(
+            'cleanup_findings', sched.CLEANUP_INTERVAL
+        ):
+            keep = str(getattr(settings, 'CLEANUP_FINDINGS_KEEP_OBSERVATIONS', 5))
+            ran += self._call_job(
+                '漏洞观测行裁剪', 'cleanup_task_runs',
+                ['--yes', '--findings', '--keep-observations', keep],
+                'cleanup_findings',
+            )
+
+        return ran
+
+    def _call_job(self, label, command, args, job_key) -> int:
+        """跑一个维护命令，输出收进日志（避免刷屏），返回 1/0。"""
+        from django.core.management import call_command
+        from apps.core import scheduler_state as sched
+
+        buf = io.StringIO()
+        ok = False
+        try:
+            call_command(command, *args, stdout=buf, stderr=buf)
+            ok = True
+        except Exception as exc:  # noqa: BLE001
+            logger.error('维护作业 %s 执行失败: %s', label, exc, exc_info=True)
+            self.stdout.write(self.style.ERROR(f"  [{label}] 执行失败: {exc}"))
+        finally:
+            sched.mark_job_ran(job_key)
+
+        lines = [ln for ln in (buf.getvalue() or '').splitlines() if ln.strip()]
+        summary = lines[-1] if lines else '(无输出)'
+        if ok:
+            self.stdout.write(self.style.SUCCESS(f"  [{label}] {summary}"))
+            logger.info('维护作业 %s 完成: %s', label, summary)
+        return 1 if ok else 0
 
     def schedule_api_tasks(self):
         """调度 API 测试模块的定时任务"""
@@ -645,4 +732,121 @@ class Command(BaseCommand):
         except Exception as e:
             logger.error(f"调度APP任务时出错: {e}", exc_info=True)
             self.stdout.write(self.style.ERROR(f"[APP] 调度失败: {e}"))
+            return 0
+
+    def schedule_perf_tasks(self):
+        """调度性能测试模块的定时任务（P4-a）。
+
+        四条 MUST（见 ``docs/P4性能调度与基线_实施方案_2026-10-09.md`` §3.2）：
+
+        1. **跳过 ≠ 失败** —— R10 并发占用 / 接口已失效 / 缺环境 → 记 ``skipped_runs``
+           + 原因，**不建 run、不算失败**。否则"夜间定时压测"一旦与手工执行撞上，
+           就变成一条假失败记录。
+        2. **一切都要留痕** —— ``last_result`` / ``error_message`` / 调度日志，不允许静默。
+        3. **不碰 Celery** —— 派发走 ``run_perf_test_task``（``CELERY_TASK_ROUTES``
+           已路由到 longrun）；调度器本身是独立管理命令进程。
+        4. **同 tick 同项目去重（R16）** —— R10 只查 ``status=running``，而刚 ``create``
+           的 run 还是 ``pending``（要等 longrun worker 领取才变 running）。于是同一轮
+           60s 里同项目的第 2 个任务查不到"执行中"的 run，照样会建出第 2 条。
+           故在**本方法内**按项目去重：一个 tick 内每个 project 最多发起一次。
+
+        执行入口统一为 ``perf_testing.runner.launch_perf_run``（与手工执行同一函数），
+        所以"什么情况下不能压"的判定只有一份实现。
+        """
+        try:
+            from apps.perf_testing.models import PerfScheduledTask
+            from apps.perf_testing.runner import PerfLaunchError, launch_perf_run
+
+            active_tasks = list(
+                PerfScheduledTask.objects.filter(status=PerfScheduledTask.STATUS_ACTIVE)
+                .select_related('scenario', 'environment', 'created_by')
+            )
+            if not active_tasks:
+                return 0
+
+            now = timezone.now()
+            self.stdout.write(f"  [PERF] 活跃任务数: {len(active_tasks)}")
+            for task in active_tasks:
+                if task.next_run_time:
+                    time_diff = (task.next_run_time - now).total_seconds()
+                    if time_diff > 0:
+                        self.stdout.write(f"        - {task.name}: 距下次执行还有 {int(time_diff)} 秒")
+                    else:
+                        self.stdout.write(f"        - {task.name}: 应该立即执行！")
+                else:
+                    self.stdout.write(f"        - {task.name}: 未设置下次执行时间")
+
+            executed_count = 0
+            launched_projects = set()   # R16：本 tick 已发起过压测的项目
+
+            for task in active_tasks:
+                if not task.should_run_now():
+                    continue
+
+                self.stdout.write(f"  [PERF] 执行任务: {task.name}")
+
+                # 先推进 next_run_time 并落库 —— 否则 60s 粒度下会重复触发（R3）
+                task.last_run_time = now
+                task.total_runs += 1
+                task.next_run_time = task.calculate_next_run()
+                task.save(update_fields=[
+                    'last_run_time', 'total_runs', 'next_run_time', 'updated_at',
+                ])
+
+                if task.project_id in launched_projects:
+                    # R16：同一轮里同项目已发起过 —— 第二次必然绕过 R10（run 还是 pending）
+                    task.skipped_runs += 1
+                    task.last_result = {
+                        'status': 'skipped',
+                        'reason': '同一轮调度中该项目已发起过压测（单项目串行，R10）',
+                    }
+                    logger.warning('压测定时任务 %s 跳过：同项目本轮已发起', task.name)
+                    self.stdout.write(self.style.WARNING(f"    ○ 跳过（同项目本轮已发起）"))
+                else:
+                    try:
+                        run = launch_perf_run(
+                            scenario=task.scenario,
+                            environment=task.environment,
+                            # 原样传 None/'' —— 回落逻辑收在 launch_perf_run 内部，
+                            # 避免"调度器回落一次、视图又回落一次"这种双份实现
+                            users=task.users,
+                            spawn_rate=task.spawn_rate,
+                            run_time=task.run_time,
+                            trigger_type='scheduled',
+                            created_by=task.created_by,
+                        )
+                    except PerfLaunchError as exc:
+                        task.skipped_runs += 1
+                        task.last_result = {'status': 'skipped', 'reason': str(exc)}
+                        logger.warning('压测定时任务 %s 跳过：%s', task.name, exc)
+                        self.stdout.write(self.style.WARNING(f"    ○ 跳过: {exc}"))
+                    except Exception as exc:  # noqa: BLE001
+                        task.failed_runs += 1
+                        task.error_message = str(exc)
+                        task.last_result = {'status': 'failed', 'error': str(exc)}
+                        logger.error('压测定时任务 %s 发起失败: %s', task.name, exc, exc_info=True)
+                        self.stdout.write(self.style.ERROR(f"    ✗ 发起失败: {exc}"))
+                    else:
+                        task.successful_runs += 1
+                        task.error_message = ''
+                        task.last_result = {'status': 'launched', 'run_id': run.id}
+                        launched_projects.add(task.project_id)
+                        executed_count += 1
+                        self.stdout.write(self.style.SUCCESS(
+                            f"    ✓ 已发起压测 run #{run.id}"))
+
+                # 单次任务跑完即收尾：否则长期挂 ACTIVE 且 next_run_time=None，语义含糊（R14）
+                if task.trigger_type == PerfScheduledTask.TRIGGER_ONCE:
+                    task.status = PerfScheduledTask.STATUS_COMPLETED
+
+                task.save(update_fields=[
+                    'status', 'skipped_runs', 'successful_runs', 'failed_runs',
+                    'last_result', 'error_message', 'updated_at',
+                ])
+
+            return executed_count
+
+        except Exception as e:
+            logger.error(f"调度性能测试任务时出错: {e}", exc_info=True)
+            self.stdout.write(self.style.ERROR(f"[PERF] 调度失败: {e}"))
             return 0

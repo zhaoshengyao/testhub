@@ -70,6 +70,19 @@
             </div>
           </div>
         </div>
+
+        <div class="test-case-pagination">
+          <el-pagination
+            v-model:current-page="testCasesPage"
+            v-model:page-size="testCasesPageSize"
+            :total="testCasesTotal"
+            :page-sizes="[20, 50, 100]"
+            size="small"
+            layout="total, sizes, prev, pager, next"
+            @current-change="handleTestCasesPageChange"
+            @size-change="handleTestCasesSizeChange"
+          />
+        </div>
       </div>
 
       <!-- 右侧：测试用例详情和步骤编辑 -->
@@ -632,6 +645,9 @@ import api from '@/utils/api'
 const projects = ref([])
 const projectId = ref('')
 const testCases = ref([])
+const testCasesTotal = ref(0)
+const testCasesPage = ref(1)
+const testCasesPageSize = ref(50)
 const selectedTestCase = ref(null)
 const currentSteps = ref([])
 const availableElements = ref([])
@@ -717,15 +733,30 @@ const loadProjects = async () => {
 const loadTestCases = async () => {
   if (!projectId.value) {
     testCases.value = []
+    testCasesTotal.value = 0
     return
   }
 
   try {
-    const response = await getTestCases({ project: projectId.value })
+    const response = await getTestCases({
+      project: projectId.value,
+      page: testCasesPage.value,
+      page_size: testCasesPageSize.value
+    })
     testCases.value = response.data.results || response.data
+    testCasesTotal.value = response.data.count ?? testCases.value.length
   } catch (error) {
     console.error('获取测试用例失败:', error)
   }
+}
+
+const handleTestCasesPageChange = () => {
+  loadTestCases()
+}
+
+const handleTestCasesSizeChange = () => {
+  testCasesPage.value = 1
+  loadTestCases()
 }
 
 const loadElements = async () => {
@@ -735,7 +766,7 @@ const loadElements = async () => {
   }
 
   try {
-    const response = await getElements({ project: projectId.value })
+    const response = await getElements({ project: projectId.value, page_size: 500 })
     availableElements.value = response.data.results || response.data
   } catch (error) {
     console.error('获取元素列表失败:', error)
@@ -746,6 +777,7 @@ const onProjectChange = async () => {
   selectedTestCase.value = null
   currentSteps.value = []
   executionResult.value = null
+  testCasesPage.value = 1
 
   await Promise.all([
     loadTestCases(),
@@ -1489,6 +1521,13 @@ const closeRecordingDialog = () => {
   flex: 1;
   overflow-y: auto;
   padding: 10px;
+}
+
+.test-case-pagination {
+  padding: 8px 10px;
+  border-top: 1px solid #e6e6e6;
+  display: flex;
+  justify-content: center;
 }
 
 .test-case-item {

@@ -24,8 +24,8 @@ export default {
 
   // Dify Configuration
   dify: {
-    title: 'AI Reviewer Configuration',
-    description: 'Configure Dify API to enable AI reviewer functionality',
+    title: 'AI Assistant Configuration',
+    description: 'Configure Dify API to enable AI Assistant functionality',
     apiConfig: 'Dify API Configuration',
     apiUrl: 'API URL',
     apiUrlPlaceholder: 'https://api.dify.ai/v1',
@@ -73,19 +73,19 @@ export default {
     }
   },
 
-  // AI Intelligent Mode Configuration
+  // AI Exploratory Testing Config
   aiMode: {
-    title: 'AI Intelligent Mode',
-    description: 'Configure intelligent mode and model parameters for Browser-use execution',
+    title: 'AI Exploratory Testing Config',
+    description: 'Configure model parameters for AI Exploratory Testing (Browser-use) execution',
     configList: 'Configuration List',
     addConfig: 'Add Config',
     addFirstConfig: 'Add First Config',
-    editConfig: 'Edit AI Intelligent Mode Config',
-    addConfigTitle: 'Add AI Intelligent Mode Config',
-    emptyTitle: 'No AI Intelligent Mode Config',
+    editConfig: 'Edit AI Exploratory Testing Config',
+    addConfigTitle: 'Add AI Exploratory Testing Config',
+    emptyTitle: 'No AI Exploratory Testing Config',
     emptyDescription: 'Please add your AI model configuration to start using intelligent mode',
     configName: 'Config Name',
-    configNamePlaceholder: 'e.g., OpenAI Intelligent Mode',
+    configNamePlaceholder: 'e.g., OpenAI Exploratory Model',
     modelProvider: 'Model Provider',
     selectProvider: 'Select Provider',
     modelName: 'Model Name',
@@ -138,7 +138,7 @@ export default {
 
   // AI Model Configuration (Test Case Generation)
   aiModel: {
-    title: '🤖 AI Test Case Model Config',
+    title: '🤖 Intelligent Test Case Model Config',
     description: 'Configure AI models for test case generation and review',
     configList: 'Model Configuration List',
     addConfig: 'Add Config',

@@ -6,12 +6,14 @@ export default {
     language: 'Language'
   },
   modules: {
-    aiGeneration: 'AI Test Case Generation',
+    aiGeneration: 'Intelligent Test Cases',
     testCaseAndDefects: 'Test Cases & Defects',
     apiTesting: 'API Testing',
     uiAutomation: 'UI Automation Testing',
     appAutomation: 'APP Automation Testing',
-    aiIntelligentMode: 'AI Intelligent Testing',
+    perfTesting: 'Performance Testing',
+    securityTesting: 'Security Testing',
+    aiIntelligentMode: 'AI Exploratory Testing',
     aiAssistant: 'AI Assistant',
     configuration: 'Configuration Center',
     variables: 'Variable Management',
@@ -20,8 +22,8 @@ export default {
   },
   menu: {
     // AI Test Case Generation
-    intelligentCaseGeneration: 'Intelligent Case Generation',
-    aiCaseGeneration: 'AI Case Generation',
+    intelligentCaseGeneration: 'Intelligent Test Cases',
+    aiCaseGeneration: 'Intelligent Test Cases',
     aiGeneratedTestcases: 'AI Generated Test Cases',
     promptConfig: 'Prompt Configuration',
     projectManagement: 'Project Management',
@@ -41,6 +43,17 @@ export default {
     testPlan: 'Test Plan',
     testReport: 'Test Report',
 
+    // Security Testing
+    secScanTasks: 'Scan Tasks',
+    secScanRuns: 'Scan Runs',
+    secScanRunDetail: 'Run Detail',
+    secFindings: 'Findings',
+    secToolHealth: 'Tool Health',
+    secScanTaskCreate: 'New Scan Task',
+    secScanTaskEdit: 'Edit Scan Task',
+    secFindingDetail: 'Finding Detail',
+    secApiRules: 'API Security Rules',
+
     // API Testing
     dashboard: 'Dashboard',
     interfaceManagement: 'Interface Management',
@@ -52,23 +65,23 @@ export default {
 
     // UI Automation
     elementManagement: 'Element Management',
-    caseManagement: 'Case Management',
+    caseManagement: 'Test Cases',
     scriptGeneration: 'Script Generation',
     scriptList: 'Script List',
     suiteManagement: 'Suite Management',
     executionRecords: 'Execution Records',
 
-    // AI Intelligent Mode
-    aiIntelligentTesting: 'AI Intelligent Testing',
-    aiCaseManagement: 'AI Case Management',
+    // AI Exploratory Testing
+    aiIntelligentTesting: 'AI Exploratory Testing',
+    aiCaseManagement: 'AI Exploratory Cases',
     aiExecutionRecords: 'AI Test Reports',
 
     // Configuration Center
-    aiCaseGenerationConfig: 'AI Test Case Config',
-    aiModelConfig: 'Model Config',
+    aiCaseGenerationConfig: 'Intelligent Test Case Config',
+    aiModelConfig: 'Intelligent Test Case Model Config',
     generationConfig: 'Generation Behavior Config',
     uiEnvConfig: 'UI Environment Configuration',
-    aiModeConfig: 'AI Mode Configuration',
+    aiModeConfig: 'AI Exploratory Testing Config',
     difyConfig: 'Dify Configuration',
     variableManagement: 'Variable Management',
     variableGroups: 'Variable Groups',
@@ -85,6 +98,12 @@ export default {
     // Pipeline
     pipelineList: 'AI Pipeline Testing',
     pipelineDetail: 'Pipeline Detail',
+
+    // Performance Testing
+    perfScenarios: 'Load Scenarios',
+    perfExecutions: 'Load Test Runs',
+    perfScheduledTasks: 'Scheduled Load Tests',
+    perfBaselines: 'Performance Baselines',
 
     appEnvConfig: 'APP Environment Config'
   }

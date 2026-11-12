@@ -6,12 +6,14 @@ export default {
     language: '语言切换'
   },
   modules: {
-    aiGeneration: 'AI用例生成',
+    aiGeneration: '智能测试用例',
     testCaseAndDefects: '用例与缺陷管理',
     apiTesting: '接口测试',
     uiAutomation: 'UI自动化测试',
     appAutomation: 'APP自动化测试',
-    aiIntelligentMode: 'AI 智能测试',
+    perfTesting: '性能测试',
+    securityTesting: '安全扫描',
+    aiIntelligentMode: 'AI 探索测试',
     aiAssistant: 'AI助手',
     configuration: '配置中心',
     variables: '全局变量管理',
@@ -19,9 +21,9 @@ export default {
     projects: '项目管理',
   },
   menu: {
-    // AI用例生成
-    intelligentCaseGeneration: '智能用例生成',
-    aiCaseGeneration: 'AI用例生成',
+    // 智能测试用例
+    intelligentCaseGeneration: '智能测试用例',
+    aiCaseGeneration: '智能测试用例',
     aiGeneratedTestcases: 'AI生成用例记录',
     promptConfig: '提示词配置',
     projectManagement: '项目管理',
@@ -41,6 +43,17 @@ export default {
     testPlan: '测试计划',
     testReport: '测试报告',
 
+    // 安全扫描
+    secScanTasks: '扫描任务',
+    secScanRuns: '执行记录',
+    secScanRunDetail: '执行详情',
+    secFindings: '漏洞列表',
+    secToolHealth: '工具健康',
+    secScanTaskCreate: '新建扫描任务',
+    secScanTaskEdit: '编辑扫描任务',
+    secFindingDetail: '漏洞详情',
+    secApiRules: '接口规则库',
+
     // 接口测试
     dashboard: '数据看板',
     interfaceManagement: '接口管理',
@@ -58,19 +71,19 @@ export default {
     suiteManagement: '套件管理',
     executionRecords: '执行记录',
 
-    // AI智能模式
-    aiIntelligentTesting: 'AI 智能测试',
-    aiCaseManagement: 'AI 用例管理',
+    // AI 探索测试
+    aiIntelligentTesting: 'AI 探索测试',
+    aiCaseManagement: 'AI探索用例',
     aiExecutionRecords: 'AI测试报告',
 
     // 配置中心
-    aiCaseGenerationConfig: 'AI用例生成配置',
-    aiModelConfig: '用例模型配置',
+    aiCaseGenerationConfig: '智能测试用例配置',
+    aiModelConfig: '智能测试用例模型配置',
     generationConfig: '生成行为配置',
     uiEnvConfig: 'UI环境配置',
     appEnvConfig: 'APP环境配置',
-    aiModeConfig: 'AI智能模式配置',
-    difyConfig: 'AI评测师配置',
+    aiModeConfig: 'AI 探索测试配置',
+    difyConfig: 'AI助手配置',
     variableManagement: '变量管理',
     variableGroups: '变量组管理',
     notificationConfig: '通知配置',
@@ -86,5 +99,11 @@ export default {
     // 流水线
     pipelineList: 'AI 流水线测试',
     pipelineDetail: '流水线详情',
+
+    // 性能测试
+    perfScenarios: '压测场景',
+    perfExecutions: '压测执行记录',
+    perfScheduledTasks: '压测定时任务',
+    perfBaselines: '性能基线',
   }
 }

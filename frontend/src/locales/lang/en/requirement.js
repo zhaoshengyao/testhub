@@ -208,10 +208,10 @@ export default {
     // Empty State
     noTasks: 'No Tasks',
     noTasksHint: 'No AI generation tasks yet. Go to',
-    noTasksLink: 'AI Generation',
+    noTasksLink: 'Intelligent Test Cases',
     noTasksHint2: 'page to create one!',
     emptyHint: 'No AI generation tasks yet. Go to',
-    aiGeneration: 'AI Generation',
+    aiGeneration: 'Intelligent Test Cases',
     createTask: 'page to create one!',
 
     // Loading
@@ -608,12 +608,47 @@ export default {
 
     // Excel Export
     excelSheetName: 'Test Cases',
-    excelFileName: 'TestCases_{taskId}_{date}.xlsx'
+    excelFileName: 'TestCases_{taskId}_{date}.xlsx',
+
+    // XMind Export
+    exportXMindBtn: '🧠 Export XMind',
+    exportingXMind: '🧠 Exporting...',
+    exportXMindFailed: 'Export XMind failed',
+    xmindFileName: 'TestCases_{taskId}_{date}.xmind',
+
+    // Markdown Export
+    exportMarkdownBtn: '📝 Export Markdown',
+    exportingMarkdown: '📝 Exporting...',
+    exportMarkdownFailed: 'Export Markdown failed',
+    markdownFileName: 'TestCases_{taskId}_{date}.md',
+
+    // Review Score Card
+    scoreTitle: 'Review Quality Scores',
+    scoreOverall: 'Overall',
+    scoreFunctionalCoverage: 'Functional Coverage',
+    scoreLogicRigor: 'Logic Rigor',
+    scoreExecutability: 'Executability',
+    scoreExceptionCoverage: 'Exception Coverage',
+    scoreRedundancyControl: 'Redundancy Control',
+    scoreNotExtracted: 'Scores not generated yet (skipped at completion to save gateway load)',
+    scoreExtractBtn: 'Generate Scores',
+    scoreExtracting: 'Generating scores...',
+    scoreExtractSuccess: 'Scores generated',
+    scoreExtractFailed: 'Failed to generate scores (retry available)',
+
+    // Change Log Card
+    changeTitle: 'Test Case Changes',
+    changeAdded: 'Added',
+    changeRemoved: 'Removed',
+    changeModified: 'Modified',
+    changeNone: 'No changes between draft and final',
+    changeGenerated: 'Draft count',
+    changeFinal: 'Final count'
   },
 
   // Configuration Guide Modal
   configGuide: {
-    title: 'Get Started with AI Test Case Generation',
+    title: 'Get Started with Intelligent Test Cases',
     subtitle: 'Please complete the following configurations before use:',
     // Configuration Groups
     modelConfig: 'Model Configuration',

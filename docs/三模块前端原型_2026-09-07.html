@@ -1,0 +1,992 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-page-node-id="MHWnN8CjC2mj0f5tpHwhsX">
+<head data-page-node-id="uLzHqImzj9oDJyPpDQWoIh">
+<meta charset="UTF-8" data-page-node-id="pQY4UYWHDHmnID7Yq1Ze2J">
+<meta name="viewport" content="width=device-width, initial-scale=1.0" data-page-node-id="Jg3n7gRwFfZi9pOhvpwBJa">
+<title>TestHub 三模块前端原型 · 2026-09-07</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; }
+body {
+  background-color: #f5f5f5;
+  font-size: 14px;
+  font-family: "Helvetica Neue", Helvetica, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Arial, sans-serif;
+  color: #606266;
+}
+.app { display: flex; height: 100vh; overflow: hidden; }
+
+/* ---------- 侧边栏：对齐 src/layout/index.vue（240px / #001529） ---------- */
+.sidebar { width: 240px; background: #001529; flex-shrink: 0; display: flex; flex-direction: column; }
+.logo { height: 60px; display: flex; align-items: center; padding: 0 20px; color: #fff; font-size: 18px; font-weight: 500; letter-spacing: .5px; }
+.logo-dot { width: 22px; height: 22px; border-radius: 5px; background: #409eff; margin-right: 10px; display: flex; align-items: center; justify-content: center; font-size: 13px; }
+.menu { flex: 1; overflow-y: auto; padding-bottom: 20px; }
+.menu-group-title { padding: 14px 20px 6px; font-size: 12px; color: #6b7b8c; letter-spacing: .5px; }
+.menu-item {
+  padding: 0 20px; height: 44px; display: flex; align-items: center; gap: 10px;
+  color: #a6adb4; cursor: pointer; font-size: 14px; border-left: 3px solid transparent; transition: all .2s;
+}
+.menu-item:hover { color: #fff; background: #000c17; }
+.menu-item.active { color: #fff; background: #409eff; border-left-color: #fff; }
+.menu-item .mi-icon { width: 16px; height: 16px; opacity: .9; }
+.badge-new { margin-left: auto; background: #f56c6c; color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 8px; }
+
+/* ---------- 主区 ---------- */
+.main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.topbar {
+  height: 60px; background: #fff; border-bottom: 1px solid #e6e6e6;
+  display: flex; align-items: center; padding: 0 24px; gap: 12px; flex-shrink: 0;
+}
+.crumb { color: #909399; font-size: 13px; }
+.crumb b { color: #303133; font-weight: 500; }
+.topbar .spacer { flex: 1; }
+.avatar { width: 32px; height: 32px; border-radius: 50%; background: #409eff; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 13px; }
+
+.content { flex: 1; overflow-y: auto; padding: 20px; }
+.page { display: none; }
+.page.active { display: block; }
+
+/* ---------- 对齐 src/assets/css/global.scss ---------- */
+.page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 10px; }
+.page-title { font-size: 24px; font-weight: 600; color: #303133; }
+
+/* 模块内导航栏：进入某模块后，其下属页面在此切换（执行详情等内页只在此出现，不占首页入口） */
+.mod-nav {
+  display: flex; align-items: center; gap: 4px; margin: -4px 0 20px;
+  border-bottom: 1px solid #ebeef5;
+}
+.mod-nav .mn-back {
+  display: inline-flex; align-items: center; gap: 4px; color: #909399; font-size: 13px;
+  padding: 0 14px 10px 0; margin-right: 6px; border-right: 1px solid #ebeef5; cursor: pointer;
+}
+.mod-nav .mn-back:hover { color: #409eff; }
+.mod-nav .mn-item {
+  padding: 0 4px 10px; margin-bottom: -1px; font-size: 14px; color: #606266; cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+.mod-nav .mn-item + .mn-item { margin-left: 20px; }
+.mod-nav .mn-item:hover { color: #409eff; }
+.mod-nav .mn-item.active { color: #409eff; font-weight: 500; border-bottom-color: #409eff; }
+.mod-nav .mn-tag {
+  font-size: 11px; color: #fff; background: #409eff; border-radius: 10px;
+  padding: 1px 6px; margin-left: 6px; vertical-align: 1px;
+}
+.mod-nav .mn-spacer { flex: 1; }
+.mod-nav .mn-hint { font-size: 12px; color: #c0c4cc; padding-bottom: 10px; }
+.card { background: #fff; border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+.card-title { font-size: 16px; font-weight: 500; color: #303133; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; }
+
+/* ---------- 按钮 ---------- */
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 8px 15px; border-radius: 4px;
+  font-size: 14px; cursor: pointer; border: 1px solid #dcdfe6; background: #fff; color: #606266; transition: all .2s;
+}
+.btn:hover { color: #409eff; border-color: #c6e2ff; background: #ecf5ff; }
+.btn-primary { background: #409eff; border-color: #409eff; color: #fff; }
+.btn-primary:hover { background: #66b1ff; border-color: #66b1ff; color: #fff; }
+.btn-danger { background: #f56c6c; border-color: #f56c6c; color: #fff; }
+.btn-danger:hover { background: #f78989; border-color: #f78989; color: #fff; }
+.btn-success { background: #67c23a; border-color: #67c23a; color: #fff; }
+.btn-success:hover { background: #85ce61; border-color: #85ce61; color: #fff; }
+.btn-sm { padding: 5px 11px; font-size: 12px; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* ---------- 表格：仿 el-table ---------- */
+.tbl { width: 100%; border-collapse: collapse; font-size: 14px; border: 1px solid #ebeef5; border-radius: 4px; overflow: hidden; }
+.tbl th { background: #fafafa; color: #909399; font-weight: 500; text-align: left; padding: 11px 12px; border-bottom: 1px solid #ebeef5; white-space: nowrap; }
+.tbl td { padding: 11px 12px; border-bottom: 1px solid #ebeef5; color: #606266; }
+.tbl tbody tr:hover td { background: #f5f7fa; }
+.tbl tbody tr:last-child td { border-bottom: none; }
+.tbl .num { font-variant-numeric: tabular-nums; }
+.link { color: #409eff; cursor: pointer; }
+.link:hover { text-decoration: underline; }
+
+/* ---------- 标签：仿 el-tag ---------- */
+.tag { display: inline-block; padding: 1px 8px; border-radius: 3px; font-size: 12px; border: 1px solid; line-height: 20px; }
+.tag-success { background: #f0f9eb; border-color: #e1f3d8; color: #67c23a; }
+.tag-warning { background: #fdf6ec; border-color: #faecd8; color: #e6a23c; }
+.tag-danger  { background: #fef0f0; border-color: #fde2e2; color: #f56c6c; }
+.tag-info    { background: #f4f4f5; border-color: #e9e9eb; color: #909399; }
+.tag-primary { background: #ecf5ff; border-color: #d9ecff; color: #409eff; }
+.tag-critical{ background: #8b0000; border-color: #8b0000; color: #fff; }
+
+/* ---------- 首页卡片网格：对齐 Home.vue .nav-card ---------- */
+.card-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 20px; }
+.nav-card {
+  background: rgba(255,255,255,.9); border-radius: 16px; padding: 48px 24px; cursor: pointer;
+  transition: all .3s ease; box-shadow: 0 4px 6px rgba(0,0,0,.05);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  height: 280px; min-width: 0; text-align: center; position: relative;
+}
+.nav-card:hover { transform: translateY(-4px); box-shadow: 0 8px 20px rgba(0,0,0,.1); }
+.nav-card:hover .card-icon { transform: scale(1.1); }
+.nav-card h3 { font-size: 17px; font-weight: 500; color: #303133; margin: 12px 0 8px; }
+.nav-card p { font-size: 13px; color: #909399; line-height: 1.6; margin: 0; }
+.card-icon {
+  width: 96px; height: 96px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  transition: transform .3s ease;
+}
+.card-icon svg { width: 44px; height: 44px; }
+.nav-card.is-new { border: 2px dashed #409eff; }
+.nav-card.is-new::after {
+  content: "新增"; position: absolute; top: 14px; right: 14px; background: #409eff; color: #fff;
+  font-size: 11px; padding: 2px 8px; border-radius: 10px;
+}
+.hero { text-align: center; margin-bottom: 30px; }
+.hero h1 { font-size: 2.4rem; color: #303133; margin: 0 0 8px; font-weight: 500; }
+.hero p { color: #909399; font-size: 1rem; margin: 0; }
+
+/* 图标配色（沿用 Home.vue 浅底深字范式，三模块取未占用的色系） */
+.i-ai { background: #e8f4ff; color: #409eff; }
+.i-tc { background: #f6ffed; color: #52c41a; }
+.i-api { background: #f0f9eb; color: #67c23a; }
+.i-ui { background: #fdf6ec; color: #e6a23c; }
+.i-app { background: #fef0f0; color: #f56c6c; }
+.i-mock { background: #f4f4f5; color: #909399; }
+.i-data { background: #e8f4ff; color: #1890ff; }
+.i-cfg { background: #fdf6ec; color: #d48806; }
+.i-perf { background: #f9f0ff; color: #722ed1; }
+.i-sec { background: #fef0f0; color: #f56c6c; }
+.i-mqtt { background: #e6fffb; color: #13c2c2; }
+.i-assistant { background: #fff7e6; color: #fa8c16; }
+.i-intelligent { background: #f0f5ff; color: #2f54eb; }
+
+/* ---------- 指标卡 ---------- */
+.metrics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; margin-bottom: 20px; }
+.metric { background: #fff; border-radius: 8px; padding: 18px 20px; }
+.metric .label { font-size: 13px; color: #909399; margin-bottom: 8px; }
+.metric .value { font-size: 26px; font-weight: 500; color: #303133; font-variant-numeric: tabular-nums; }
+.metric .unit { font-size: 13px; color: #909399; margin-left: 4px; font-weight: 400; }
+.metric .sub { font-size: 12px; color: #c0c4cc; margin-top: 6px; }
+
+/* ---------- 图表 ---------- */
+.chart-wrap { background: #fff; border-radius: 8px; padding: 20px; }
+.chart-legend { display: flex; gap: 20px; margin-bottom: 12px; font-size: 13px; }
+.chart-legend span { display: flex; align-items: center; gap: 6px; color: #606266; }
+.chart-legend i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+
+/* ---------- 日志面板（S0 统一组件 TaskLogPanel） ---------- */
+.log-panel { background: #1e1e1e; border-radius: 8px; padding: 14px 16px; font-family: Consolas, Monaco, monospace; font-size: 12.5px; line-height: 1.75; height: 220px; overflow-y: auto; color: #d4d4d4; }
+.log-panel .ts { color: #6a9955; }
+.log-panel .lv-info { color: #569cd6; }
+.log-panel .lv-warn { color: #dcdcaa; }
+.log-panel .lv-err  { color: #f48771; }
+.log-panel .lv-ok   { color: #4ec9b0; }
+
+/* ---------- 提示条 ---------- */
+.alert { border-radius: 4px; padding: 12px 16px; margin-bottom: 20px; display: flex; gap: 10px; font-size: 13px; line-height: 1.7; }
+.alert-warning { background: #fdf6ec; border: 1px solid #faecd8; color: #e6a23c; }
+.alert-danger { background: #fef0f0; border: 1px solid #fde2e2; color: #f56c6c; }
+.alert-info { background: #ecf5ff; border: 1px solid #d9ecff; color: #409eff; }
+.alert b { color: inherit; }
+
+/* ---------- 表单 ---------- */
+.form-row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 16px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field label { font-size: 13px; color: #909399; }
+.input, .select {
+  height: 34px; border: 1px solid #dcdfe6; border-radius: 4px; padding: 0 11px; font-size: 14px;
+  color: #606266; min-width: 180px; background: #fff; font-family: inherit;
+}
+.input:focus, .select:focus { outline: none; border-color: #409eff; }
+
+/* ---------- 进度 ---------- */
+.progress { height: 8px; background: #ebeef5; border-radius: 4px; overflow: hidden; }
+.progress-bar { height: 100%; background: #409eff; transition: width .4s ease; }
+.progress-bar.ok { background: #67c23a; }
+
+/* ---------- MQTT 调试台 ---------- */
+.console { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.msg-list { height: 300px; overflow-y: auto; border: 1px solid #ebeef5; border-radius: 4px; }
+.msg-item { padding: 8px 12px; border-bottom: 1px solid #f5f5f5; font-size: 13px; display: flex; gap: 10px; align-items: baseline; }
+.msg-item:last-child { border-bottom: none; }
+.msg-item .dir { font-size: 11px; padding: 1px 6px; border-radius: 3px; flex-shrink: 0; }
+.dir-in { background: #f0f9eb; color: #67c23a; }
+.dir-out { background: #ecf5ff; color: #409eff; }
+.msg-item .topic { color: #722ed1; font-family: Consolas, monospace; font-size: 12.5px; flex-shrink: 0; }
+.msg-item .payload { color: #909399; font-family: Consolas, monospace; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-item .qos { margin-left: auto; color: #c0c4cc; font-size: 11px; flex-shrink: 0; }
+.status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.dot-on { background: #67c23a; }
+.dot-off { background: #c0c4cc; }
+
+/* 严重度分布条 */
+.sev-bar { display: flex; height: 28px; border-radius: 4px; overflow: hidden; margin: 10px 0 6px; }
+.sev-bar div { display: flex; align-items: center; justify-content: center; color: #fff; font-size: 12px; }
+.sev-legend { display: flex; gap: 18px; font-size: 12px; color: #909399; flex-wrap: wrap; }
+.sev-legend span { display: flex; align-items: center; gap: 6px; }
+.sev-legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+.tabs { display: flex; border-bottom: 2px solid #e4e7ed; gap: 28px; margin-bottom: 20px; }
+.tab { padding: 0 0 12px; cursor: pointer; color: #606266; font-size: 14px; border-bottom: 2px solid transparent; margin-bottom: -2px; }
+.tab.active { color: #409eff; border-bottom-color: #409eff; }
+
+.hint { font-size: 12px; color: #c0c4cc; margin-top: 8px; line-height: 1.6; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+code { background: #f5f7fa; padding: 1px 5px; border-radius: 3px; font-family: Consolas, monospace; font-size: 12.5px; color: #e96900; }
+</style>
+</head>
+<body data-page-node-id="4qIJEDIhSN8PYf0hwTXLtB">
+
+<svg style="display:none" data-page-node-id="N4IfxOmQMzJOPGkEnIGTmq">
+  <symbol id="ic-perf" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="SIr7NJfzpZHOxEijmCuJbZ"><path d="M3 17l5-6 4 4 5-8 4 5" data-page-node-id="EN6e80uZxGNfFsQ0fPNwLn"/></symbol>
+  <symbol id="ic-sec" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="tkUiCpBKqmFf4FJTgF7Z3U"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" data-page-node-id="Rd3B7nI38D1SmcWfDElYBh"/></symbol>
+  <symbol id="ic-mqtt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="T8HLZaHOPyGIK1HmsU1kqW"><circle cx="12" cy="12" r="2" data-page-node-id="xSTPbLnFLQn0Qkxy80jLFf"/><path d="M7.5 7.5a6.4 6.4 0 010 9M16.5 7.5a6.4 6.4 0 010 9M4.2 4.2a11 11 0 000 15.6M19.8 4.2a11 11 0 010 15.6" data-page-node-id="2OAumaAAGyw7sws4KNbHBy"/></symbol>
+  <symbol id="ic-ai" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="oglDZHJzaYNCCVcVLqT6U1"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8" data-page-node-id="iuF57G8oF3JRHeGeQiRRFm"/></symbol>
+  <symbol id="ic-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="ReS0D9y1yGArA2gUiUeSbV"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" data-page-node-id="v1N1iRW2DguYcB1FKLaghP"/></symbol>
+  <symbol id="ic-api" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="rgsuoxJKC8v5u6Gj3Rs7mv"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.5 1.5" data-page-node-id="UOZJoRZVu0KWgsdgylA7e8"/><path d="M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7L12 19" data-page-node-id="jBosZ6xYvz8zWqUwlJJfzM"/></symbol>
+  <symbol id="ic-ui" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="Hkyl6xon5EyZRjij7IgTmQ"><rect x="3" y="4" width="18" height="14" rx="2" data-page-node-id="QN3lgKabZYqk1IkFaWZJx3"/><path d="M8 21h8M12 18v3" data-page-node-id="wJECBXmEJbaN6WD1nkhkRC"/></symbol>
+  <symbol id="ic-app" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="OPukCuSfHR0KLFxY8zwFAJ"><rect x="6" y="2" width="12" height="20" rx="2" data-page-node-id="LAxlBkqrGYdud30H6Hb8AK"/><path d="M11 18h2" data-page-node-id="7PKCMjd8BOKXDSARNCy3LB"/></symbol>
+  <symbol id="ic-mock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="jyaFq3Nhu47UOtE7YCOdCE"><rect x="2" y="4" width="20" height="8" rx="2" data-page-node-id="wP0nfiL2KxRSFLoZrGxhlk"/><rect x="2" y="14" width="20" height="6" rx="2" data-page-node-id="50p9UAd0BD7Tfo5XzZ59gD"/><path d="M6 8h.01M6 17h.01" data-page-node-id="TqY71WDyAgP5id1Wqf8QEY"/></symbol>
+  <symbol id="ic-data" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="4louqDsat3quUgw1tkqoTp"><ellipse cx="12" cy="6" rx="8" ry="3" data-page-node-id="IDAwIvDQNgfkEMUqXNBbgY"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6" data-page-node-id="ixwOtSBz0kG3vid78Nxlty"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" data-page-node-id="qDHSz1YFFlNlDKdhZjgPdA"/></symbol>
+  <symbol id="ic-cfg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="pV9GFYgiBosNKRwFmACiOL"><circle cx="12" cy="12" r="3" data-page-node-id="COmSuLffWQEbYziOtY90AA"/><path d="M19.4 15a1.6 1.6 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.6 1.6 0 00-2.7 1.1V21a2 2 0 11-4 0v-.1A1.6 1.6 0 007.9 19.4l-.1.1a2 2 0 11-2.8-2.8l.1-.1A1.6 1.6 0 003.4 14H3a2 2 0 010-4h.1A1.6 1.6 0 004.6 7.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.6 1.6 0 001.8.3H10a1.6 1.6 0 001-1.5V3a2 2 0 014 0v.1a1.6 1.6 0 001 1.5 1.6 1.6 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.6 1.6 0 00-.3 1.8V10a1.6 1.6 0 001.5 1H21a2 2 0 010 4h-.1a1.6 1.6 0 00-1.5 1z" data-page-node-id="eEmBwWwiMiWVGQCXRUXE8P"/></symbol>
+  <symbol id="ic-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="mOpPB99IwtuGiYxDtmuutF"><path d="M12 3l9 16H3z" data-page-node-id="xx7Jq38iK7qpketlBcVxfi"/><path d="M12 9v4M12 17h.01" data-page-node-id="pgH212e4fzEDUU2H4VEQIz"/></symbol>
+  <symbol id="ic-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="XDY0G6YNRLZyk8XDyxCTDV"><circle cx="12" cy="12" r="9" data-page-node-id="yhu6Pphrva2jr6m9i7KHCd"/><path d="M12 11v5M12 8h.01" data-page-node-id="hjA5Gcm2NineBM3syEqsHn"/></symbol>
+  <symbol id="ic-intelligent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="Uv98aC7pmoXGD4rHT3Pznk"><path d="M12 2a7 7 0 017 7c0 2-1 3.5-2 4.5V16a2 2 0 01-2 2H9a2 2 0 01-2-2v-2.5C6 12.5 5 11 5 9a7 7 0 017-7z" data-page-node-id="CZC9WCLtJHJJ1RDGSlHylR"/><path d="M9 21h6" data-page-node-id="FDFGCtEHZRCr7BKuoX4Gy2"/></symbol>
+  <symbol id="ic-assistant" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" data-page-node-id="twJMfsyVzycdc7vFssC1PN"><path d="M21 11.5a8.4 8.4 0 01-9 8.4 9.5 9.5 0 01-3.5-.7L3 21l1.9-5A8.1 8.1 0 013 11.5 8.4 8.4 0 0112 3a8.4 8.4 0 019 8.5z" data-page-node-id="lzO8JFCHWUBjnDgEybfoWO"/></symbol>
+</svg>
+
+<div class="app" data-page-node-id="NAh8Fxi7BmwlHD00fFpvx3">
+
+  <aside class="sidebar" data-page-node-id="Ahqm4upDwhKxCLzSF1U8cc">
+    <div class="logo" data-page-node-id="XsyRAe1zx4YVvHIBg5xn4K"><span class="logo-dot" data-page-node-id="IABFbWH8fT62oSSzGGtK77">T</span>TestHub</div>
+    <div class="menu" data-page-node-id="jFaBTviNWNQkFptMB7Y8Aj">
+      <div class="menu-group-title" data-page-node-id="E9cuObJBbPzL1pPspXceBR">首页</div>
+      <div class="menu-item active" data-page="home" data-page-node-id="JOxGUlHLpGIihLhDbXOwXq"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="7Eh9bARGg5d2F04osZwwNr"><use href="#ic-list" data-page-node-id="yyDeFATuATubp2RejgaBng"/></svg>工作台</div>
+
+      <div class="menu-group-title" data-page-node-id="T9ztMIbusLeYpOAqvHzHnZ">性能测试</div>
+      <div class="menu-item" data-page="perf-list" data-page-node-id="33wehjDNURcaU6MfrlSgL4"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="is49g0pdZ5DVGZmdw22oHA"><use href="#ic-perf" data-page-node-id="oHah9DlyOH4nbCR08VrOgy"/></svg>压测场景<span class="badge-new" data-page-node-id="Ja0AFZkHBW2Bxe9k7YGvwK">新</span></div>
+      <div class="menu-item" data-page="perf-run" data-page-node-id="9biIXy6qR6vguocmYZGDD5"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="1D6kGwTa0b0b9JTgwzZhSt"><use href="#ic-perf" data-page-node-id="KjBSvttgxbOQdp5SWjzoxd"/></svg>执行详情<span class="badge-new" data-page-node-id="iW2bqhjTBOQTV9wUodFG00">新</span></div>
+
+      <div class="menu-group-title" data-page-node-id="7DlFrGMzYizVRuQhheGm01">安全扫描</div>
+      <div class="menu-item" data-page="sec-list" data-page-node-id="TWlAucvmlfBsZFDUGMdEVj"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="q9NaXVCCRFLoZvzqO4HxVO"><use href="#ic-sec" data-page-node-id="G3Bz2d7mxsZzbV2vGPbzQ8"/></svg>扫描任务<span class="badge-new" data-page-node-id="3EFXlIEo59PURstfTQRdKb">新</span></div>
+      <div class="menu-item" data-page="sec-result" data-page-node-id="NRDSeLH4zFaHNNy3JYclfQ"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="kCg3bfWfvS2TmiyREILsDv"><use href="#ic-sec" data-page-node-id="cFacXYwGtTEE4Hz3JkFCtp"/></svg>扫描结果<span class="badge-new" data-page-node-id="Gb1QAeBYTuyDWqvJ5XZDUZ">新</span></div>
+
+      <div class="menu-group-title" data-page-node-id="QOCKtG9yTc9nqUFQLvCQFj">MQTT 测试</div>
+      <div class="menu-item" data-page="mqtt-broker" data-page-node-id="kG9t9YTrS5OGXlN3AMWK6O"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="zpSfRcCoFBsGEhdtdLJYY8"><use href="#ic-mqtt" data-page-node-id="THow1nfeDCwqZte0rWCoA5"/></svg>连接配置<span class="badge-new" data-page-node-id="qn67WCNZ1d6jSoI5XYVimJ">新</span></div>
+      <div class="menu-item" data-page="mqtt-console" data-page-node-id="3xDrWWEtbNsBGevpLp0oGP"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="FEYTFN9jjpTEGTfx9iBAhu"><use href="#ic-mqtt" data-page-node-id="inXRQFllHHXJP9XxLKZvyH"/></svg>调试台<span class="badge-new" data-page-node-id="4CNGHTfYgscJsszsnNlva7">新</span></div>
+
+      <div class="menu-group-title" data-page-node-id="AEhIjYOs1auSbBd6cwKk0x">既有模块</div>
+      <div class="menu-item" data-page-node-id="cKqf28atDoLU3Ewx8RLJk4"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="CCrWG0BmXgoBP1JllYz0Vv"><use href="#ic-ai" data-page-node-id="D3eKbstvERV2fQFXpt1pjF"/></svg>AI 用例生成</div>
+      <div class="menu-item" data-page-node-id="1OmFNEaAo4XbsZYsB4GlYK"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="QbtfyA5Ihefa1c0nl1vgnx"><use href="#ic-list" data-page-node-id="Y0dRR2aFrAmQ0SfPzgMpPK"/></svg>用例与缺陷</div>
+      <div class="menu-item" data-page-node-id="yp5V0xnsiN4nsarTu7xer4"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="hKA2eUOP2EA637QMKaNiNr"><use href="#ic-api" data-page-node-id="2CzF7OezruDcdzCEXUj4xS"/></svg>接口测试</div>
+      <div class="menu-item" data-page-node-id="7SXMDDHf3E3RNCLPkw1u4G"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="QOJVCK9Fy7ICJ3erkGILdP"><use href="#ic-ui" data-page-node-id="pFzqaNxcWCIkbMYAAxIexj"/></svg>UI 自动化</div>
+      <div class="menu-item" data-page-node-id="k0hv2F0TWWb04dTjthYiCm"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="aqcMpOM4MJ6BdQ8keu0vT2"><use href="#ic-app" data-page-node-id="q5wGHr9Oq0H2EdGQY75zCO"/></svg>APP 自动化</div>
+      <div class="menu-item" data-page-node-id="mRBXCDpShngC8fIxq5ecZr"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="TPc6KQKTq6iBh4BldQujG4"><use href="#ic-mock" data-page-node-id="UF1RZ1u6zP3LfVNwldteMQ"/></svg>Mock 服务</div>
+      <div class="menu-item" data-page-node-id="sKGQ8KWK0agw0EHkuBrSE9"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="i2cazDbrKDTw1i1pboAXkX"><use href="#ic-data" data-page-node-id="PUXKDpKHZbwEBAXfF8Hl3C"/></svg>数据工厂</div>
+      <div class="menu-item" data-page-node-id="2Cs2FU9KmoJZuIEjrsgCdX"><svg class="mi-icon" viewBox="0 0 24 24" data-page-node-id="vl3qE9H1CXexySCYkmrekx"><use href="#ic-cfg" data-page-node-id="KcYeQWhigxlMPZocWvRWMa"/></svg>配置中心</div>
+    </div>
+  </aside>
+
+  <div class="main" data-page-node-id="8EvsknHFmPaeK9vLHcaycS">
+    <div class="topbar" data-page-node-id="KO8qWmbi74dQr6HCaWER26">
+      <span class="crumb" id="crumb" data-page-node-id="K802iPRFeN0mgD7AzxYh62">首页 / <b data-page-node-id="tn3AdZBZMXpCxb3bP7O13p">工作台</b></span>
+      <span class="spacer" data-page-node-id="PHix3aX4gGF7J371963dLt"></span>
+      <div class="avatar" data-page-node-id="s1TSOQOUpEaTJ3TFMRsrEe">测</div>
+    </div>
+
+    <div class="content" data-page-node-id="EqBxF7ZCEbZQ8BQ7cnBR3B">
+
+      <!-- ============ 1. 工作台 ============ -->
+      <section class="page active" id="home" data-page-node-id="gOeggkTbj4DqbJlgtewx7s">
+        <div class="hero" data-page-node-id="A42bdAmORKXntUQZ6FHGXN">
+          <h1 data-page-node-id="dMd1T9b7mcXy3Su2zhFcva">TestHub 智能测试平台</h1>
+          <p data-page-node-id="4strySu3BwyclyAmpLu2of">三模块原型 · 性能 / 安全扫描 / MQTT 物联网测试</p>
+        </div>
+        <div class="card-grid" data-page-node-id="Z8ET3gFCeEEv8idckA8pBF">
+          <div class="nav-card" data-goto="perf-list" data-page-node-id="Hj8Ak1TWJUvFvIgMADQOn0">
+            <div class="card-icon i-perf" data-page-node-id="uX7pDOA2fYbo5cicODiqMI"><svg data-page-node-id="6OPpKbJq8BE1wu07OZ05op"><use href="#ic-perf" data-page-node-id="8VzmuCWO3OGcmwMealkTey"/></svg></div>
+            <h3 data-page-node-id="DDaHoQ11qDbJBjHC7NF8Eb">性能测试</h3><p data-page-node-id="FuxifZmseqDFJoPXrBp6sX">Locust 驱动，实时曲线<br data-page-node-id="e2mxVriyDyhFEF65a5S3Q5">与 HTML/CSV 报告</p>
+          </div>
+          <div class="nav-card is-new" data-goto="sec-list" data-page-node-id="E0cAeoql2FKaH6uzDVAkrd">
+            <div class="card-icon i-sec" data-page-node-id="mhv9lLLp8xKQKaDKCxfq7m"><svg data-page-node-id="Q1wkKk46seUbaiD6cGBPXA"><use href="#ic-sec" data-page-node-id="sHZWDR605s6F89rbsEFbWR"/></svg></div>
+            <h3 data-page-node-id="WQ1vtFHijJpaHDKKfSZyui">安全扫描</h3><p data-page-node-id="a5PXCNhnGXjxEzukMUqLFM">SAST + SCA + 接口安全<br data-page-node-id="9NikoGoCjGpfRIZhEE6hTK">自研变体检测</p>
+          </div>
+          <div class="nav-card is-new" data-goto="mqtt-broker" data-page-node-id="5QLWDkAA6rshfr2aW4GD7B">
+            <div class="card-icon i-mqtt" data-page-node-id="zdFPXsyE02CocEEnSbyZjK"><svg data-page-node-id="wv3sc5STmvkNSV3fhYk0mG"><use href="#ic-mqtt" data-page-node-id="VSrk0NsatiW2FQg1Rb5PTO"/></svg></div>
+            <h3 data-page-node-id="E21JmTfXg2gWDNKuC7nVxv">MQTT 测试</h3><p data-page-node-id="pJV1n7D0pt0NuBE7azsWYV">发布订阅断言<br data-page-node-id="99FKGo4AimEHvhojC9TS4M">实时消息流调试</p>
+          </div>
+
+          <div class="nav-card" data-page-node-id="vk88jlnlPhcYEofOoPC01W">
+            <div class="card-icon i-ai" data-page-node-id="TzYSNAPLXFDVoz9QzxoB4J"><svg data-page-node-id="vqTHZn2AGr3cmibrwVwFla"><use href="#ic-ai" data-page-node-id="fJfWxJvdPnVE1iHobSYRNK"/></svg></div>
+            <h3 data-page-node-id="ZcUlk3wVzhRV8frzgtI3zE">AI 用例生成</h3><p data-page-node-id="0gsTQ6quDiDC5TU1QwCDL1">需求分析自动生成<br data-page-node-id="xDxHuhIpCdvpXF2AU0NBA7">功能与 UI 用例</p>
+          </div>
+          <div class="nav-card" data-page-node-id="J01klyD7Zghl6TkSOspEAu">
+            <div class="card-icon i-intelligent" data-page-node-id="xvCj0jz2yGw3Ss4JaAkZMT"><svg data-page-node-id="6WJRTSmZnaDkNCszIPDZAz"><use href="#ic-intelligent" data-page-node-id="fDyGvOOZ0WVC7ioziHECSu"/></svg></div>
+            <h3 data-page-node-id="Xv4BFF1TQ8GslLzSB4PpGz">AI 智能测试</h3><p data-page-node-id="aQWmROdAyZmGQKW8yYZeyH">浏览器自主探索<br data-page-node-id="pazolrUxDX2cgDp70Qunmy">端到端场景验证</p>
+          </div>
+          <div class="nav-card" data-page-node-id="YuXo4sN2v8nIZ04fJfnhm8">
+            <div class="card-icon i-assistant" data-page-node-id="BjUxOjdLBLN5X4VPSAR3G2"><svg data-page-node-id="KblJyyttBSAPZJoYIn2JkT"><use href="#ic-assistant" data-page-node-id="tdqzCM1aymJQ66QmYgNgUq"/></svg></div>
+            <h3 data-page-node-id="XD5zlPAMQsCX8OZ28gABdN">AI 评测</h3><p data-page-node-id="RNylJ49ETgjRof9VbYhq2G">用例质量评审<br data-page-node-id="vvlxjI9gAudKeqXoWmlPDb">多维度打分</p>
+          </div>
+          <div class="nav-card" data-page-node-id="QdQt7WpvhaSLksC9BhQOIS">
+            <div class="card-icon i-tc" data-page-node-id="wRQXBgLSmOgLdIbBo39K1a"><svg data-page-node-id="10ZB1huGJ4k3KmCz1p4CCM"><use href="#ic-list" data-page-node-id="TIYXrVo7mmfRgIgE19Uv2b"/></svg></div>
+            <h3 data-page-node-id="qjZS8hCMz8uwWr7IECC0Ab">用例与缺陷</h3><p data-page-node-id="luyHWAEFlR3TLgM5zomhBu">测试用例管理<br data-page-node-id="UBdRKC97LzKAr5ux1qa6k0">缺陷跟踪闭环</p>
+          </div>
+          <div class="nav-card" data-page-node-id="yaxJi0oRcd4JS5W2JeTY2I">
+            <div class="card-icon i-cfg" data-page-node-id="g9cq2f3bGVhmsKFaJlOpUz"><svg data-page-node-id="Knn95u4LWXTHsR4y8LN0Id"><use href="#ic-cfg" data-page-node-id="iMl9peTj1l5EXsuX3t37mR"/></svg></div>
+            <h3 data-page-node-id="9Az4xQ1zywhbtFzOeHQHgi">配置中心</h3><p data-page-node-id="C20P4B7LT3viRbdgUHBAoX">项目管理与<br data-page-node-id="7wPDZrIAtKRVzkLgtPsDKB">环境参数配置</p>
+          </div>
+
+          <div class="nav-card" data-page-node-id="WoPlpzzCmiB5uyL14PCNCm">
+            <div class="card-icon i-api" data-page-node-id="WYWkdcRD6XFinqQuzENGSC"><svg data-page-node-id="3XyfvBtNSPzqE6SVc3ZvvL"><use href="#ic-api" data-page-node-id="FlI987WXjE3krMzxMOan7D"/></svg></div>
+            <h3 data-page-node-id="OsaGasaCHfRSODIQMjwpiE">接口测试</h3><p data-page-node-id="YMOTrf2exAW4oykFCduLoy">接口管理与<br data-page-node-id="Uaev2vPT9qTrRRR5xMC3y1">自动化集合执行</p>
+          </div>
+          <div class="nav-card" data-page-node-id="pLvbXR28t7o7yE3IvKEwze">
+            <div class="card-icon i-ui" data-page-node-id="Uug4ralEAUJQhX9MNAckOC"><svg data-page-node-id="VbjGkTmWEej0Vwa6GbpQtt"><use href="#ic-ui" data-page-node-id="2RlnIIIIjXFgKxsE3jQIy1"/></svg></div>
+            <h3 data-page-node-id="vYDWJ9AzousijJCuwEAMgr">UI 自动化</h3><p data-page-node-id="6YjojMZnHdyzt6qxGcIoK1">元素库与<br data-page-node-id="QJzFrvB9l8R44TQTEgBG8A">Playwright 脚本</p>
+          </div>
+          <div class="nav-card" data-page-node-id="xqgDbRmHBw9xZFOHppNhnD">
+            <div class="card-icon i-app" data-page-node-id="ygkIQxR3iAYCf8cTJX38fv"><svg data-page-node-id="NoRBG8H1zstOP1lNL4Ylz2"><use href="#ic-app" data-page-node-id="AzJFPPXQianHraBkKPGJhd"/></svg></div>
+            <h3 data-page-node-id="1J3Hf1ptDS5Z9D7eRti9Ah">APP 自动化</h3><p data-page-node-id="nnoHbptuMeiG2A5GT3fT2W">移动设备连接<br data-page-node-id="5bySPRI8haMcGiTZfucZtU">与脚本回放</p>
+          </div>
+          <div class="nav-card" data-page-node-id="Im6BAOWzWS1T8GuZW5DcM3">
+            <div class="card-icon i-mock" data-page-node-id="gbQ51vzAeyXFa9ei05inw6"><svg data-page-node-id="DN5DnixKgKGa3hcUyQ419R"><use href="#ic-mock" data-page-node-id="5KFSRU72f0mYXphPPZ5dCZ"/></svg></div>
+            <h3 data-page-node-id="svUhxFkhdkE1FqlgNXcDju">Mock 服务</h3><p data-page-node-id="W7PC2BlAGUC5cYAf6BbRCB">接口挡板<br data-page-node-id="qzIjjYH4Q7CuHTBusoaFZr">动态响应规则</p>
+          </div>
+          <div class="nav-card" data-page-node-id="Mbu94VTpK68avIQW1KtwLx">
+            <div class="card-icon i-data" data-page-node-id="EjxMocYQxpCJ6TvGq0jIzj"><svg data-page-node-id="8bOd08NYiTbNqG8zNeO5P5"><use href="#ic-data" data-page-node-id="UKt2EHTHbbWd55kEKByw23"/></svg></div>
+            <h3 data-page-node-id="BR6su5xmpTHTQUgj1Nsox0">数据工厂</h3><p data-page-node-id="zdtlZfmahy1dcmNgD6ntF4">测试数据生成<br data-page-node-id="bWVyzLzjOvtQK0R9FnWhaR">与脱敏管理</p>
+          </div>
+        </div>
+        <div class="hint" data-page-node-id="Dj11hsz7EX4z7qSDNRv8iM">原型说明：三模块入口沿用现有 Home.vue 的 nav-card 范式（96px 圆形图标 / 16px 圆角 / hover 上浮），首页<b data-page-node-id="hint-b1">只新增 3 张模块卡片</b>。<b data-page-node-id="hint-b2">执行详情、扫描结果、调试台属于各模块内页，不占首页入口</b>——进入模块后通过页内导航栏切换（对应本地 <code data-page-node-id="hint-c1">layout/index.vue</code> 按 currentModule 门控子菜单的模型）。</div>
+      </section>
+
+      <!-- ============ 2. 性能 - 场景列表 ============ -->
+      <section class="page" id="perf-list" data-page-node-id="n9VWDbqJfCXRq5ogbXPeim">
+        <div class="mod-nav" data-mod="perf">
+          <span class="mn-back" data-goto="home">&lt; 返回工作台</span>
+          <span class="mn-item" data-nav="perf-list">压测场景</span>
+          <span class="mn-item" data-nav="perf-run">执行详情<span class="mn-tag">内页</span></span>
+          <span class="mn-spacer"></span>
+          <span class="mn-hint">性能测试模块 · 执行详情为压测运行实例页</span>
+        </div>
+        <div class="page-header" data-page-node-id="Maw5Ub7AMJppIaO61DweQ8">
+          <div class="page-title" data-page-node-id="QkKFKFfSeJEGxOdDoHCLfz">压测场景</div>
+          <div data-page-node-id="Y4RI4bwjrDhEeC64VnIya1">
+            <button class="btn" style="margin-right:8px" data-page-node-id="J5C6DVKq4wkjyXCOA14OuP">导入 locustfile</button>
+            <button class="btn btn-primary" data-goto="perf-run" data-page-node-id="ju4tv6WfvfTRb5VZsSuN0h">新建场景</button>
+          </div>
+        </div>
+
+        <div class="card" data-page-node-id="bifB7Qm37db0IWjduNMyQz">
+          <div class="form-row" data-page-node-id="V4nbeiq8nxZXp4oCP8fu3E">
+            <div class="field" data-page-node-id="Y8M1nkJLEkoPnzC1Qf7x1L"><label data-page-node-id="DWEbcXc59tfMOxQpmwGuER">场景名称</label><input class="input" placeholder="按名称搜索" data-page-node-id="35UDGVE5kwMviKxlncf3Fp"></div>
+            <div class="field" data-page-node-id="lmyYopkbvn5AQYmFRHPsib"><label data-page-node-id="hL1jAhil90F1oZSFGlXyOw">所属项目</label>
+              <select class="select" data-page-node-id="SMK5vziQrqq4jDPp59bI4h"><option data-page-node-id="JLG0XEMED81rIwL3N2VLZf">全部项目</option><option data-page-node-id="uOO8fGmFRl6MfNpo94eEZU">电商中台</option><option data-page-node-id="79ZnF0dcDLKlpBTMaUHHJb">支付网关</option></select>
+            </div>
+            <div class="field" data-page-node-id="FB9sD8DHWvQpWRvoXwMznh"><label data-page-node-id="4sax0nQgT3K2zUvlUJNtFL">状态</label>
+              <select class="select" data-page-node-id="wtyDO8hCl71KH8EO5UmO6Z"><option data-page-node-id="bK9M9nx83pS2atOaHfjZCu">全部</option><option data-page-node-id="A83ElCtJmIOiEqd0Ro4Evt">草稿</option><option data-page-node-id="ajoMkMLK8h9MOqF8lphHsD">就绪</option></select>
+            </div>
+            <button class="btn btn-primary" data-page-node-id="nCoNHdP1aQa01UmrRtOung">查询</button>
+            <button class="btn" data-page-node-id="js6i9EQCgUOPxPsYxFxZze">重置</button>
+          </div>
+        </div>
+
+        <div class="card" data-page-node-id="yiw8j1nnKCYx3EX8WLPusH">
+          <table class="tbl" data-page-node-id="EBwtnRXCHLSE1udD9Blt76">
+            <thead data-page-node-id="LVAbgWD9DNKDto8dVVj1DP"><tr data-page-node-id="Si7AivaZHSKuIGLC8UqAm0">
+              <th data-page-node-id="lHLaykq3IPBSxfpkyZvbJe">场景名称</th><th data-page-node-id="FHOvLDGnzaWrOWW7lyF8Om">项目</th><th data-page-node-id="xUR8mBoDob32D0KbcAtydJ">目标环境</th><th data-page-node-id="1CJagodUpkgxIku718x43C">并发用户</th>
+              <th data-page-node-id="dJSMjKoUkSCiAvvsFk7zWz">最近执行</th><th data-page-node-id="ZfM8TuYFF1YdNd9uOz7T7O">P95</th><th data-page-node-id="QB8Rf6DCBJww4cM8ZFh4GI">状态</th><th style="width:180px" data-page-node-id="Ni386DxbXjve67tfj4BQgH">操作</th>
+            </tr></thead>
+            <tbody data-page-node-id="zEroRHZzPe3MXVhsdWooiZ">
+              <tr data-page-node-id="lQ3nx7XXMu5ZxY1nwxevqC">
+                <td class="link" data-goto="perf-run" data-page-node-id="ZXikTQ6S7QVA8Ox8Txe8HN">下单链路基准压测</td>
+                <td data-page-node-id="6mKQYuE5nLLTqQE5noZYkm">电商中台</td><td data-page-node-id="Zr4LEMFj4k33gghmhFiyct">预发环境</td><td class="num" data-page-node-id="DQCCgVY7J0kV3h7KXuyGg8">200</td>
+                <td data-page-node-id="g4WxyrSRK7pWCBCJerbJlZ">2026-09-06 21:14</td><td class="num" data-page-node-id="XlVK5cHhbUMxAHqUrc5mpR">182 ms</td>
+                <td data-page-node-id="zEm3WaCXlRj1cRJFnj9TLr"><span class="tag tag-success" data-page-node-id="4EYh8rND8xJoO4L0TldNay">就绪</span></td>
+                <td data-page-node-id="1Cxh3wEaOEIT3JGfo8L2qZ"><button class="btn btn-sm btn-primary" data-goto="perf-run" data-page-node-id="3UjvrViu8InfTLcFEJ5nmZ">执行</button> <button class="btn btn-sm" data-page-node-id="UuHZWn7GYZUrQ4DN7DK00c">对比</button> <button class="btn btn-sm" data-page-node-id="WbpOvLVQYTlruB77GOlwEs">更多</button></td>
+              </tr>
+              <tr data-page-node-id="725JxodhCL2EwHxlcUM70B">
+                <td class="link" data-goto="perf-run" data-page-node-id="JPrVFo5qjraGqHf5zayNYX">支付网关峰值验证</td>
+                <td data-page-node-id="0dVluLtQOeIUIB04ncLeCq">支付网关</td><td data-page-node-id="AfhUjo7049YJYQF0AU5VB2">压测环境</td><td class="num" data-page-node-id="usZEJq05i67Q5UsbkZY35j">500</td>
+                <td data-page-node-id="9PtTn2a4zXqb9FSJq2EJ8B">2026-09-05 15:02</td><td class="num" data-page-node-id="YQjywl2pAKPIOohWJ3baV8">341 ms</td>
+                <td data-page-node-id="2DQUTmnm8an6yRzHfStm6d"><span class="tag tag-success" data-page-node-id="J4QpPn6fFHtqEdW5WyNoiI">就绪</span></td>
+                <td data-page-node-id="2I31beAGwZZQyL3PaAJFYw"><button class="btn btn-sm btn-primary" data-goto="perf-run" data-page-node-id="czpxDV5goSQv6CwL7Ss3l3">执行</button> <button class="btn btn-sm" data-page-node-id="8BIPmyGhRQF8HFopm02Va1">对比</button> <button class="btn btn-sm" data-page-node-id="Rj085jbXPITS3yYdaeXkAH">更多</button></td>
+              </tr>
+              <tr data-page-node-id="LbMqVXWe9JQfZolS19qIdx">
+                <td class="link" data-goto="perf-run" data-page-node-id="fy5fJSKxbp2okoTE6H7AGt">商品详情读接口</td>
+                <td data-page-node-id="xQg82tREpsZfUXIietXKCC">电商中台</td><td data-page-node-id="G8UxNpSG5fOUozUBcVNEtX">预发环境</td><td class="num" data-page-node-id="F5chtdy6vPKG8sfNZn4oZT">100</td>
+                <td data-page-node-id="QjjED0KTdJ8akwVbVYF6Lq">2026-09-04 11:30</td><td class="num" data-page-node-id="bHvu9kaQ5vqAzywiUaDGeT">96 ms</td>
+                <td data-page-node-id="wGyVbRxmvo7npqnEWV8EAv"><span class="tag tag-success" data-page-node-id="jQbiKRDh4s9refr0RZNiQk">就绪</span></td>
+                <td data-page-node-id="hyO6QcBFCTKtFxSVCcTv1N"><button class="btn btn-sm btn-primary" data-goto="perf-run" data-page-node-id="CI0B5WX43EUW9TbG4EJURG">执行</button> <button class="btn btn-sm" data-page-node-id="EPZNgIOSEqNVoRXpVVN8CB">对比</button> <button class="btn btn-sm" data-page-node-id="GvQ0HJCIz4eBdYc4liSK4y">更多</button></td>
+              </tr>
+              <tr data-page-node-id="Zsga6G7bjYZrAeINm1pJ6q">
+                <td data-page-node-id="lVNupnBagMwfCfnCKmiHQM">秒杀场景探索（未配置断言）</td>
+                <td data-page-node-id="JERG3QlZX57Ak3kvbvDD9Y">电商中台</td><td data-page-node-id="CZAmT8vCuDT7ZF7NB9cAnC">—</td><td class="num" data-page-node-id="CRByDLIhcQsiiaVg4shq5W">—</td>
+                <td data-page-node-id="JtwTtifTcuGcBmjYrLJGbq">从未执行</td><td class="num" data-page-node-id="X3rNoGoC0P272ezgO6DINw">—</td>
+                <td data-page-node-id="wQnCSZ68qIlKvh6jwerGgb"><span class="tag tag-info" data-page-node-id="G4Q88FVuxz5ZMGztGLgd8V">草稿</span></td>
+                <td data-page-node-id="QM9Fj9r2TVypc5zFzdRa8C"><button class="btn btn-sm" data-page-node-id="3O3tGVSuwCkRymWHgWg4E8">编辑</button> <button class="btn btn-sm" data-page-node-id="UrLl107LbWpUjbVpjZGqiX">更多</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="hint" data-page-node-id="c7NVQQTnyouaaF28dQDZKn">目标环境复用 <code data-page-node-id="YcZsjGjSsCV8Eff13mpz7j">projects.ProjectEnvironment</code>（统一项目方案 B 的产物），不新建环境体系。</div>
+        </div>
+      </section>
+
+      <!-- ============ 3. 性能 - 执行详情（实时） ============ -->
+      <section class="page" id="perf-run" data-page-node-id="q8URJ77wyzDHxaenST1jCb">
+        <div class="mod-nav" data-mod="perf">
+          <span class="mn-back" data-goto="home">&lt; 返回工作台</span>
+          <span class="mn-item" data-nav="perf-list">压测场景</span>
+          <span class="mn-item" data-nav="perf-run">执行详情<span class="mn-tag">内页</span></span>
+          <span class="mn-spacer"></span>
+          <span class="mn-hint">由「压测场景」列表点击运行实例进入，不设首页入口</span>
+        </div>
+        <div class="page-header" data-page-node-id="4RJjyxsoyRkYgWnasRWED4">
+          <div class="page-title" data-page-node-id="FqEycHcmnTsXn6fn23DZ5s">执行详情 · 下单链路基准压测</div>
+          <div data-page-node-id="yt5eu3zkg9kDNu8gKiQoGW">
+            <button class="btn" id="btn-stop" disabled data-page-node-id="iu8wdKUEEw5Gqv2xegGibK">停止</button>
+            <button class="btn btn-primary" id="btn-start" data-page-node-id="GpGUHRx0rioEyjTocOHvaC">开始压测</button>
+            <button class="btn" data-page-node-id="PxwrAZXOJJT1lFBhYUyX4g">下载 CSV</button>
+            <button class="btn" data-page-node-id="YTAnZamhdcddWOkwiA8v82">下载报告</button>
+          </div>
+        </div>
+
+        <div class="alert alert-info" id="run-status" data-page-node-id="mnz9FTOIlwanS3AbA9sMBj">
+          <svg viewBox="0 0 24 24" style="width:18px;height:18px;flex-shrink:0" data-page-node-id="36tWDUmMUZ62NdGiE6bN2S"><use href="#ic-info" data-page-node-id="hDwOaFxaPJ6eDcA5Qx1dN1"/></svg>
+          <div data-page-node-id="CXZrBCI76c0g9Ssj3ArQm1"><b data-page-node-id="EIhNaK52VJzhILLNAkyp2z">队列状态：空闲。</b>压测任务提交后进入 <code data-page-node-id="sdR75Nmh9J0ATf1AIgX7jV">longrun</code> 队列串行执行——同一时刻只跑一个压测，避免并发压测互相抢资源导致结果失真。</div>
+        </div>
+
+        <div class="metrics" data-page-node-id="0nBIPRZKwEEywrsWT296Ie">
+          <div class="metric" data-page-node-id="gO2mevCZ7B7fVclM9RB7N4"><div class="label" data-page-node-id="Ja6eAVdCzQhN1LKfIt8Flk">并发用户数</div><div class="value num" id="m-users" data-page-node-id="irSJQ2RFaMS67OfUDLD58A">0</div><div class="sub" data-page-node-id="Pk1VZGiXvHGgMnSf6BbmTF">目标 200</div></div>
+          <div class="metric" data-page-node-id="xZGn7CC8ZiRJPYoeQsS8vX"><div class="label" data-page-node-id="rES2Diy3uygxCstNgcL5Ar">RPS</div><div class="value num" id="m-rps" data-page-node-id="URo08C0iFil0rd2DQHBGI9">0.0</div><div class="sub" data-page-node-id="pZOjZadNhlKKj1rf6BlE3v">每秒请求数</div></div>
+          <div class="metric" data-page-node-id="OphupMRceyUDZLmc8L78Jq"><div class="label" data-page-node-id="hGc45g9TNKB8rkKSc8JrgE">响应时间 P95</div><div class="value num" id="m-p95" data-page-node-id="biq4mjcxoEP8k7fj1eVwcC">—<span class="unit" data-page-node-id="DASPtkbQFDzgGkxvSJPQZ8">ms</span></div><div class="sub" data-page-node-id="D8yA97LCWRUSo4n1VgqK7D">越短越好</div></div>
+          <div class="metric" data-page-node-id="aZBJHsT4Jh2ZjMhrW65JMb"><div class="label" data-page-node-id="QfgNpqQgCcglkkM2h4pWkP">失败率</div><div class="value num" id="m-fail" data-page-node-id="9kOaee77kXXTABvgk9UbDu">0.00<span class="unit" data-page-node-id="rgy8mFFPGCb37xRxUFWDzH">%</span></div><div class="sub" data-page-node-id="9yEaoDEcDgozFVhHnHmSJt">失败数 / 总数</div></div>
+          <div class="metric" data-page-node-id="KgKLXS1y3MWMfaBbFJ9eRc"><div class="label" data-page-node-id="yFNshe007KAmDwEgcwgwaQ">累计请求</div><div class="value num" id="m-total" data-page-node-id="L8MIzCKKiH7fApVq5jNsyr">0</div><div class="sub" data-page-node-id="WV4lZn5QOvJQUwBgnKO6Nt">已运行 <span id="m-elapsed" data-page-node-id="biRyjV7EiMdZmnCyAmqofA">0</span>s</div></div>
+        </div>
+
+        <div class="card" data-page-node-id="QK2rT7rK6bYWXC83saQewK">
+          <div class="card-title" data-page-node-id="k1Y6T11AFfyHHipLVTMJub">实时曲线</div>
+          <div class="chart-legend" data-page-node-id="b7gZY9qQAnelotOXZodwDD">
+            <span data-page-node-id="YfiGXHzcmdG35HUkFQL1r7"><i style="background:#409eff" data-page-node-id="jHvaGEn9vDlhOuYDxSuz7F"></i>RPS</span>
+            <span data-page-node-id="xiMSC5dBSJdNCZwY91hPi9"><i style="background:#67c23a" data-page-node-id="UzILWkU8iyO4RYpmGROgcg"></i>响应时间 P95 (ms)</span>
+            <span data-page-node-id="nKJJ9ggjgnAR3wCzujV29g"><i style="background:#f56c6c" data-page-node-id="zzE8ezwaC4YkcNZ5hOgtNn"></i>失败数 / 秒</span>
+          </div>
+          <svg id="chart" viewBox="0 0 900 260" style="width:100%;height:260px" data-page-node-id="mrOarBJzpMMpmT0H3CAwCY">
+            <g id="grid" data-page-node-id="P5hYnDZtM9KimiO3Ua9k9I"></g>
+            <polyline id="line-rps" fill="none" stroke="#409eff" stroke-width="2" data-page-node-id="PL5HeS2R12HdyW96tpJnG6"/>
+            <polyline id="line-p95" fill="none" stroke="#67c23a" stroke-width="2" data-page-node-id="SMZHpEiapbojibWLep0j1t"/>
+            <polyline id="line-fail" fill="none" stroke="#f56c6c" stroke-width="2" data-page-node-id="6Ml2okQTlleVmDalMzU76v"/>
+          </svg>
+          <div class="hint" data-page-node-id="Jo3yWwHwzZyvZR2ex3gVZb">数据源：locust 官方 <code data-page-node-id="x5w3CISr5FkodHIpec676D">--csv</code> 产出的 <code data-page-node-id="yiCmG0F162BNZkiXTi0e3N">stats_history.csv</code>（约 1 行/秒），Django 侧 tail 文件后经 WebSocket 推送。<b data-page-node-id="aBf1drmyhmbbVg2RT09ch1">不向用户 locustfile 注入任何 hook</b>，locust 升级不会破坏采集。注意：无数据时百分位列是字符串 <code data-page-node-id="fP03eMZP9EKoy3nvsoYaws">N/A</code>，解析必须容错。</div>
+        </div>
+
+        <div class="card" data-page-node-id="ax3aUPptxcFDaGL3MeTX3h">
+          <div class="card-title" data-page-node-id="MaaVOdRhhMJJjJCmZRzg0o">执行日志<span class="tag tag-primary" style="margin-left:8px" data-page-node-id="F0IYhJttoCRrlwqunDaaJh">S0 统一组件 TaskLogPanel</span></div>
+          <div class="log-panel" id="log" data-page-node-id="4EjoUAHXDIgu179e1QoXpl"></div>
+          <div class="hint" data-page-node-id="adfhLL1xD4BDwgGpkPdzFe">取消机制：写 <code data-page-node-id="3tECcE3VfeJHlsTQg3e4cR">CANCEL</code> 哨兵文件 → 子进程优雅退出（5s 宽限）→ 仍未退出则 <code data-page-node-id="MZOq1OQGkMdWlE8vc6useV">taskkill /F /T</code> 杀进程树。三模块共用同一套日志面板。</div>
+        </div>
+      </section>
+
+      <!-- ============ 4. 安全 - 扫描任务 ============ -->
+      <section class="page" id="sec-list" data-page-node-id="ZjfA6F8wvx8mp9eovJ6kIU">
+        <div class="mod-nav" data-mod="sec">
+          <span class="mn-back" data-goto="home">&lt; 返回工作台</span>
+          <span class="mn-item" data-nav="sec-list">扫描任务</span>
+          <span class="mn-item" data-nav="sec-result">扫描结果<span class="mn-tag">内页</span></span>
+          <span class="mn-spacer"></span>
+          <span class="mn-hint">安全扫描模块</span>
+        </div>
+        <div class="page-header" data-page-node-id="k2m8M34WfR2AKLkX26dyJB">
+          <div class="page-title" data-page-node-id="cjOSopPMzlYJcpfR8Ry9ac">扫描任务</div>
+          <div data-page-node-id="JPGYVrh75zDFeot7a6HG0H"><button class="btn btn-primary" data-goto="sec-result" data-page-node-id="x9nbQvlT3ZfdW7pt7FEkRN">新建扫描</button></div>
+        </div>
+
+        <div class="alert alert-warning" data-page-node-id="LMbGqTX2Z1o6hK8thHcTJl">
+          <svg viewBox="0 0 24 24" style="width:18px;height:18px;flex-shrink:0" data-page-node-id="9YTska7P1IvkQgy1AEsBhz"><use href="#ic-warn" data-page-node-id="2KG4FgM3FVCpF0jSLHM8He"/></svg>
+          <div data-page-node-id="rNSC2kbUgz5E0FNWBAlWVi"><b data-page-node-id="e2BSduo7pzScJd6fGEMtfi">能力边界（强制标注）：本系统不做 DAST。</b>不具备"对运行中 Web 应用发起攻击探测"的能力。
+          当前覆盖 SAST（semgrep + bandit）、SCA（pip-audit + detect-secrets + npm audit）与自研接口安全测试，
+          技术栈锁定 Python 与 Node/Vue。<b data-page-node-id="Pc8uE6AlhuNi3dkDc0BBq5">请不要把"未启用 DAST"误读为"扫过了没漏洞"。</b></div>
+        </div>
+
+        <div class="card" data-page-node-id="3j2xW3tGVeDRHSFKDlRs0E">
+          <table class="tbl" data-page-node-id="5TCufkvBESksy7bYjnCg6N">
+            <thead data-page-node-id="OZaQeQrLrJvnOilohxkiT8"><tr data-page-node-id="VsmMAQVDQjLuGKxB36HnHl">
+              <th data-page-node-id="FdikdDtBbc8xkPciLZ9d2C">任务名称</th><th data-page-node-id="89ant3ju79b8mTahU6ZwGO">扫描类型</th><th data-page-node-id="6wXsxAAph2VVknV4ODFwT0">目标</th><th data-page-node-id="XfNuNIkSzuJnwaIjloNM6z">引擎</th>
+              <th data-page-node-id="z9SeHf8bxaMaPuN2aGtSJi">最近扫描</th><th data-page-node-id="LvQdpY0IVrb8wx4f9IrEHH">漏洞数</th><th data-page-node-id="GbuWIOyGxuVeMEFNuVmcyG">状态</th><th style="width:160px" data-page-node-id="nHqTZxy8ToQH4oPOhOhaja">操作</th>
+            </tr></thead>
+            <tbody data-page-node-id="vrvVuqaMxkfgWJ52ap0J9u">
+              <tr data-page-node-id="7zjiZcfk9aGNE8e86FSWJ3">
+                <td class="link" data-goto="sec-result" data-page-node-id="waHfDVpjyVgxaMRQsc01qe">后端代码常规扫描</td>
+                <td data-page-node-id="8ISKg0UtFNGs5F59wMLtn3"><span class="tag tag-primary" data-page-node-id="fjNooX6S9snO0abTLOemHD">SAST</span></td>
+                <td data-page-node-id="RHyjWAqTw0RGK0tMWPb6Kc">apps/</td><td data-page-node-id="HqcPJ64SeVxsSbvu1Va9Gp">semgrep · bandit</td>
+                <td data-page-node-id="NBYSF9daEGWeOkowwYdyy4">2026-09-06 20:41</td><td data-page-node-id="pUMymtIwBmEXclLzTE6NvH"><span class="tag tag-danger" data-page-node-id="fwoHVRfaB1CgcPXpF0s67p">18</span></td>
+                <td data-page-node-id="iqBKXr4JBhnOYpzW3tqBSM"><span class="tag tag-success" data-page-node-id="qfSIFmeRD65BFOeg0kE8lv">已完成</span></td>
+                <td data-page-node-id="5LuSjxb0pSdw95LZHDHJ6U"><button class="btn btn-sm btn-primary" data-goto="sec-result" data-page-node-id="gLDIgGyhaRLa66XduvtjCO">查看</button> <button class="btn btn-sm" data-page-node-id="ICvH3rvDIawvfnJdQe6n2u">重扫</button></td>
+              </tr>
+              <tr data-page-node-id="YwFRqRWgMGBy1pknzPCgz2">
+                <td class="link" data-goto="sec-result" data-page-node-id="fYoPyCbKPmWEBn8WSZSQgT">前端依赖漏洞扫描</td>
+                <td data-page-node-id="AjsdnwVVhKE3dGOMh4A16B"><span class="tag tag-warning" data-page-node-id="3vD7NbOPkvtJfr9wCSMS8D">SCA</span></td>
+                <td data-page-node-id="yIRQBSPQZ9lthcB1Wj6QmC">frontend/package.json</td><td data-page-node-id="de8jXASrqU0cxmCmzauBAe">npm audit</td>
+                <td data-page-node-id="aouLSjy44jRNzxeQV9cFZc">2026-09-06 20:38</td><td data-page-node-id="nKSDbmbbH4NC36AlAAE85V"><span class="tag tag-danger" data-page-node-id="6WXT693CfKuWbIMFB6gsFQ">25</span></td>
+                <td data-page-node-id="qXWhamZMcb3ZtGzCkEFxaB"><span class="tag tag-success" data-page-node-id="avKkE2rVfTPrKM3Be4CaR2">已完成</span></td>
+                <td data-page-node-id="7PPC626R22bEGkwo0Tj4PA"><button class="btn btn-sm btn-primary" data-goto="sec-result" data-page-node-id="sD4RDyv0zA5poDbYb4S8oq">查看</button> <button class="btn btn-sm" data-page-node-id="oD08YCp6UVTqKhLshqFNeq">重扫</button></td>
+              </tr>
+              <tr data-page-node-id="8HkhWB44YJNLYXAIr4eWcs">
+                <td class="link" data-goto="sec-result" data-page-node-id="fpG3jqqroy07vNzMVrxO3y">Python 依赖 CVE 扫描</td>
+                <td data-page-node-id="GGfV30RhwzbmSqg2B0C1PZ"><span class="tag tag-warning" data-page-node-id="0iCtZeuNoQhSEFQdlD4l0y">SCA</span></td>
+                <td data-page-node-id="veeKLwC6tTkoHF7gc6iNOC">requirements.txt</td><td data-page-node-id="cz5OSIUBxClpJAoMfbOgin">pip-audit</td>
+                <td data-page-node-id="OAAbFUnXJdwUszBztvomg5">2026-09-05 09:12</td><td data-page-node-id="ZktcYkvJxkSO5mFnGF9UUt"><span class="tag tag-warning" data-page-node-id="biwVxsACzJYNu5BnLXUHSK">3</span></td>
+                <td data-page-node-id="p1WsvnNfFaON90cXHDv0m9"><span class="tag tag-success" data-page-node-id="Nud1Lrpl8B2MQnbJJD4WFz">已完成</span></td>
+                <td data-page-node-id="RfpgCMCW9wrecIpeABSgRi"><button class="btn btn-sm btn-primary" data-goto="sec-result" data-page-node-id="TFryAvESWhNGQG61RuvltO">查看</button> <button class="btn btn-sm" data-page-node-id="zbMrzbRZoKndVK4CF1bCXi">重扫</button></td>
+              </tr>
+              <tr data-page-node-id="0eGFggq0q0pNpphL6SAti5">
+                <td class="link" data-goto="sec-result" data-page-node-id="fD5gH6IMju7UG1KlteeGCC">密钥泄露检测</td>
+                <td data-page-node-id="i2KsrmO2vOXHThXy7GSk3f"><span class="tag tag-warning" data-page-node-id="0mIY0CWIEV5UruN0UQBAwP">SCA</span></td>
+                <td data-page-node-id="pWRrwyDFuvWcaqVsQ7v2FG">全仓</td><td data-page-node-id="Wi94LdI8MsAq08HLbMR58o">detect-secrets</td>
+                <td data-page-node-id="arytq0EdOdMuNHbliMBRBO">2026-09-05 09:10</td><td data-page-node-id="M7HVCnfHtm5en7HvBEdpgI"><span class="tag tag-success" data-page-node-id="TaMxXfSRkj7RAAxcDBV4jp">0</span></td>
+                <td data-page-node-id="DFmxXjCzQnZFqtBcYHpaIC"><span class="tag tag-success" data-page-node-id="OSYJHXPJS41AvzfjZFRUGZ">已完成</span></td>
+                <td data-page-node-id="k14zLKf5F87chSxeHT7G7Y"><button class="btn btn-sm btn-primary" data-goto="sec-result" data-page-node-id="ZxhVohivtmoSeMzZkVKw0N">查看</button> <button class="btn btn-sm" data-page-node-id="bw31HDkGTlbHqG52k1GzJ2">重扫</button></td>
+              </tr>
+              <tr data-page-node-id="8NVESdSxnzYrd9uezOCTp0">
+                <td class="link" data-goto="sec-result" data-page-node-id="oP4TVKzqDl1imvLuppUAju">订单接口越权检测</td>
+                <td data-page-node-id="3vupNFkmIIeMMuL6yHvzGz"><span class="tag tag-danger" data-page-node-id="2QdJWr6GxrOBekF3XEuqBE">接口安全</span></td>
+                <td data-page-node-id="oQjDA7lyZS4YE6ZCOaE3j2">12 个接口用例</td><td data-page-node-id="OaXIuC80fv7yMcoLmK3XgO">自研变体引擎</td>
+                <td data-page-node-id="ZV35K0bvnADbKUKTPxKJvC">2026-09-04 16:22</td><td data-page-node-id="Alxf0z0dMQ0sB4bOYXyPiw"><span class="tag tag-danger" data-page-node-id="WEnIT2KA9X50R0EcXZGZrd">5</span></td>
+                <td data-page-node-id="HzDHODSnZQHwps62cLVXDa"><span class="tag tag-success" data-page-node-id="BdHnRdUjqSt2dh1Ingp8ze">已完成</span></td>
+                <td data-page-node-id="rdDkOxtLCjEdEbkgo27DEC"><button class="btn btn-sm btn-primary" data-goto="sec-result" data-page-node-id="iRHFexwLHdbX8NNwme8eFI">查看</button> <button class="btn btn-sm" data-page-node-id="WmGyWFDgXuTDmwjrPJCrqW">重扫</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="hint" data-page-node-id="08KPjJ2z1h0hq6zFWXN2xC">去重键：<code data-page-node-id="EAhusGO8yigM32YcNF6Zog">Finding.fingerprint = hash(engine + rule_id + target + location)</code>，跨次扫描同一问题只出现一次。</div>
+        </div>
+      </section>
+
+      <!-- ============ 5. 安全 - 扫描结果 ============ -->
+      <section class="page" id="sec-result" data-page-node-id="pkpSCUAdOzSgaOlX0YDPal">
+        <div class="mod-nav" data-mod="sec">
+          <span class="mn-back" data-goto="home">&lt; 返回工作台</span>
+          <span class="mn-item" data-nav="sec-list">扫描任务</span>
+          <span class="mn-item" data-nav="sec-result">扫描结果<span class="mn-tag">内页</span></span>
+          <span class="mn-spacer"></span>
+          <span class="mn-hint">由「扫描任务」列表点击某次扫描进入</span>
+        </div>
+        <div class="page-header" data-page-node-id="svhW2Mhm7blIsGQwb0zNMy">
+          <div class="page-title" data-page-node-id="XICEbxSzQSiPY6yjVHhWO6">扫描结果 · 前端依赖漏洞扫描</div>
+          <div data-page-node-id="182GOEhlo3shtEOvGPOv87"><button class="btn" style="margin-right:8px" data-page-node-id="wUhyADq1sGWVlnB2vAupID">导出 SARIF</button><button class="btn btn-primary" data-page-node-id="FqG67Yz5lAxVGcnDVVniUK">重新扫描</button></div>
+        </div>
+
+        <div class="metrics" data-page-node-id="2LmCgZtHStfTHC2k2nogsk">
+          <div class="metric" data-page-node-id="O2qfRM7EneaBsCMm1AHHsn"><div class="label" data-page-node-id="gEsaGYBflmz0mFjfihnz8x">扫描依赖总数</div><div class="value num" data-page-node-id="atDlwcGTIkvrXIEb3GjXB3">513</div><div class="sub" data-page-node-id="Qkli2q8xvNQRXB7Zat6M0k">package-lock.json</div></div>
+          <div class="metric" data-page-node-id="3X3mlQgT2MrOrT83wlS02E"><div class="label" data-page-node-id="rf91pr9eJCOEoHBTPxPVXY">漏洞包</div><div class="value num" style="color:#f56c6c" data-page-node-id="NDBU2VAXZSGMS0RIoYNHCy">25</div><div class="sub" data-page-node-id="nks19qwV1J7ns6rEXhVBFy">占依赖总数 4.9%</div></div>
+          <div class="metric" data-page-node-id="dhr8VKs46KQnvz5AeV0BFs"><div class="label" data-page-node-id="S7SKY3rF1BJjvF98pYQDDd">严重 (Critical)</div><div class="value num" style="color:#8b0000" data-page-node-id="qYD3wbN3P9baAO6RrHbz7c">2</div><div class="sub" data-page-node-id="MrAy4MZbuhYZyYyVLBpwXM">需立即处理</div></div>
+          <div class="metric" data-page-node-id="KUIKWXfTAA6pqFqqRWin2e"><div class="label" data-page-node-id="lFBH29I7AsU7bIHB8jeD7E">高危 (High)</div><div class="value num" style="color:#f56c6c" data-page-node-id="XJmuwxEtviyD3oveSTHwW4">15</div><div class="sub" data-page-node-id="6P3PDPAe9bnIAHFoRTSQlz">本迭代内修复</div></div>
+          <div class="metric" data-page-node-id="W6uzdkGraBlGKkHqSaCm3B"><div class="label" data-page-node-id="FBFq9gQthAni1A589omZzK">已忽略 / 白名单</div><div class="value num" data-page-node-id="Lwd36Ud1bwGQ609lleMujX">4</div><div class="sub" data-page-node-id="C5WEjQBn22bq7VQVHQW4k6">附忽略原因</div></div>
+        </div>
+
+        <div class="card" data-page-node-id="QiqH2fmnhVhnPNvjQn4HwI">
+          <div class="card-title" data-page-node-id="xFH2j4Vw93c1fJoAprg8GF">严重度分布</div>
+          <div class="sev-bar" data-page-node-id="Oodf3tWybbEQZv0zcXO314">
+            <div style="width:8%;background:#8b0000" data-page-node-id="CVqEO30mNuQ4ZLFtRrkdAi">2</div>
+            <div style="width:60%;background:#f56c6c" data-page-node-id="vJLIKVWKBspo1VSOZvvaUE">15</div>
+            <div style="width:24%;background:#e6a23c" data-page-node-id="Tf9Gg8uGxAKXgN0kFEy9Yz">6</div>
+            <div style="width:8%;background:#909399" data-page-node-id="Dha8bMc6EBWuxTfrA9Wd5T">2</div>
+          </div>
+          <div class="sev-legend" data-page-node-id="Le7npYt6Rk4ZWq6leJjYEb">
+            <span data-page-node-id="SB2v7QUdGskQ4sargQzAiC"><i style="background:#8b0000" data-page-node-id="vdoEDtshbBBVU5NEvN1EEJ"></i>Critical 2</span>
+            <span data-page-node-id="jQmh02l9HZnlyZxGnfuGz8"><i style="background:#f56c6c" data-page-node-id="N2FsrRKVBKdLUwUwUB5DJ9"></i>High 15</span>
+            <span data-page-node-id="rJZBmeQ9AL4QeXUVXEzQIQ"><i style="background:#e6a23c" data-page-node-id="WidGVDbYn6fLThgjd6ysL8"></i>Medium 6</span>
+            <span data-page-node-id="oRmwcrY7GBE15cEy9uF0bF"><i style="background:#909399" data-page-node-id="F1bBDeSxnzum0pWjebTWoA"></i>Low 2</span>
+          </div>
+          <div class="hint" style="margin-top:14px" data-page-node-id="8v0MqrusXflKtMMDJ8YgmX">以上为 2026-09-03 对本仓库 frontend/ 的 <code data-page-node-id="CI1Y1eT6RkPorqGSyXFGB7">npm audit</code> 实测结果，非虚构数据。</div>
+        </div>
+
+        <div class="card" data-page-node-id="Gp9gAifxwbKAtNP4zqUuow">
+          <div class="tabs" data-page-node-id="iO7vbA5nABZ8vCgyGvzpCq">
+            <div class="tab active" data-page-node-id="F0T9MGMNWbx8guatO7BzDi">全部 25</div>
+            <div class="tab" data-page-node-id="bi7FqDO3cCO7CcE0MzlVeB">Critical 2</div>
+            <div class="tab" data-page-node-id="Xkur9HqLgVR05VsTkT3kDD">High 15</div>
+            <div class="tab" data-page-node-id="AQ7wm4xKKxfHNIf53HitUw">Medium 6</div>
+            <div class="tab" data-page-node-id="G43sQfwxZ01IRxlh9ZGspq">已忽略 4</div>
+          </div>
+          <table class="tbl" data-page-node-id="RuBA7ojFK1G1tuWEmO6uNY">
+            <thead data-page-node-id="z6eTgFUsJ46EqG7SP1Io24"><tr data-page-node-id="Ey642QPVowKgFSDRQWrmxT">
+              <th data-page-node-id="YXYlbs96zuMrsIVitxose4">严重度</th><th data-page-node-id="p5XImwfIVF13PesircMTo2">依赖包</th><th data-page-node-id="O69gWyCuhgwqZqJ4YNzkBC">当前版本</th><th data-page-node-id="3kVED56robg9vNvzuHb3Ww">问题</th><th data-page-node-id="w42NykGJO7pXy0ZziFlhW6">编号</th><th data-page-node-id="tz8ypyobEw7Lww3jHdXo10">修复建议</th><th data-page-node-id="Mq7i9zX6akaeKmT09pXtAp">状态</th><th style="width:120px" data-page-node-id="gZAEQIUC4iPStmTAw4LTFf">操作</th>
+            </tr></thead>
+            <tbody data-page-node-id="hbcK7e2StBMeZ2IbV70Eos">
+              <tr data-page-node-id="cobut1kvlSSCGPdonahLye">
+                <td data-page-node-id="gmbGadHHF5V97RpFPczZha"><span class="tag tag-critical" data-page-node-id="FDOjfsM0XSVgr1ucvut7Mx">Critical</span></td>
+                <td data-page-node-id="1FiSmIQW2TksEyDjafwNvF">qs</td><td class="num" data-page-node-id="MFSLyDAU4ff5qZBXEVGvQU">6.5.3</td>
+                <td data-page-node-id="NrC6OHhNQplTgC4CeDirfT">原型链污染导致拒绝服务</td><td data-page-node-id="vHPdoIrfpnd7OaZ74ccCxB">GHSA-xxxx-xxxx</td>
+                <td data-page-node-id="wnDDdKQZP6Evlv2ljPZhPX">升级至 6.13.0+</td>
+                <td data-page-node-id="v45sDpdm6Btulc59D6iYCI"><span class="tag tag-danger" data-page-node-id="RjUiNKRdfSeQGNgSwNy1n7">待处理</span></td>
+                <td data-page-node-id="bTaL06VfbEgFYgvqlRDoyd"><button class="btn btn-sm" data-page-node-id="ZNaQ30kvvra300lMpUJdsK">忽略</button> <button class="btn btn-sm" data-page-node-id="W6qSxD37q2BLNtnMGcfwTG">详情</button></td>
+              </tr>
+              <tr data-page-node-id="J0jUpKSRSHpkmix1ZES9Fp">
+                <td data-page-node-id="l8qBkaMqYIEUr8F8WLkpyP"><span class="tag tag-critical" data-page-node-id="bjv0xHISSzILMaflPSLEfG">Critical</span></td>
+                <td data-page-node-id="HEODcPJmNJNleWgDxMAgr0">semver</td><td class="num" data-page-node-id="eVO8v2nBx55li75tN74UFM">7.5.4</td>
+                <td data-page-node-id="sFlvnvZPHZeYhKVxm29QlN">正则表达式拒绝服务</td><td data-page-node-id="Brvyn8XjGqBG9eaDMtgAqP">CVE-2026-XXXX</td>
+                <td data-page-node-id="k7WB6PosPMuAfi6UH0pzHS">升级至 7.6.3+</td>
+                <td data-page-node-id="NH8OhSLn8g7ipVc3DyT4tu"><span class="tag tag-danger" data-page-node-id="6z05QVKQ4j0h6GAx3IIvx9">待处理</span></td>
+                <td data-page-node-id="msJTyo9nkRIaoCRCq6KG8S"><button class="btn btn-sm" data-page-node-id="Upk848gdtXDjwSzDixDhVV">忽略</button> <button class="btn btn-sm" data-page-node-id="tNq6rQsAFUJbuagEl2ktrL">详情</button></td>
+              </tr>
+              <tr data-page-node-id="pSvUQRMflbfEkgNenRTKNA">
+                <td data-page-node-id="q0sAstbjqcVcO9fdvCLgLE"><span class="tag tag-danger" data-page-node-id="p0pbJe2TUlpXsVpAH8dCaV">High</span></td>
+                <td data-page-node-id="djFVR8SlmH2wPZKzV9O1Uo">axios</td><td class="num" data-page-node-id="RgAi0Tgx8LM6OLBhYlGt5A">1.6.8</td>
+                <td data-page-node-id="KGvNplerbOhgKTQnFHFwP3">跨站请求伪造（XSRF token 泄露）</td><td data-page-node-id="X1VpiZDJiHRh3keGwP5Tne">CVE-2025-XXXX</td>
+                <td data-page-node-id="PgLAInOBMBWFMyFBE9LAcI">升级至 1.8.2+</td>
+                <td data-page-node-id="v57Z6tjympFGXtU9bdonXb"><span class="tag tag-danger" data-page-node-id="J0grdRb2wN4CQAFinWa9XF">待处理</span></td>
+                <td data-page-node-id="MCzHA69TUVxNehKPQa6SRG"><button class="btn btn-sm" data-page-node-id="89YvsFLCDfjX42Ul6FozmJ">忽略</button> <button class="btn btn-sm" data-page-node-id="iToPZeIW0h2dM6KbEgJOCv">详情</button></td>
+              </tr>
+              <tr data-page-node-id="af7oEdyVS2r1EsWZINA3nG">
+                <td data-page-node-id="FG2UIFDhlkJITqXIet3hiT"><span class="tag tag-danger" data-page-node-id="BIoA4Te5UXCWhge7iYNl0p">High</span></td>
+                <td data-page-node-id="mSFAlNFdHOANMIOBsnqsX9">follow-redirects</td><td class="num" data-page-node-id="mHkCAEYK5F5e2MyKjiUu5g">1.15.5</td>
+                <td data-page-node-id="aODGB5yy80pSQH5UBtkI9N">代理授权头泄露</td><td data-page-node-id="fcwRLQK3clQj8dgopcdkLW">CVE-2025-XXXX</td>
+                <td data-page-node-id="DNW8F8XkPYvHE8DzFH7egI">升级至 1.15.6+</td>
+                <td data-page-node-id="U5JsfEg9OsOVWyhA4aDzZW"><span class="tag tag-info" data-page-node-id="CjBHFSVlFpwt6aFldPPO7B">已忽略</span></td>
+                <td data-page-node-id="rBKSzgqHcTQQtFhUTbsli3"><button class="btn btn-sm" data-page-node-id="aCMV0uaFoT4coF9I6d388F">恢复</button> <button class="btn btn-sm" data-page-node-id="lbnoenTMFmPg52Q0sODASu">详情</button></td>
+              </tr>
+              <tr data-page-node-id="jHZLa1onFG2M0CPC4C5JEb">
+                <td data-page-node-id="M7ciVSQqevYxwE1oS0UabL"><span class="tag tag-warning" data-page-node-id="kjyLOiowEkNR2FG0TRgpaL">Medium</span></td>
+                <td data-page-node-id="O5hmB1Xq6NLk3F1zlgP1Nh">tough-cookie</td><td class="num" data-page-node-id="nfO9y9qG0D378Dx6hc3m4y">4.1.3</td>
+                <td data-page-node-id="h0KwwfjWIpCcK8ZoJNzuM3">原型链污染</td><td data-page-node-id="suFxlgHr32qrxffT9TJf5j">CVE-2025-XXXX</td>
+                <td data-page-node-id="3fLUc0MIXCKJZXC0kXgqPB">升级至 4.1.4+</td>
+                <td data-page-node-id="iVKpDMmXgK9uject2jALRL"><span class="tag tag-danger" data-page-node-id="PLl1dRbA4j2P1lStTDy9S0">待处理</span></td>
+                <td data-page-node-id="fz3mKPEzheitmu509YshC4"><button class="btn btn-sm" data-page-node-id="vWfq2zDf0Vh4dEVsCJhfMg">忽略</button> <button class="btn btn-sm" data-page-node-id="sxgZarrNm65ZmeVUg0tmRv">详情</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card" data-page-node-id="JaIE1BUmBKLoN4hlRiEpEB">
+          <div class="card-title" data-page-node-id="GHp6SzfCBhWYcGEaB3DACx">引擎执行状态</div>
+          <table class="tbl" data-page-node-id="A23qOXiztFnmebUFq2TAVj">
+            <thead data-page-node-id="RFS4VBXTB0oPIKrYSnSnNe"><tr data-page-node-id="22gqDnpOehKJc8N1pKjLGe"><th data-page-node-id="oKoFBuClo8l8iNXwjt2uKS">引擎</th><th data-page-node-id="7868SBj8N4be3GDVrMdZUl">类型</th><th data-page-node-id="zPzEkoDG1Nt5IG4RtCqYM5">状态</th><th data-page-node-id="SoHnRNmwGD2Gzvad7W28Fq">说明</th></tr></thead>
+            <tbody data-page-node-id="iHA3bNpAPVXv4x9haQrk00">
+              <tr data-page-node-id="SeiMinRALHxJz3PfgMNEXR"><td data-page-node-id="BldwY76HrfQoHE4aAvPi0u">npm audit</td><td data-page-node-id="gz030Fhmgde4CvDv5thCAj">SCA</td><td data-page-node-id="NL4YpN51wxF7SdQIR3wtlP"><span class="tag tag-success" data-page-node-id="FbonKxiCpHk9t6kuGNyRLE">正常</span></td><td data-page-node-id="RNHh0cmFY4dqKf87m6yEUV">Node 内置子命令，零安装</td></tr>
+              <tr data-page-node-id="tbOlTiMhRH0BFNWD2Z1iAV"><td data-page-node-id="CkF2h6HAUawcOPEqnyc2En">pip-audit 2.10.1</td><td data-page-node-id="vnjB2X2U64seg6BJVyDkGu">SCA</td><td data-page-node-id="cCzLWNt0PZYVjqPxSKgUWL"><span class="tag tag-success" data-page-node-id="XQ2ZNFVKcsVgwLLoSCYi1u">正常</span></td><td data-page-node-id="7LYNiR1Ymh9WmdRhIbDkOC">主 venv</td></tr>
+              <tr data-page-node-id="IpT0ocSmdSdHlqjIBIOkjQ"><td data-page-node-id="5jZ8YFGHF3Ce6wgTEugyQW">detect-secrets 1.5.0</td><td data-page-node-id="1IIGr7GRpYWJ8IiH4Ihotj">SCA</td><td data-page-node-id="qyy7CDh2LHu69sNK2DpbEo"><span class="tag tag-success" data-page-node-id="ubQQMkxYn6u9sAYLYd4veW">正常</span></td><td data-page-node-id="AHillhffVXiCJdwiWyH4yt">主 venv；注意默认只扫 git 跟踪文件，需 <code data-page-node-id="JEHLzBMRYiIuh44eTXOXL7">--all-files</code></td></tr>
+              <tr data-page-node-id="tEK7rxzKaaae3TYT3vFoLk"><td data-page-node-id="sj681Eq90PxMofOCp1HPEC">semgrep 1.176.0</td><td data-page-node-id="3nVGV3DJfX6fZyK2YLPi94">SAST</td><td data-page-node-id="f2osPypFoN57YlqCEhigZP"><span class="tag tag-warning" data-page-node-id="PFOoka7EPCg0DYYnAmzPNX">降级运行</span></td><td data-page-node-id="RNhyVJDqgOLlm6eAv0lO81">独立 venv。<code data-page-node-id="A9MFqFKi42PnnqdiZrH2ES">--config auto</code> 强制联网上报已禁用，改用 <code data-page-node-id="3RtT4gwlljfaoIrQk81LAh">p/python</code>；离线时回退本地规则</td></tr>
+              <tr data-page-node-id="KmlSAf5TrWrS8KyZEzwwFq"><td data-page-node-id="0SxzrR8AdsaL0M89AVJynO">bandit 1.9.4</td><td data-page-node-id="amPtIBFsG8g2Dp1yRgur16">SAST</td><td data-page-node-id="AVf9pDywXVkOWQTZXgyZAF"><span class="tag tag-success" data-page-node-id="mX5BaCp5LMr2MGY2O4lxkb">正常</span></td><td data-page-node-id="Qy1r7F6zZa2thWKy5lAhXv">主 venv，semgrep 的快扫补充</td></tr>
+              <tr data-page-node-id="Xfpmw83BSCGDTQTzR2G3ju"><td data-page-node-id="SFynrm9D85K17wXCZvC2N8">DAST</td><td data-page-node-id="tqGrfMgWHht5RlGxxB0YvV">动态</td><td data-page-node-id="N3UkwfZWmAU3ELXiiivPu4"><span class="tag tag-info" data-page-node-id="QfE19Ua1ckz8TTG6W0pJWK">未启用</span></td><td data-page-node-id="thnXwgtu4Dz6zmSpuzuyIp">唯一可选引擎 Nuclei 为 Go 单 exe，违反"零下载软件"铁律，<b data-page-node-id="z1FVAvgtWp80dMkuMTHqX3">不做</b></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ============ 6. MQTT - 连接配置 ============ -->
+      <section class="page" id="mqtt-broker" data-page-node-id="pDXQb4jhT7Mz30TKPqurD2">
+        <div class="mod-nav" data-mod="mqtt">
+          <span class="mn-back" data-goto="home">&lt; 返回工作台</span>
+          <span class="mn-item" data-nav="mqtt-broker">连接配置</span>
+          <span class="mn-item" data-nav="mqtt-console">调试台<span class="mn-tag">内页</span></span>
+          <span class="mn-spacer"></span>
+          <span class="mn-hint">MQTT 测试模块</span>
+        </div>
+        <div class="page-header" data-page-node-id="TUoMHqbgoosDGp4SW94PXf">
+          <div class="page-title" data-page-node-id="7BoGfQz0ssWjoIuTHf89X1">MQTT 连接配置</div>
+          <div data-page-node-id="72XL2DH8LzBgC8RJfHcUsP"><button class="btn btn-primary" data-page-node-id="VMGcl5rBn3HtcPnkvBVFw7">新增 Broker</button></div>
+        </div>
+
+        <div class="alert alert-warning" data-page-node-id="smQIHJWUtbYPG57BsbD3sS">
+          <svg viewBox="0 0 24 24" style="width:18px;height:18px;flex-shrink:0" data-page-node-id="LygpBb8F1EesqYYpdMVz5n"><use href="#ic-warn" data-page-node-id="5FFn3ykPL0AP1JELm6SzSo"/></svg>
+          <div data-page-node-id="8rxb2KDNwJ7AqcjByYyflo"><b data-page-node-id="rfooWymeoAXICOGn1ba6fe">本模块不自带 Broker。</b>需由你填写外部 broker 的 host / port / 凭据——<b data-page-node-id="fNWzdnTf9k8rFLHvWZYXWh">填配置不等于安装软件</b>。
+          公共测试 broker（<code data-page-node-id="nQOM5fcrep0Pj74jUtRoK4">test.mosquitto.org</code> / <code data-page-node-id="3o3IfDqUw7zF5ZM0jVDLFe">broker.emqx.io</code>）任何人可订阅任意 topic 且不稳定，
+          <b data-page-node-id="IDFmAwgdQ7HGnPXbs13MSJ">仅可用于连通性验证，严禁发送敏感数据</b>。</div>
+        </div>
+
+        <div class="card" data-page-node-id="cd5gApMQcqbNuqhDBEPjFX">
+          <table class="tbl" data-page-node-id="7EgP5fdgeb6G77BGEXCOOk">
+            <thead data-page-node-id="U8f4DAEWdtD0nXza9XxFKL"><tr data-page-node-id="9AfOoSmCoDWxVPFFJeHLAZ">
+              <th data-page-node-id="XnFnJ1pLf2IGX53L8Y6bNi">名称</th><th data-page-node-id="ap23m9UhovRUmtoWBIGN6y">地址</th><th data-page-node-id="r3L5GFAF0vWGm5wXf5G2ZI">协议版本</th><th data-page-node-id="VP8pZ2RKz3UwQdMkBZWpLG">认证</th><th data-page-node-id="r6PHTPS5HHP94MXAVBe5Sk">最近连接</th><th data-page-node-id="kw31iJZ82BRSaMY93EWfr8">状态</th><th style="width:180px" data-page-node-id="3WZRjq78ivDssnEZqnexXs">操作</th>
+            </tr></thead>
+            <tbody data-page-node-id="63unxf5Z08VliULW7bcSHp">
+              <tr data-page-node-id="q6bZQ6Z7TwtaBhDV1i97ui">
+                <td class="link" data-goto="mqtt-console" data-page-node-id="bZ7BogOiDgpY3nZ6vDUa6i">测试环境 EMQX</td>
+                <td data-page-node-id="g6B4bzhA9sdBCdbGg3MVOX"><code data-page-node-id="uNfKNHxyvmfTjg9XsyBGV0">192.168.1.50:1883</code></td>
+                <td data-page-node-id="55Y2VD4c7F3pKjxArdA5eR"><span class="tag tag-primary" data-page-node-id="7r3LX83lRFZAajTi6XnguJ">MQTT 5.0</span></td>
+                <td data-page-node-id="10yUyQihmk0iXjKOILN8d4">用户名 / 密码</td>
+                <td data-page-node-id="P6V3WGACuDyXEpz9eHi8pX">2026-09-06 18:20</td>
+                <td data-page-node-id="qtY5CwF1fZmSNip47rhyGA"><span class="tag tag-success" data-page-node-id="HBdME9rs6bH09U6gXd2F89"><span class="status-dot dot-on" data-page-node-id="I4eadSvwCgba4dnidZy8Lg"></span>可连接</span></td>
+                <td data-page-node-id="tBQeNNMgyqKKloINxVtCnF"><button class="btn btn-sm" data-page-node-id="MEy5RHth573bJpfxU1HaTN">测试连接</button> <button class="btn btn-sm" data-goto="mqtt-console" data-page-node-id="5DeqsHAmjuFZahUYxTYGCN">调试台</button> <button class="btn btn-sm" data-page-node-id="3TFx2nAElO2bhWoj7ByIPu">编辑</button></td>
+              </tr>
+              <tr data-page-node-id="xQoiAig4g7P54kjy9v2y4f">
+                <td class="link" data-goto="mqtt-console" data-page-node-id="7i2SUlGFQbM7lVX3bXbDqj">预发环境 Mosquitto</td>
+                <td data-page-node-id="VlJlglWz9uAHonHoLA0hKH"><code data-page-node-id="4G6D8GpqZQfIZE19jkMlpn">mqtt-pre.example.com:8883</code></td>
+                <td data-page-node-id="7XnhmzPjnXmp9yz3STAMnZ"><span class="tag tag-primary" data-page-node-id="x1Sk6E2twchQ2kd9TN3Q9u">MQTT 5.0</span></td>
+                <td data-page-node-id="0GEt2sb5R8oOoFmXLxg1pS">TLS + 证书</td>
+                <td data-page-node-id="leIIcT2Xk2DxwLYYzfNgGp">2026-09-05 10:04</td>
+                <td data-page-node-id="65CDdIVzbjEGVzdLvYShQ9"><span class="tag tag-success" data-page-node-id="LlMX5JqllcA0gtPFUxo3XN"><span class="status-dot dot-on" data-page-node-id="cKbVMiUesWT3Vtcyqp8kHU"></span>可连接</span></td>
+                <td data-page-node-id="k8EhD7ChJKZw7VMxeq9Prm"><button class="btn btn-sm" data-page-node-id="snDMAsrD3XfXMgCXtECzcf">测试连接</button> <button class="btn btn-sm" data-goto="mqtt-console" data-page-node-id="fJZAbuIwQwLOcFFK7Skkkq">调试台</button> <button class="btn btn-sm" data-page-node-id="Y2ztTzDYIgRy4R55mPOODJ">编辑</button></td>
+              </tr>
+              <tr data-page-node-id="BqAOGZxdi3JLoFiS1ak4ND">
+                <td data-page-node-id="r1J2qw0XaUmHr3VpmyR4PA">公共 broker（仅连通性验证）</td>
+                <td data-page-node-id="KIBLHFGvJ3e4EsISRF13PP"><code data-page-node-id="abP5iaUE9uEAmeMz97sSus">broker.emqx.io:1883</code></td>
+                <td data-page-node-id="wdXlLZEgjYLV4UnQRw3aYE"><span class="tag tag-info" data-page-node-id="Z330L3MInDbtAXaOTPIP7E">MQTT 3.1.1</span></td>
+                <td data-page-node-id="vq7QxybykO0ldkEsuc5fz7">匿名</td>
+                <td data-page-node-id="YHSEpZkFuBjFjwRBF2w4Gq">2026-09-03 14:55</td>
+                <td data-page-node-id="glYCGisIGit8OOVmlnt7Ay"><span class="tag tag-warning" data-page-node-id="eprXVUZCsjfDaNfVct34ij"><span class="status-dot dot-off" data-page-node-id="xHgI9tBE7sCi9UQkdrbfRW"></span>未连接</span></td>
+                <td data-page-node-id="7DIhAH4AliGhQT497qdn2A"><button class="btn btn-sm" data-page-node-id="hpUtJ7zYakjKScGV2xbmxo">测试连接</button> <button class="btn btn-sm" data-page-node-id="wYDceF1h4Y0RXoCYQDtfwF">编辑</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="hint" data-page-node-id="ItynCEs4U1bzAcTPr2N0fF">依赖只有 <code data-page-node-id="CqSF1FivbaEhBv8ExI1qDQ">paho-mqtt 2.1.0</code> 一个包（零依赖单包），MQTT 5.0 全特性可测。Broker 凭据使用 <code data-page-node-id="h23QmufhkIATBAwRswKXK5">EncryptedCharField</code> 加密存储——泄露即等于可伪造设备接入生产物联网。</div>
+        </div>
+
+        <div class="card" data-page-node-id="sHLus8x5xuHXRuYeYqYxpW">
+          <div class="card-title" data-page-node-id="0nVRmFXcevi2fJcJIBpcAT">MQTT 测试用例</div>
+          <table class="tbl" data-page-node-id="v96SNHNFS3zF0Vhm363qZ1">
+            <thead data-page-node-id="u5hrfJOArqk75IN39Gx5YQ"><tr data-page-node-id="C2hi3BMZsGh0r7MwFBljWr"><th data-page-node-id="3NDGtksRzoFkB5EouvHWxf">用例名称</th><th data-page-node-id="22gVwEFG857zqHaLcXIEJr">类型</th><th data-page-node-id="DYCUqhRQBa9b8Ly4nit5ER">Topic</th><th data-page-node-id="J9M6eJuEghJuDDerTS04OA">断言</th><th data-page-node-id="suVJRnLiQW6HY9maBzjAIq">最近结果</th><th data-page-node-id="Ep30XCwcFZ1o7FIeLCDzDv">操作</th></tr></thead>
+            <tbody data-page-node-id="AQj9PHpngrJnKfGpCOCMsv">
+              <tr data-page-node-id="7e98OMqGAhih9r1O4IzX8p"><td data-page-node-id="oHnAvE6ZPZKQQDYjsYvm8I">设备上报温度解析</td><td data-page-node-id="ue0M4GUmpJZq3Cp0GvgVVa"><span class="tag tag-primary" data-page-node-id="tVgP1Hf5WQGRNVBWlHZ05A">订阅</span></td><td data-page-node-id="RGsEJFW2JfUczPaaYCRZNa"><code data-page-node-id="wM9FncovaGAAuqZ4UewOHr">device/+/telemetry</code></td><td data-page-node-id="NFuVXKLkLngn3rmev8HgSW">JSON 字段校验 + 范围断言</td><td data-page-node-id="CXIWwEw3fc9sUFhErpAhLr"><span class="tag tag-success" data-page-node-id="GbwHMFh5X9vkvKaw1JWmI0">通过</span></td><td data-page-node-id="NBNbF7N9QS7OgdytwYUTG6"><button class="btn btn-sm" data-page-node-id="4s4KdfPY0keUM4qGTqNRhU">执行</button></td></tr>
+              <tr data-page-node-id="lfoUHnQW9xAUxfARw1kFtM"><td data-page-node-id="J801qw0oV1b08KEE5AYv2u">下发开关指令并确认</td><td data-page-node-id="v3nb3hfMD2fX1s3Ku6AbFV"><span class="tag tag-warning" data-page-node-id="JmtX31q4mw2uQuHhso2ZLb">发布</span></td><td data-page-node-id="4IbiNtb9XjMRmmPopu63gA"><code data-page-node-id="gHI5fS3KhL4AkSyGz5nVwb">device/001/cmd</code></td><td data-page-node-id="mVbMU7wAGjRAdZFTdUwAlb">3 秒内收到 ACK</td><td data-page-node-id="JZ99QO1Qz1sKgaEoqfrI2q"><span class="tag tag-success" data-page-node-id="uk4SkuGEaz9V2fcHgFbQis">通过</span></td><td data-page-node-id="QjFxYzgdLkl8OJP4sB8Sob"><button class="btn btn-sm" data-page-node-id="6ZHaliTF4xaI4DsBIwZYPF">执行</button></td></tr>
+              <tr data-page-node-id="dHL1C03FH4Ar6t0jQnGvTd"><td data-page-node-id="ByWU81nkXxnsXWhetgprHn">断线重连消息补偿</td><td data-page-node-id="XSL8dCo9DfJ1YfSCWNCRYc"><span class="tag tag-info" data-page-node-id="srjINGtu9vAyIyu2evWbYp">会话</span></td><td data-page-node-id="wEHxXI3vOLODOU6aCxngHt"><code data-page-node-id="GRnLpu9zfMmIFquepKqKMT">device/001/#</code></td><td data-page-node-id="Lx4wDHUXKm4yNduDv54pTv">重连后补收 QoS1 消息</td><td data-page-node-id="MYH3e6nMZPnKi0ah3PyG47"><span class="tag tag-danger" data-page-node-id="IEbPLNnnABBcxA8fNbxhvA">失败</span></td><td data-page-node-id="r8DCxCjHrDyY8dmI8WH749"><button class="btn btn-sm" data-page-node-id="ShTCgAoejscRrQxzuMrCuW">执行</button></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ============ 7. MQTT - 调试台 ============ -->
+      <section class="page" id="mqtt-console" data-page-node-id="TEpxr9LqpHWmQ4ZBnyYsV7">
+        <div class="mod-nav" data-mod="mqtt">
+          <span class="mn-back" data-goto="home">&lt; 返回工作台</span>
+          <span class="mn-item" data-nav="mqtt-broker">连接配置</span>
+          <span class="mn-item" data-nav="mqtt-console">调试台<span class="mn-tag">内页</span></span>
+          <span class="mn-spacer"></span>
+          <span class="mn-hint">由「连接配置」选择 Broker 后进入</span>
+        </div>
+        <div class="page-header" data-page-node-id="fvSYUsImEi9p8ejzbuxiUx">
+          <div class="page-title" data-page-node-id="qKi3uMZanic1qiWrGRsVqw">MQTT 调试台 · 测试环境 EMQX</div>
+          <div data-page-node-id="BODWR0HZeByyBEs5ffGdNT">
+            <button class="btn" id="btn-mqtt-stop" disabled data-page-node-id="Z32BOBocaLv8SB7IBDfVle">停止监听</button>
+            <button class="btn btn-success" id="btn-mqtt-start" data-page-node-id="RcmLDTdb0pTZJV0e2bhFFI">开始监听</button>
+          </div>
+        </div>
+
+        <div class="alert alert-info" data-page-node-id="UcU6pvlO0IrokFF8x3uIu5">
+          <svg viewBox="0 0 24 24" style="width:18px;height:18px;flex-shrink:0" data-page-node-id="Ep8kG3I0SkJjSeu7jdRdiN"><use href="#ic-info" data-page-node-id="9b4dNznPPGtuoamqGP2LrG"/></svg>
+          <div data-page-node-id="jisNOCO9DJz0tTZCyBU9Sp"><b data-page-node-id="UFXFztIFfpZNxXOGIHMEpp">长监听不进 Celery。</b>几小时的订阅会话若占用队列会让压测与安全扫描全部饿死，
+          因此由视图直接拉起独立进程（<code data-page-node-id="7MSFtAuX91vVCmX5NbYmrv">python -m apps.mqtt_testing.worker</code>），可随时 kill。
+          Django 重启后子进程仍存活、消息继续落库，WS 断开由前端重连后从 <code data-page-node-id="8BYylumPvZ0AxpKXZBOJ1r">MqttMessage</code> 表恢复历史。</div>
+        </div>
+
+        <div class="card" data-page-node-id="1I2vAnXE8UGW8nB8515RHM">
+          <div class="form-row" data-page-node-id="n6WwybLAgyyDEUYNcAdZ9l">
+            <div class="field" data-page-node-id="IygnQrddoEYEPNE1Cqdvo9"><label data-page-node-id="55iCe52l8rspEr6myABTDU">Broker</label>
+              <select class="select" data-page-node-id="6DmhQYl82bFXcLBTZzYdHq"><option data-page-node-id="Aofwq57RIrhcfmGOXLGhJw">测试环境 EMQX (192.168.1.50:1883)</option><option data-page-node-id="wGmp0D129BS6MxDCnAk5gb">预发环境 Mosquitto</option></select>
+            </div>
+            <div class="field" data-page-node-id="WFwSTMNa2E65QCeuh9ynIE"><label data-page-node-id="MpdJuaZ4ZEaHgtBkvj0Y0m">订阅 Topic</label><input class="input" value="device/+/telemetry" style="min-width:260px" data-page-node-id="kBJZ0RHNjsGskFyLPo2uLc"></div>
+            <div class="field" data-page-node-id="rne97ayY8p4aQB2is4lDy9"><label data-page-node-id="ENPy8Yy4KpIkQRj7Qvl2Z1">QoS</label>
+              <select class="select" style="min-width:100px" data-page-node-id="40BGGUKtdEk3bTkruC0XyR"><option data-page-node-id="Tv3J2031PxrItBTmzT1xo0">0</option><option selected data-page-node-id="kenQqvHRKl360iE1Hbgu5i">1</option><option data-page-node-id="xud00aAVjFKDYCFNwKuJB6">2</option></select>
+            </div>
+            <div class="field" data-page-node-id="2QHpOdNQOyxkzDT9cZLA2C"><label data-page-node-id="CTeE3SNzTeU4Z6OGUpMAdY">连接状态</label>
+              <div style="height:34px;display:flex;align-items:center" data-page-node-id="KOrndVLjtQUGohufCCQyqr">
+                <span class="tag tag-info" id="mqtt-state" data-page-node-id="lydf0ptGaOilzYSdUxnHxC"><span class="status-dot dot-off" data-page-node-id="TW3IHw7DBVtNHWuYVZa73K"></span>未连接</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="console" data-page-node-id="5P4xnVI8z1AjPEoD6rsc1T">
+          <div class="card" data-page-node-id="WbBCmtrCRFuTCT8xHvuhYi">
+            <div class="card-title" data-page-node-id="x8M9GvnOkHk9mgKroFFSPY">实时消息流</div>
+            <div class="msg-list" id="msg-list" data-page-node-id="ry7NIvxVFSI2Aq0DUYmFmr">
+              <div class="msg-item" style="color:#c0c4cc;justify-content:center" data-page-node-id="vZeUYZrEDNzZMmoTKdIugR">点击「开始监听」后消息将实时追加</div>
+            </div>
+            <div class="hint" data-page-node-id="bn5dw6v7mRji6iBMd7yzBH">单 run 消息上限默认 5000 条（超出停止记录并提示），前端虚拟滚动渲染。</div>
+          </div>
+
+          <div class="card" data-page-node-id="eJH1IhTJk63THCVFGPkHbJ">
+            <div class="card-title" data-page-node-id="i5bNNSWxZOawydUv56tPxh">发布消息</div>
+            <div class="field" style="margin-bottom:12px" data-page-node-id="xoEU3PAtNyYFSagY5c3Ws2"><label data-page-node-id="tmx3oNcEYeWru0V547oFhd">Topic</label><input class="input" value="device/001/cmd" style="width:100%" data-page-node-id="aGa5AZZs7yPjpznqv7GNLE"></div>
+            <div class="field" style="margin-bottom:12px" data-page-node-id="DGpbkgFPzQiZiMmidmU6ih"><label data-page-node-id="Q9OrH5zuWfrdRXS6O3Cg0g">Payload</label>
+              <textarea class="input" style="height:120px;width:100%;padding:8px 11px;font-family:Consolas,monospace;line-height:1.6">{
+  "cmd": "switch",
+  "value": 1,
+  "ts": 1757212800
+}</textarea>
+            </div>
+            <div class="form-row" style="margin-bottom:0" data-page-node-id="nz9xKh6IGovqDLLJFWclh4">
+              <button class="btn btn-primary" data-page-node-id="Lq2rG43AA8fKIwJzK2D9Cy">发布</button>
+              <button class="btn" data-page-node-id="PKzQe2ucU3gSIx5s0EmjPI">清空</button>
+            </div>
+
+            <div class="card-title" style="margin-top:24px" data-page-node-id="1EyY4zlUcwMSU593yzZhyw">本轮统计</div>
+            <div class="metrics" style="grid-template-columns:repeat(3,1fr);margin-bottom:0" data-page-node-id="BC63d0BFK1dOmPEJPt63Fk">
+              <div class="metric" style="padding:14px" data-page-node-id="YzhSnHObuHKxvww2bdsUIo"><div class="label" data-page-node-id="nqr7MdA3rMsOezzanv0DzU">已接收</div><div class="value num" id="mqtt-recv" style="font-size:20px" data-page-node-id="SpDgpX1pcGxnMZFsMfr1mA">0</div></div>
+              <div class="metric" style="padding:14px" data-page-node-id="UEnHCRCpOFeVUjHIBYgLqo"><div class="label" data-page-node-id="79lqCvKxbpaU2PTEj1inSK">已发布</div><div class="value num" style="font-size:20px" data-page-node-id="Ggq28PeCw9Get88KB6isA3">0</div></div>
+              <div class="metric" style="padding:14px" data-page-node-id="CPn3WjFgzb9P9PgIBQVheH"><div class="label" data-page-node-id="QHlFq7VhOzs1UFsLGYzvFS">断言失败</div><div class="value num" style="font-size:20px" data-page-node-id="Do1wkmjlII9E13BhmSfyOh">0</div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</div>
+
+<script>
+// ---------- 页面切换 ----------
+var TITLES = {
+  'home': '首页 / 工作台',
+  'perf-list': '性能测试 / 压测场景',
+  'perf-run': '性能测试 / 执行详情',
+  'sec-list': '安全扫描 / 扫描任务',
+  'sec-result': '安全扫描 / 扫描结果',
+  'mqtt-broker': 'MQTT 测试 / 连接配置',
+  'mqtt-console': 'MQTT 测试 / 调试台'
+};
+function go(id) {
+  document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+  var el = document.getElementById(id);
+  if (el) el.classList.add('active');
+  document.querySelectorAll('.menu-item').forEach(function (m) {
+    m.classList.toggle('active', m.getAttribute('data-page') === id);
+  });
+  document.getElementById('crumb').innerHTML = (TITLES[id] || '').replace(/\/\s*([^/]+)$/, '/ <b>$1</b>');
+  // 模块内导航栏：只高亮当前页面所属模块的那一条
+  document.querySelectorAll('.mod-nav').forEach(function (nav) {
+    nav.querySelectorAll('.mn-item').forEach(function (it) {
+      it.classList.toggle('active', it.getAttribute('data-nav') === id);
+    });
+  });
+  document.querySelector('.content').scrollTop = 0;
+}
+document.querySelectorAll('.menu-item[data-page]').forEach(function (m) {
+  m.addEventListener('click', function () { go(m.getAttribute('data-page')); });
+});
+document.querySelectorAll('[data-goto]').forEach(function (b) {
+  b.addEventListener('click', function (e) { e.stopPropagation(); go(b.getAttribute('data-goto')); });
+});
+
+// ---------- 图表网格 ----------
+(function () {
+  var g = document.getElementById('grid'), s = '';
+  for (var i = 0; i <= 4; i++) {
+    var y = 20 + i * 55;
+    s += '<line x1="50" y1="' + y + '" x2="880" y2="' + y + '" stroke="#ebeef5" stroke-width="1"/>';
+    s += '<text x="42" y="' + (y + 4) + '" text-anchor="end" font-size="11" fill="#c0c4cc">' + (400 - i * 100) + '</text>';
+  }
+  s += '<line x1="50" y1="240" x2="880" y2="240" stroke="#dcdfe6" stroke-width="1"/>';
+  g.innerHTML = s;
+})();
+
+// ---------- 压测模拟 ----------
+var MAX_PTS = 60, W = 830, H = 220, Y0 = 240;
+var pts = [], timer = null, elapsed = 0, total = 0, failTotal = 0;
+
+function toPoints(arr, max) {
+  return arr.map(function (v, i) {
+    var x = 50 + (i / (MAX_PTS - 1)) * W;
+    var y = Y0 - (Math.min(v, max) / max) * H;
+    return x.toFixed(1) + ',' + y.toFixed(1);
+  }).join(' ');
+}
+function log(msg, lv) {
+  var p = document.getElementById('log');
+  var d = new Date();
+  var ts = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2);
+  var line = document.createElement('div');
+  line.innerHTML = '<span class="ts">' + ts + '</span> <span class="lv-' + (lv || 'info') + '">' + msg + '</span>';
+  p.appendChild(line);
+  p.scrollTop = p.scrollHeight;
+}
+function tick() {
+  elapsed++;
+  var ramp = Math.min(elapsed / 20, 1);
+  var users = Math.round(200 * ramp);
+  var rps = +(users * 0.55 * (0.9 + Math.random() * 0.2)).toFixed(1);
+  var p95 = Math.round(90 + 70 * ramp + Math.random() * 40);
+  var failsSec = Math.random() < 0.25 ? Math.round(Math.random() * 3) : 0;
+  total += Math.round(rps); failTotal += failsSec;
+  pts.push({ rps: rps, p95: p95, fail: failsSec });
+  if (pts.length > MAX_PTS) pts.shift();
+
+  document.getElementById('line-rps').setAttribute('points', toPoints(pts.map(function (p) { return p.rps; }), 140));
+  document.getElementById('line-p95').setAttribute('points', toPoints(pts.map(function (p) { return p.p95; }), 400));
+  document.getElementById('line-fail').setAttribute('points', toPoints(pts.map(function (p) { return p.fail; }), 400));
+
+  document.getElementById('m-users').textContent = users;
+  document.getElementById('m-rps').textContent = rps.toFixed(1);
+  document.getElementById('m-p95').innerHTML = p95 + '<span class="unit">ms</span>';
+  document.getElementById('m-fail').innerHTML = ((failTotal / total) * 100).toFixed(2) + '<span class="unit">%</span>';
+  document.getElementById('m-total').textContent = total;
+  document.getElementById('m-elapsed').textContent = elapsed;
+
+  if (elapsed === 1) log('提交任务到 longrun 队列，等待专用 worker 领取', 'info');
+  if (elapsed === 2) log('worker 已领取，启动 locust --headless -u 200 -r 20 --csv', 'info');
+  if (elapsed === 3) log('tail stats_history.csv，采样间隔约 1 行/秒', 'ok');
+  if (elapsed === 8) log('并发爬升至 ' + users + '，RPS ' + rps, 'info');
+  if (failsSec > 0) log('捕获 ' + failsSec + ' 个失败请求（' + p95 + ' ms）', 'warn');
+  if (elapsed === 20) log('并发已达目标 200，进入稳定期', 'ok');
+}
+function startRun() {
+  if (timer) return;
+  pts = []; elapsed = 0; total = 0; failTotal = 0;
+  document.getElementById('log').innerHTML = '';
+  document.getElementById('btn-start').disabled = true;
+  document.getElementById('btn-stop').disabled = false;
+  document.getElementById('run-status').className = 'alert alert-warning';
+  document.getElementById('run-status').innerHTML =
+    '<svg viewBox="0 0 24 24" style="width:18px;height:18px;flex-shrink:0"><use href="#ic-warn"/></svg>' +
+    '<div><b>运行中。</b>压测任务正在 <code>longrun</code> 队列执行。默认队列不受影响，' +
+    '流水线生成与自动化执行可正常进行。可随时停止——将先写 CANCEL 哨兵，5 秒后强制杀进程树。</div>';
+  log('任务入队：queue=longrun, 队列位置 1', 'info');
+  timer = setInterval(tick, 1000);
+}
+function stopRun() {
+  if (!timer) return;
+  clearInterval(timer); timer = null;
+  document.getElementById('btn-start').disabled = false;
+  document.getElementById('btn-stop').disabled = true;
+  document.getElementById('run-status').className = 'alert alert-info';
+  document.getElementById('run-status').innerHTML =
+    '<svg viewBox="0 0 24 24" style="width:18px;height:18px;flex-shrink:0"><use href="#ic-info"/></svg>' +
+    '<div><b>已停止。</b>已写入 CANCEL 哨兵文件，子进程在 5 秒宽限内退出并清理进程树。' +
+    '已产出 <code>stats.csv</code> 与 HTML 报告，可下载。</div>';
+  log('收到停止指令，写入 CANCEL 哨兵', 'warn');
+  log('等待子进程优雅退出（5s 宽限）...', 'info');
+  log('进程树已清理，任务标记 stopped', 'ok');
+}
+document.getElementById('btn-start').addEventListener('click', startRun);
+document.getElementById('btn-stop').addEventListener('click', stopRun);
+
+// ---------- MQTT 消息流模拟 ----------
+var mTimer = null, mCount = 0;
+var topics = ['device/001/telemetry', 'device/002/telemetry', 'device/003/telemetry', 'device/001/status'];
+function pushMsg() {
+  var t = topics[Math.floor(Math.random() * topics.length)];
+  var temp = (24 + Math.random() * 8).toFixed(1);
+  var hum = (50 + Math.random() * 20).toFixed(0);
+  var list = document.getElementById('msg-list');
+  if (mCount === 0) list.innerHTML = '';
+  var d = new Date();
+  var ts = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2);
+  var item = document.createElement('div');
+  item.className = 'msg-item';
+  item.innerHTML = '<span class="dir dir-in">IN</span>' +
+    '<span class="topic">' + t + '</span>' +
+    '<span class="payload">{"temp":' + temp + ',"hum":' + hum + ',"ts":' + ts + '}</span>' +
+    '<span class="qos">QoS 1</span>';
+  list.appendChild(item);
+  list.scrollTop = list.scrollHeight;
+  mCount++;
+  document.getElementById('mqtt-recv').textContent = mCount;
+}
+document.getElementById('btn-mqtt-start').addEventListener('click', function () {
+  if (mTimer) return;
+  this.disabled = true;
+  document.getElementById('btn-mqtt-stop').disabled = false;
+  document.getElementById('mqtt-state').className = 'tag tag-success';
+  document.getElementById('mqtt-state').innerHTML = '<span class="status-dot dot-on"></span>已连接 · 监听中';
+  mTimer = setInterval(pushMsg, 900);
+});
+document.getElementById('btn-mqtt-stop').addEventListener('click', function () {
+  if (!mTimer) return;
+  clearInterval(mTimer); mTimer = null;
+  this.disabled = true;
+  document.getElementById('btn-mqtt-start').disabled = false;
+  document.getElementById('mqtt-state').className = 'tag tag-info';
+  document.getElementById('mqtt-state').innerHTML = '<span class="status-dot dot-off"></span>已断开';
+});
+
+// ---------- 扫描结果 tab 切换（仅视觉） ----------
+document.querySelectorAll('.tab').forEach(function (t) {
+  t.addEventListener('click', function () {
+    t.parentNode.querySelectorAll('.tab').forEach(function (x) { x.classList.remove('active'); });
+    t.classList.add('active');
+  });
+});
+</script>
+</body>
+</html>

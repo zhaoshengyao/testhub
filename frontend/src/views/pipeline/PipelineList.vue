@@ -67,10 +67,16 @@
           {{ formatDate(row.created_at) }}
         </template>
       </el-table-column>
-      <el-table-column :label="$t('pipeline.actions')" width="200" fixed="right">
+      <el-table-column :label="$t('pipeline.actions')" width="260" fixed="right">
         <template #default="{ row }">
           <el-button type="primary" link size="small" @click="viewDetail(row)">
             {{ $t('pipeline.viewDetail') }}
+          </el-button>
+          <el-button
+            v-if="row.status === 'failed' || row.status === 'created' || row.status === 'completed'"
+            type="success" link size="small" @click="openEditDialog(row)"
+          >
+            {{ $t('pipeline.edit') }}
           </el-button>
           <el-button
             v-if="row.status === 'failed' || row.status === 'created' || row.status === 'completed'"
@@ -92,188 +98,57 @@
       width="600px"
       destroy-on-close
     >
-      <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="120px">
-        <el-form-item :label="$t('pipeline.pipelineName')" prop="name">
-          <el-input v-model="createForm.name" :placeholder="$t('pipeline.pipelineNamePlaceholder')" />
-        </el-form-item>
-        <el-form-item :label="$t('pipeline.selectProject')" prop="project_id">
-          <el-select v-model="createForm.project_id" :placeholder="$t('pipeline.selectProjectPlaceholder')" filterable style="width: 100%">
-            <ProjectOptions :projects="projects" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label="$t('pipeline.requirementSource')" prop="source">
-          <el-radio-group v-model="createForm.source">
-            <el-radio value="text">{{ $t('pipeline.sourceText') }}</el-radio>
-            <el-radio value="ai_recognition">{{ $t('pipeline.sourceAiRecognition') }}</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item
-          v-if="createForm.source === 'text'"
-          :label="$t('pipeline.requirementText')"
-          prop="requirement_text"
-        >
-          <el-input
-            v-model="createForm.requirement_text"
-            type="textarea"
-            :rows="6"
-            :placeholder="$t('pipeline.requirementTextPlaceholder')"
-          />
-          <div v-if="docRecognized" style="color: #67c23a; font-size: 12px; margin-top: 4px">{{ $t('pipeline.filledFromDoc') }}</div>
-        </el-form-item>
-        <el-form-item
-          v-if="createForm.source === 'text'"
-          :label="$t('pipeline.requirementDoc')"
-        >
-          <div style="display: flex; align-items: center; gap: 12px; width: 100%">
-            <el-input
-              :model-value="documentFileName"
-              :placeholder="$t('pipeline.requirementDocPlaceholder')"
-              readonly
-              style="flex: 1"
-            />
-            <el-upload
-              action="#"
-              :auto-upload="false"
-              :show-file-list="false"
-              :on-change="onDocumentChange"
-              :disabled="recognizing"
-            >
-              <el-button>{{ $t('pipeline.selectDoc') }}</el-button>
-            </el-upload>
-            <el-button
-              type="primary"
-              :loading="recognizing"
-              :disabled="!documentFile"
-              @click="recognizeDocument"
-            >{{ $t('pipeline.recognizeDoc') }}</el-button>
-          </div>
-          <div style="color: #909399; font-size: 12px; margin-top: 4px">{{ $t('pipeline.requirementDocTip') }}</div>
-        </el-form-item>
-        <el-form-item
-          v-if="createForm.source === 'ai_recognition'"
-          :label="$t('pipeline.targetUrl')"
-          prop="target_url"
-        >
-          <el-input v-model="createForm.target_url" :placeholder="$t('pipeline.targetUrlPlaceholder')" />
-        </el-form-item>
-        <el-form-item :label="$t('pipeline.aiInstruction')">
-          <el-input
-            v-model="createForm.ai_instruction"
-            type="textarea"
-            :rows="3"
-            :placeholder="$t('pipeline.aiInstructionPlaceholder')"
-          />
-        </el-form-item>
-        <el-form-item :label="$t('pipeline.autoReview')">
-          <el-switch v-model="createForm.auto_review" />
-          <span style="margin-left: 8px; color: #909399; font-size: 13px">{{ $t('pipeline.autoReviewDesc') }}</span>
-        </el-form-item>
-
-        <!-- 接口扫描（Phase 2） -->
-        <el-divider content-position="left">{{ $t('pipeline.interfaceScan') }}</el-divider>
-        <el-form-item :label="$t('pipeline.enableInterfaceScan')">
-          <el-switch v-model="createForm.api_scan_enabled" />
-          <span style="margin-left: 8px; color: #909399; font-size: 13px">{{ $t('pipeline.interfaceScanDesc') }}</span>
-        </el-form-item>
-        <template v-if="createForm.api_scan_enabled">
-          <el-form-item :label="$t('pipeline.selectApiProject')" prop="api_project_id">
-            <el-select v-model="createForm.api_project_id" :placeholder="$t('pipeline.selectApiProjectPlaceholder')" filterable style="width: 100%">
-              <ProjectOptions :projects="apiProjects" />
-            </el-select>
-          </el-form-item>
-
-          <!-- 采集策略：两个入口分开（全量扫描 / Swagger 导入） -->
-          <el-form-item :label="$t('pipeline.scanStrategy')">
-            <el-radio-group v-model="createForm.api_strategy">
-              <el-radio value="crawl">{{ $t('pipeline.scanStrategyCrawl') }}</el-radio>
-              <el-radio value="swagger">{{ $t('pipeline.scanStrategySwagger') }}</el-radio>
-            </el-radio-group>
-            <span style="margin-left: 8px; color: #909399; font-size: 13px">{{ $t('pipeline.scanStrategyDesc') }}</span>
-          </el-form-item>
-
-          <!-- 入口 A：全量扫描（浏览器抓包） -->
-          <template v-if="createForm.api_strategy === 'crawl'">
-            <el-form-item :label="$t('pipeline.scanTargetUrl')">
-              <el-input v-model="createForm.target_url" :placeholder="$t('pipeline.scanTargetUrlPlaceholder')" />
-            </el-form-item>
-            <el-form-item :label="$t('pipeline.loginAccount')">
-              <el-input v-model="createForm.api_account" :placeholder="$t('pipeline.loginAccount')" style="width: 48%; margin-right: 4%" />
-              <el-input v-model="createForm.api_password" type="password" show-password :placeholder="$t('pipeline.loginPassword')" style="width: 48%" />
-            </el-form-item>
-            <el-form-item :label="$t('pipeline.loginSelectors')">
-              <div style="width: 100%">
-                <div style="display: flex; gap: 8px">
-                  <el-input v-model="createForm.api_username_sel" :placeholder="$t('pipeline.usernameSelectorPlaceholder')" style="flex: 1" />
-                  <el-input v-model="createForm.api_password_sel" :placeholder="$t('pipeline.passwordSelectorPlaceholder')" style="flex: 1" />
-                  <el-input v-model="createForm.api_submit_sel" :placeholder="$t('pipeline.submitSelectorPlaceholder')" style="flex: 1" />
-                </div>
-                <div style="color: #909399; font-size: 12px; margin-top: 4px">{{ $t('pipeline.loginSelectorsTip') }}</div>
-              </div>
-            </el-form-item>
-            <el-form-item :label="$t('pipeline.reuseStorageState')">
-              <el-switch v-model="createForm.reuse_storage_state" />
-              <span style="margin-left: 8px; color: #909399; font-size: 13px">{{ $t('pipeline.reuseStorageStateDesc') }}</span>
-            </el-form-item>
-            <el-form-item :label="$t('pipeline.scanMode')">
-              <el-radio-group v-model="createForm.api_mode">
-                <el-radio value="crawl">{{ $t('pipeline.scanModeCrawl') }}</el-radio>
-                <el-radio value="ai">{{ $t('pipeline.scanModeAi') }}</el-radio>
-              </el-radio-group>
-              <span style="margin-left: 8px; color: #909399; font-size: 13px">{{ $t('pipeline.scanModeDesc') }}</span>
-            </el-form-item>
-            <el-form-item v-if="createForm.api_mode === 'ai'" :label="$t('pipeline.exploreGoal')">
-              <el-input v-model="createForm.api_goal" type="textarea" :rows="3"
-                        :placeholder="$t('pipeline.exploreGoalPlaceholder')" />
-            </el-form-item>
-            <el-form-item :label="$t('pipeline.scanDomains')">
-              <el-input v-model="createForm.api_domains" :placeholder="$t('pipeline.scanDomainsPlaceholder')" />
-            </el-form-item>
-          </template>
-
-          <!-- 入口 B：Swagger / OpenAPI 规范导入（与全量扫描入口分开） -->
-          <template v-if="createForm.api_strategy === 'swagger'">
-            <el-form-item :label="$t('pipeline.swaggerUrl')">
-              <el-input v-model="createForm.swagger_url" :placeholder="$t('pipeline.swaggerUrlPlaceholder')" style="width: 76%" />
-              <el-button style="margin-left: 8px" :loading="discovering" @click="handleDiscoverSwagger">
-                {{ $t('pipeline.swaggerDiscover') }}
-              </el-button>
-            </el-form-item>
-            <el-form-item :label="$t('pipeline.swaggerTip')">
-              <span style="color: #909399; font-size: 13px">{{ $t('pipeline.swaggerTipDesc') }}</span>
-            </el-form-item>
-          </template>
-        </template>
-
-        <!-- UI 自动化用例生成（方案A 轻量映射） -->
-        <el-divider content-position="left">{{ $t('pipeline.uiAutomation') }}</el-divider>
-        <el-form-item :label="$t('pipeline.enableUiAutomation')">
-          <el-switch v-model="createForm.ui_automation_enabled" />
-          <span style="margin-left: 8px; color: #909399; font-size: 13px">{{ $t('pipeline.uiAutomationDesc') }}</span>
-        </el-form-item>
-        <el-form-item v-if="createForm.ui_automation_enabled" :label="$t('pipeline.selectUiProject')" prop="ui_project_id">
-          <el-select v-model="createForm.ui_project_id" :placeholder="$t('pipeline.selectUiProjectPlaceholder')" filterable style="width: 100%">
-            <ProjectOptions :projects="projects" />
-          </el-select>
-        </el-form-item>
-      </el-form>
+      <PipelineRunForm
+        v-if="createDialogVisible"
+        ref="createFormComp"
+        v-model="createForm"
+        :projects="projects"
+        :api-projects="apiProjects"
+        @submit="handleCreate"
+      />
       <template #footer>
         <el-button @click="createDialogVisible = false">{{ $t('common.cancel') }}</el-button>
-        <el-button type="primary" :loading="submitting" @click="handleCreate">{{ $t('pipeline.submit') }}</el-button>
+        <el-button type="primary" :loading="submitting" @click="submitCreate">{{ $t('pipeline.submit') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 编辑流水线对话框（仅终态可见按钮；后端同样校验） -->
+    <el-dialog
+      v-model="editDialogVisible"
+      :title="$t('pipeline.editPipeline')"
+      width="600px"
+      destroy-on-close
+    >
+      <div v-if="editLoading" style="padding: 20px; text-align: center">
+        <el-icon class="is-loading" style="font-size: 24px"><Loading /></el-icon>
+      </div>
+      <PipelineRunForm
+        v-if="editDialogVisible && !editLoading"
+        ref="editFormComp"
+        v-model="editForm"
+        :projects="projects"
+        :api-projects="apiProjects"
+        @submit="handleEdit"
+      />
+      <template #footer>
+        <el-button @click="editDialogVisible = false">{{ $t('common.cancel') }}</el-button>
+        <el-button :loading="submitting" @click="submitEdit('save')">{{ $t('pipeline.saveConfig') }}</el-button>
+        <el-button type="primary" :loading="submitting" @click="submitEdit('save_rerun')">{{ $t('pipeline.saveAndRerun') }}</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, reactive, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { getPipelineRuns, createPipelineRun, deletePipelineRun, retryPipelineRun, discoverSwagger } from '@/api/pipeline'
+import { getPipelineRuns, createPipelineRun, updatePipelineRun, deletePipelineRun, retryPipelineRun, getPipelineRunDetail, discoverSwagger } from '@/api/pipeline'
 import { getProjects } from '@/api/projects'
-import request from '@/utils/api'
 import { getApiProjects } from '@/api/api-testing'
 import ProjectOptions from '@/components/ProjectOptions.vue'
+import PipelineRunForm from './PipelineRunForm.vue'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -283,13 +158,18 @@ const loading = ref(false)
 const searchQuery = ref('')
 const statusFilter = ref('')
 const createDialogVisible = ref(false)
+const editDialogVisible = ref(false)
+const editLoading = ref(false)
 const submitting = ref(false)
-const discovering = ref(false)
-const createFormRef = ref(null)
+const createFormComp = ref(null)
+const editFormComp = ref(null)
+const editingRunId = ref(null)
+// 'save' = 仅保存配置；'save_rerun' = 保存后立即重跑
+const pendingEditAction = ref('save')
 const projects = ref([])
 const apiProjects = ref([])
 
-const createForm = reactive({
+const emptyForm = () => ({
   name: '',
   project_id: '',
   source: 'text',
@@ -312,29 +192,12 @@ const createForm = reactive({
   swagger_url: '',
   ui_automation_enabled: false,
   ui_project_id: '',
+  // 编辑态：原 run 已加密存储凭据时为 true（密码框留空 = 不修改）
+  has_credentials: false,
 })
 
-// 文本需求 - 文档识别（复用 requirement_analysis 文档解析链路）
-const documentFile = ref(null)
-const documentFileName = ref('')
-const recognizing = ref(false)
-const docRecognized = ref(false)
-
-const createRules = computed(() => ({
-  name: [{ required: true, message: t('pipeline.pipelineNameRequired'), trigger: 'blur' }],
-  project_id: [{ required: true, message: t('pipeline.selectProjectRequired'), trigger: 'change' }],
-  source: [{ required: true, message: t('pipeline.requirementSourceRequired'), trigger: 'change' }],
-  requirement_text: [{
-    required: createForm.source === 'text' && !docRecognized.value,
-    message: t('pipeline.requirementTextRequired'),
-    trigger: 'blur',
-  }],
-  target_url: [{
-    required: createForm.source === 'ai_recognition',
-    message: t('pipeline.targetUrlRequired'),
-    trigger: 'blur',
-  }],
-}))
+const createForm = reactive(emptyForm())
+const editForm = reactive(emptyForm())
 
 const statusMap = {
   created: t('pipeline.statusCreated'),
@@ -405,167 +268,124 @@ async function loadApiProjects() {
 }
 
 function showCreateDialog() {
-  Object.assign(createForm, {
-    name: '', project_id: '', source: 'text', requirement_text: '', target_url: '',
-    ai_instruction: t('pipeline.defaultAiInstruction'), auto_review: true,
-    api_scan_enabled: false, api_project_id: '', api_strategy: 'crawl', api_account: '', api_password: '',
-    api_username_sel: '', api_password_sel: '', api_submit_sel: '',
-    reuse_storage_state: false, api_mode: 'crawl', api_goal: '', api_domains: '', swagger_url: '',
-    ui_automation_enabled: false, ui_project_id: '',
-  })
-  documentFile.value = null
-  documentFileName.value = ''
-  docRecognized.value = false
+  Object.assign(createForm, emptyForm(), { ai_instruction: t('pipeline.defaultAiInstruction') })
+  createFormComp.value?.resetDocState()
   createDialogVisible.value = true
 }
 
-// 选择文档（el-upload on-change：file.raw 为原生 File）
-function onDocumentChange(uploadFile) {
-  const f = uploadFile?.raw || (uploadFile instanceof File ? uploadFile : null)
-  if (!f) return
-  documentFile.value = f
-  documentFileName.value = f.name
-}
-
-// 上传并识别文档文本，填入需求文本
-async function recognizeDocument() {
-  if (!documentFile.value) {
-    ElMessage.error(t('pipeline.selectDocFirst'))
-    return
-  }
-  recognizing.value = true
-  try {
-    const formData = new FormData()
-    formData.append('title', documentFileName.value || 'pipeline-requirement')
-    formData.append('file', documentFile.value)
-    if (createForm.project_id) {
-      formData.append('project', Number(createForm.project_id))
-    }
-    ElMessage.info(t('pipeline.extractingContent'))
-    const uploadResp = await request({
-      url: '/requirement-analysis/documents/',
-      method: 'post',
-      data: formData,
-      headers: { 'Content-Type': 'multipart/form-data' },
-    })
-    const docId = uploadResp?.data?.id
-    if (!docId) {
-      ElMessage.error(t('pipeline.documentProcessingFailed'))
-      return
-    }
-    const extractResp = await request({
-      url: `/requirement-analysis/documents/${docId}/extract_text/`,
-      method: 'get',
-    })
-    const extracted = extractResp?.data?.extracted_text
-    if (!extracted || !extracted.trim()) {
-      ElMessage.error(t('pipeline.extractionFailed'))
-      return
-    }
-    createForm.requirement_text = extracted
-    docRecognized.value = true
-    ElMessage.success(t('pipeline.recognizeSuccess'))
-  } catch (e) {
-    console.error('文档识别失败', e)
-    ElMessage.error(t('pipeline.documentProcessingFailed') + ': ' + (e?.response?.data?.error || e?.message))
-  } finally {
-    recognizing.value = false
-  }
-}
-
-
-    async function handleDiscoverSwagger() {
-  if (!createForm.swagger_url) {
-    ElMessage.warning(t('pipeline.swaggerUrlRequired'))
-    return
-  }
-  discovering.value = true
-  try {
-    const res = await discoverSwagger(createForm.swagger_url)
-    const d = res.data || res
-    if (d.swagger_url) {
-      createForm.swagger_url = d.swagger_url
-    }
-    ElMessage.success(t('pipeline.swaggerDiscoverSuccess', { count: d.path_count || 0 }))
-  } catch (e) {
-    ElMessage.error(t('pipeline.swaggerDiscoverFailed'))
-  }
-  discovering.value = false
-}
-
-async function handleCreate() {
-  const formEl = createFormRef.value
-  if (!formEl) return
-  await formEl.validate()
-  if (createForm.api_scan_enabled && !createForm.api_project_id) {
-    ElMessage.error(t('pipeline.selectApiProjectRequired'))
-    submitting.value = false
-    return
-  }
-  if (createForm.api_scan_enabled && createForm.api_strategy === 'swagger' && !createForm.swagger_url) {
-    ElMessage.error(t('pipeline.swaggerUrlRequired'))
-    submitting.value = false
-    return
-  }
-  if (createForm.ui_automation_enabled && !createForm.ui_project_id) {
-    ElMessage.error(t('pipeline.selectUiProjectRequired'))
-    submitting.value = false
-    return
-  }
+async function handleCreate(payload) {
   submitting.value = true
   try {
-    const data = {
-      name: createForm.name,
-      project_id: Number(createForm.project_id),
-      source: createForm.source,
-      requirement_text: createForm.requirement_text,
-      target_url: createForm.target_url,
-      ai_instruction: createForm.ai_instruction,
-      auto_review: createForm.auto_review,
-    }
-    if (createForm.api_scan_enabled) {
-      const isSwagger = createForm.api_strategy === 'swagger'
-      const scan = {
-        enabled: true,
-        api_project_id: Number(createForm.api_project_id),
-        target_url: createForm.target_url,
-        explore_mode: createForm.api_mode === 'ai' ? 'ai_explore' : 'manual',
-        goal: createForm.api_mode === 'ai' ? (createForm.api_goal || '') : '',
-        domains: createForm.api_domains
-          ? createForm.api_domains.split(',').map(s => s.trim()).filter(Boolean)
-          : [],
-        reuse_storage_state: createForm.reuse_storage_state,
-      }
-      if (isSwagger) {
-        // 入口 B：Swagger / OpenAPI 规范导入（与全量扫描入口分开）
-        scan.strategy = 'swagger'
-        scan.swagger_url = createForm.swagger_url
-      } else {
-        // 入口 A：全量扫描（浏览器抓包），凭据仅运行时透传不落库
-        scan.strategy = createForm.api_mode === 'ai' ? 'ai_explore' : 'manual'
-        scan.account = createForm.api_account
-        scan.password = createForm.api_password
-        // 登录选择器（可选）：精确定位登录表单元素，空值不传
-        if (createForm.api_username_sel) scan.username_sel = createForm.api_username_sel.trim()
-        if (createForm.api_password_sel) scan.password_sel = createForm.api_password_sel.trim()
-        if (createForm.api_submit_sel) scan.submit_sel = createForm.api_submit_sel.trim()
-      }
-      data.api_scan = scan
-    }
-    if (createForm.ui_automation_enabled) {
-      data.ui_automation = {
-        enabled: true,
-        ui_project_id: Number(createForm.ui_project_id),
-      }
-    }
-    await createPipelineRun(data)
+    await createPipelineRun(payload)
     ElMessage.success(t('pipeline.createSuccess'))
     createDialogVisible.value = false
     loadRuns()
+    startListPolling()
   } catch (e) {
     ElMessage.error(t('pipeline.createFailed'))
   }
   submitting.value = false
+}
+
+function submitCreate() {
+  createFormComp.value?.submit()
+}
+
+// ──────────────────────────────────────────────
+// 编辑流水线（仅终态；后端同样校验，运行中 400）
+// ──────────────────────────────────────────────
+
+async function openEditDialog(row) {
+  if (!row?.id) {
+    ElMessage.error(t('pipeline.rowIdMissing'))
+    return
+  }
+  editingRunId.value = row.id
+  editDialogVisible.value = true
+  editLoading.value = true
+  try {
+    const res = await getPipelineRunDetail(row.id)
+    const d = res.data || res
+    fillEditForm(d)
+  } catch (e) {
+    ElMessage.error(t('pipeline.fetchDetailFailed'))
+    editDialogVisible.value = false
+  } finally {
+    editLoading.value = false
+  }
+}
+
+function fillEditForm(d) {
+  const cfg = d.input_config || {}
+  const api = cfg.api_scan || {}
+  const ui = cfg.ui_automation || {}
+  const isSwagger = (api.strategy || api.explore_mode) === 'swagger'
+  Object.assign(editForm, emptyForm(), {
+    name: d.name || '',
+    project_id: d.project || '',
+    source: d.source || 'text',
+    requirement_text: cfg.requirement_text || '',
+    target_url: cfg.target_url || '',
+    ai_instruction: cfg.ai_instruction || '',
+    auto_review: (d.options || {}).auto_review ?? true,
+    api_scan_enabled: !!api.enabled,
+    api_project_id: api.api_project_id || '',
+    api_strategy: isSwagger ? 'swagger' : 'crawl',
+    api_account: '',
+    api_password: '',
+    api_username_sel: api.username_sel || '',
+    api_password_sel: api.password_sel || '',
+    api_submit_sel: api.submit_sel || '',
+    reuse_storage_state: !!api.reuse_storage_state,
+    api_mode: (api.explore_mode === 'ai_explore') ? 'ai' : 'crawl',
+    api_goal: api.goal || '',
+    api_domains: (api.domains || []).join(', '),
+    swagger_url: api.swagger_url || '',
+    ui_automation_enabled: !!ui.enabled,
+    ui_project_id: ui.ui_project_id || '',
+    // 详情接口只暴露布尔（密文永不外泄）：true 时密码框留空即不修改
+    has_credentials: !!api.has_credentials,
+  })
+  editFormComp.value?.resetDocState()
+}
+
+function submitEdit(action) {
+  pendingEditAction.value = action
+  editFormComp.value?.submit()
+}
+
+async function handleEdit(payload) {
+  if (!editingRunId.value) return
+  submitting.value = true
+  try {
+    await updatePipelineRun(editingRunId.value, payload)
+    if (pendingEditAction.value === 'save_rerun') {
+      // 保存并重跑：先落配置，再以新配置启动
+      try {
+        await retryPipelineRun(editingRunId.value)
+        ElMessage.success(t('pipeline.rerunSuccess'))
+        editDialogVisible.value = false
+        loadRuns()
+        startListPolling()
+      } catch (e2) {
+        // 配置已保存，仅重跑失败：明确告知，避免用户以为配置也丢了
+        const msg = e2?.response?.data?.detail || t('pipeline.rerunFailed')
+        ElMessage.warning(t('pipeline.editSuccess') + '（' + msg + '）')
+        editDialogVisible.value = false
+        loadRuns()
+      }
+    } else {
+      ElMessage.success(t('pipeline.editSuccess'))
+      editDialogVisible.value = false
+      loadRuns()
+    }
+  } catch (e) {
+    // 运行中编辑等后端校验失败：透传 detail
+    const msg = e?.response?.data?.detail || t('pipeline.editFailed')
+    ElMessage.error(msg)
+  } finally {
+    submitting.value = false
+  }
 }
 
 function viewDetail(row) {

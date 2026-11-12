@@ -10,9 +10,11 @@ class BrowserAgent(BaseBrowserAgent):
     Inherits all base functionality without applying dangerous visual patches.
     """
     def __init__(self, execution_mode='text', enable_gif=True, case_name=None):
-        self.enable_gif = enable_gif
-        self.case_name = case_name or "Adhoc Task"
-        super().__init__(execution_mode='text')
+        # 注意：enable_gif / case_name 必须"透传"给基类构造函数。
+        # 基类的默认值是 enable_gif=True / case_name=None，若先赋值再调用 super()
+        # 会被基类默认值静默覆盖 —— 导致前端"GIF 录制"开关失效（永远录制）、
+        # 且 case_name 永远被重置为 "Adhoc Task"。
+        super().__init__(execution_mode='text', enable_gif=enable_gif, case_name=case_name)
 
 # ============================================================================
 # EXPORTED FUNCTIONS (FACTORY)

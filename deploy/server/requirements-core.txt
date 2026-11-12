@@ -1,0 +1,46 @@
+# TestHub 核心运行依赖（严格自包含部署）
+# 基线版本取自 requirements.txt / requirements-modules.txt，目标 Python 3.12
+# 已刻意跳过：browser-use / playwright / easyocr / airtest / opencv 等 UI自动化/AI/OCR 重型包
+
+# --- Web 框架 / API ---
+Django==4.2.7
+djangorestframework==3.14.0
+djangorestframework_simplejwt==5.5.1
+django-cors-headers==4.3.1
+django-filter==23.5
+django-simpleui==2025.6.24
+drf-spectacular==0.27.0
+
+# --- 配置 / 加密 ---
+python-decouple==3.8
+cryptography==41.0.7
+PyJWT==2.10.1
+
+# --- 异步 / 实时 ---
+celery==5.3.4
+redis==5.0.1
+channels==4.3.2
+channels-redis==4.3.0
+daphne==4.2.1
+
+# --- 通用 ---
+requests==2.32.4
+python-dateutil==2.9.0.post0
+pytz==2025.2
+psutil==7.2.1
+Faker==40.1.2
+
+# --- 报告 / 数据工厂 ---
+python-docx==1.2.0
+reportlab==4.2.0
+qrcode==8.2
+python-barcode==0.16.1
+Pillow==12.1.0
+numpy==1.26.4
+
+# --- 三模块引擎（性能 / 安全 / MQTT）---
+locust==2.46.4
+paho-mqtt==2.1.0
+pip-audit==2.10.1
+bandit==1.9.4
+detect-secrets==1.5.0

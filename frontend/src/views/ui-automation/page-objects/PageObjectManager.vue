@@ -432,7 +432,7 @@ const loadAvailableElements = async () => {
   }
 
   try {
-    const response = await getElements({ project: projectId.value })
+    const response = await getElements({ project: projectId.value, page_size: 500 })
     availableElements.value = response.data.results || response.data
   } catch (error) {
     console.error('获取可用元素失败:', error)

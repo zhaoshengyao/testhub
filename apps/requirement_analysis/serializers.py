@@ -236,10 +236,12 @@ class TestCaseGenerationTaskSerializer(serializers.ModelSerializer):
                  'progress', 'project', 'project_name', 'writer_model_config', 'writer_model_name', 
                  'reviewer_model_config', 'reviewer_model_name', 'writer_prompt_config', 'writer_prompt_name',
                  'reviewer_prompt_config', 'reviewer_prompt_name', 'generated_test_cases',
-                 'review_feedback', 'final_test_cases', 'generation_log', 'error_message',
+                 'review_feedback', 'final_test_cases', 'review_scores', 'final_changes',
+                 'generation_log', 'error_message',
                  'created_by', 'created_by_name', 'created_at', 'updated_at', 'completed_at']
-        read_only_fields = ['task_id', 'status', 'progress', 'generated_test_cases', 
-                          'review_feedback', 'final_test_cases', 'generation_log', 
+        read_only_fields = ['task_id', 'status', 'progress', 'generated_test_cases',
+                          'review_feedback', 'final_test_cases', 'review_scores', 'final_changes',
+                          'generation_log',
                           'error_message', 'created_by', 'completed_at']
     
     def create(self, validated_data):

@@ -70,7 +70,10 @@ const loading = ref(false)
 const loadReports = async () => {
   loading.value = true
   try {
-    const response = await api.get('/api-testing/test-executions/')
+    // 显式指定页大小：全局分页默认每页 20，此前未传 page_size 会导致列表被截断
+    const response = await api.get('/api-testing/test-executions/', {
+      params: { page_size: 100 }
+    })
     reports.value = response.data.results || response.data
   } catch (error) {
     ElMessage.error(t('apiTesting.messages.error.loadReports'))

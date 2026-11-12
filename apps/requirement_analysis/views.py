@@ -3,6 +3,9 @@ import logging
 import re
 import os  # Added import
 import json
+import io
+import zipfile
+from urllib.parse import quote  # M1: 中文文件名 RFC 5987 编码
 from .case_parser import parse_test_cases_content, parse_table_format, parse_text_format, extract_field_value, map_priority, split_steps_text
 import time
 from rest_framework import viewsets, status
@@ -26,7 +29,7 @@ class PassThroughRenderer(BaseRenderer):
 
 
 from rest_framework.parsers import MultiPartParser, FormParser
-from django.http import JsonResponse, StreamingHttpResponse
+from django.http import JsonResponse, StreamingHttpResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
 from django.utils import timezone
@@ -1254,6 +1257,152 @@ class GenerationConfigViewSet(viewsets.ModelViewSet):
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
+# ===== P2 增强辅助函数：结构化评分抽取 + 用例变更 diff =====
+
+def _extract_json_obj(text):
+    """从 LLM 输出中提取首个 JSON 对象，兼容前后有说明文字 / 残留 markdown 包裹的情况。失败返回 None。"""
+    if not text:
+        return None
+    s = text.strip()
+    # 去除 markdown 代码块围栏（```json ... ```）
+    if s.startswith('```'):
+        s = re.sub(r'^```[a-zA-Z]*\n?', '', s)
+        s = re.sub(r'\n?```$', '', s).strip()
+    start = s.find('{')
+    if start == -1:
+        return None
+    # 扫描括号匹配，正确处理字符串内的嵌套/转义
+    depth = 0
+    in_str = False
+    esc = False
+    end = -1
+    for i in range(start, len(s)):
+        ch = s[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    if end == -1:
+        return None
+    try:
+        return json.loads(s[start:end + 1])
+    except Exception:
+        return None
+
+
+async def _aextract_review_scores(task):
+    """独立非流式调用：从 review_feedback 抽取 5 维结构化评分。失败/缺失返回 None。"""
+    if not task.reviewer_model_config:
+        return None
+    feedback = (task.review_feedback or '').strip()
+    if not feedback:
+        return None
+
+    prompt = (
+        "你是一名测试质量评估专家。下面是一份 AI 测试用例评审报告。\n"
+        "请仅输出一个 JSON 对象（不要包含任何解释性文字，也不要使用 markdown 代码块包裹），"
+        "包含以下字段，每个维度分值为 0-100 的整数：\n"
+        "- functional_coverage: 功能覆盖率\n"
+        "- logic_rigor: 逻辑严密性\n"
+        "- executability: 可执行性\n"
+        "- exception_coverage: 异常覆盖度\n"
+        "- redundancy_control: 冗余控制\n"
+        "- overall: 综合评分（0-100）\n"
+        "示例：{\"functional_coverage\":85,\"logic_rigor\":80,\"executability\":90,"
+        "\"exception_coverage\":70,\"redundancy_control\":88,\"overall\":82}\n\n"
+        f"【评审报告】\n{feedback}"
+    )
+    messages = [
+        {"role": "system", "content": "你是测试质量评分助手，只输出严格的 JSON，不要任何额外文字。"},
+        {"role": "user", "content": prompt},
+    ]
+    try:
+        result = await AIModelService.call_openai_compatible_api(task.reviewer_model_config, messages)
+        content = result['choices'][0]['message']['content']
+        # M2: 容忍 LLM 在 JSON 前后附加说明文字，先剥离围栏、再提取首个 JSON 对象
+        data = _extract_json_obj(content)
+        required = ['functional_coverage', 'logic_rigor', 'executability',
+                    'exception_coverage', 'redundancy_control', 'overall']
+        if not data or not all(k in data for k in required):
+            return None
+        return data
+    except Exception as e:
+        logger.warning(f"抽取评审评分失败（已忽略）: {e}")
+        return None
+
+
+def _compute_testcase_changes(generated_text, final_text):
+    """程序化 diff：对比初稿(generated)与终稿(final)用例集，返回增/删/改清单。"""
+    gen = parse_test_cases_content(generated_text or '')
+    fin = parse_test_cases_content(final_text or '')
+
+    def key_of(tc, idx):
+        cid = (tc.get('caseId') or '').strip()
+        if cid:
+            return cid
+        return (tc.get('scenario') or f'__{idx}__').strip()
+
+    gen_map = {key_of(tc, i): tc for i, tc in enumerate(gen)}
+    fin_map = {key_of(tc, i): tc for i, tc in enumerate(fin)}
+
+    gen_keys = set(gen_map)
+    fin_keys = set(fin_map)
+
+    added = [k for k in fin_keys if k not in gen_keys]
+    removed = [k for k in gen_keys if k not in fin_keys]
+    modified = []
+    for k in gen_keys & fin_keys:
+        g, f = gen_map[k], fin_map[k]
+        if (g.get('steps', '') != f.get('steps', '')) or \
+           (g.get('expected', '') != f.get('expected', '')) or \
+           (g.get('precondition', '') != f.get('precondition', '')):
+            modified.append(k)
+
+    # M3：重新编号兜底——若 reviser 仅改了用例编号（scenario 不变），
+    # 会被误判为「删除旧号 + 新增新号」，此处按 scenario 配对，回退为「修改」。
+    removed_set = set(removed)
+    added_set = set(added)
+    for rk in list(removed_set):
+        r_scenario = (gen_map[rk].get('scenario') or '').strip()
+        if not r_scenario:
+            continue
+        for ak in list(added_set):
+            a_scenario = (fin_map[ak].get('scenario') or '').strip()
+            if r_scenario == a_scenario:
+                modified.append(ak)
+                removed_set.discard(rk)
+                added_set.discard(ak)
+                break
+    added = list(added_set)
+    removed = list(removed_set)
+
+    return {
+        'added': added,
+        'removed': removed,
+        'modified': modified,
+        'counts': {
+            'generated': len(gen),
+            'final': len(fin),
+            'added': len(added),
+            'removed': len(removed),
+            'modified': len(modified),
+        }
+    }
+
+
 class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
     """测试用例生成任务视图集"""
     queryset = TestCaseGenerationTask.objects.all()
@@ -1819,6 +1968,20 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                                     # 从数据库重新获取最新的任务对象
                                     task.refresh_from_db()
 
+                                    # ===== P2 后处理：用例变更 diff（纯程序化，无需 LLM，不阻塞完成）=====
+                                    # 说明：结构化评分改为「完成时只存 raw，点开评分卡时按需抽取」
+                                    # （见 extract-scores action），不再在完成任务时同步调用 LLM，
+                                    # 避免阻塞完成最多 45s 且占用 192.168.2.10:3000 网关槽位。
+                                    try:
+                                        changes = _compute_testcase_changes(
+                                            task.generated_test_cases or '',
+                                            task.final_test_cases or ''
+                                        )
+                                        task.final_changes = changes
+                                        task.save(update_fields=['final_changes'])
+                                    except Exception as pp_err:
+                                        logger.warning(f"任务 {task.task_id} 变更 diff 后处理失败（已忽略）: {pp_err}")
+
                                     task.status = 'completed'
                                     task.progress = 100
                                     task.completed_at = timezone.now()
@@ -2316,7 +2479,7 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                             preconditions=test_case.get('precondition', ''),
                             steps=test_case.get('steps', ''),
                             expected_result=test_case.get('expected', ''),
-                            priority=self._map_priority(test_case.get('priority', '中')),
+                            priority=map_priority(test_case.get('priority', '中')),
                             test_type='functional',
                             status='draft',
                             tags=['AI生成', f'source:{task.task_id}']
@@ -2483,10 +2646,19 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                             )
                     adopted_count += 1
 
+                # 写回任务记录标记（与 save_to_records 保持一致）：
+                # 仅当本次采纳覆盖全部终稿用例时才标 is_saved_to_records=True，
+                # 部分采纳（选满前）不标，避免 saved_records 误报已全量入库。
+                if adopted_count == len(test_cases):
+                    task.is_saved_to_records = True
+                    task.saved_at = timezone.now()
+                    task.save(update_fields=['is_saved_to_records', 'saved_at'])
+
                 return Response({
                     'message': f'成功采纳 {adopted_count} 条测试用例到项目 "{project.name}"',
                     'adopted_count': adopted_count,
-                    'project_name': project.name
+                    'project_name': project.name,
+                    'is_saved_to_records': task.is_saved_to_records
                 }, status=status.HTTP_200_OK)
 
             except Exception as import_error:
@@ -2582,10 +2754,20 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                             )
                     adopted_count += 1
 
+                # 写回任务记录标记（与 save_to_records 保持一致）：
+                # 仅当本次采纳覆盖全部终稿用例时才标 is_saved_to_records=True，
+                # 部分采纳（选满前）不标，避免 saved_records 误报已全量入库。
+                total_final = len(self._parse_test_cases_content(task.final_test_cases or ''))
+                if adopted_count == total_final:
+                    task.is_saved_to_records = True
+                    task.saved_at = timezone.now()
+                    task.save(update_fields=['is_saved_to_records', 'saved_at'])
+
                 return Response({
                     'message': f'成功采纳 {adopted_count} 条测试用例到项目 "{project.name}"',
                     'adopted_count': adopted_count,
-                    'project_name': project.name
+                    'project_name': project.name,
+                    'is_saved_to_records': task.is_saved_to_records
                 }, status=status.HTTP_200_OK)
 
             except Exception as import_error:
@@ -2788,6 +2970,106 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
+    @action(detail=True, methods=['get'], url_path='export-xmind')
+    def export_xmind(self, request, task_id=None):
+        """导出 XMind 脑图（仅用标准库 zipfile+json 生成 .xmind 包，不引入任何新依赖）"""
+        task = self.get_object()
+        content = task.final_test_cases or ''
+        test_cases = parse_test_cases_content(content)
+        if not test_cases:
+            return Response(
+                {'error': '当前任务没有可导出的测试用例（终稿为空）'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # 构造 XMind content.json（根为数组；每个 sheet 一个 rootTopic）
+        # 现代 .xmind = ZIP，内含 content.json（数组 schema）+ metadata.json
+        node_counter = [0]
+
+        def new_id(prefix='t'):
+            node_counter[0] += 1
+            return f'{prefix}-{node_counter[0]}'
+
+        def make_topic(title, children=None):
+            topic = {'id': new_id(), 'title': title}
+            if children:
+                topic['children'] = {'attached': children}
+            return topic
+
+        case_topics = []
+        for idx, tc in enumerate(test_cases, start=1):
+            scenario = (tc.get('scenario') or f'测试用例{idx}').strip()
+            cid = (tc.get('caseId') or f'TC{str(idx).zfill(3)}').strip()
+            precondition = (tc.get('precondition') or '').strip()
+            steps = (tc.get('steps') or '').strip()
+            expected = (tc.get('expected') or '').strip()
+            priority = (tc.get('priority') or 'P2').strip()
+
+            subtopics = []
+            if precondition:
+                subtopics.append(make_topic(f'前置条件: {precondition}'))
+            if steps:
+                subtopics.append(make_topic(f'测试步骤: {steps}'))
+            if expected:
+                subtopics.append(make_topic(f'预期结果: {expected}'))
+            subtopics.append(make_topic(f'优先级: {priority}'))
+            case_topics.append(make_topic(f'{cid} {scenario}', subtopics))
+
+        root_topic = make_topic(task.title or 'AI生成测试用例', case_topics)
+
+        content_doc = [{
+            'id': 'sheet-1',
+            'class': 'sheet',
+            'title': 'Sheet 1',
+            'rootTopic': root_topic,
+        }]
+        metadata_doc = {'creator': 'TestHub'}
+
+        # 打包为 .xmind（ZIP）
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr('content.json', json.dumps(content_doc, ensure_ascii=False, indent=2))
+            zf.writestr('metadata.json', json.dumps(metadata_doc, ensure_ascii=False))
+        buffer.seek(0)
+
+        filename = f"测试用例_{task.task_id}.xmind"
+        resp = HttpResponse(buffer.getvalue(), content_type='application/vnd.xmind.workbook')
+        # M1: 同时提供 ASCII 回退名与 RFC 5987 编码的中文名，避免旧客户端乱码
+        ascii_name = f"testcases_{task.task_id}.xmind"
+        resp['Content-Disposition'] = (
+            f"attachment; filename=\"{ascii_name}\"; "
+            f"filename*=UTF-8''{quote(filename)}"
+        )
+        return resp
+
+    @action(detail=True, methods=['post'], url_path='extract-scores')
+    def extract_scores(self, request, task_id=None):
+        """按需抽取结构化评分（M4：完成时不再同步调用 LLM，改为点开评分卡时按此接口抽取）。
+
+        从 review_feedback 发起一次独立非流式调用，best-effort 写回 review_scores；
+        网络/网关异常或解析失败时返回 review_scores=None，不影响任务本身。
+        """
+        task = self.get_object()
+        if not task.review_feedback:
+            return Response(
+                {'review_scores': None, 'message': '无评审报告，无法抽取评分'},
+                status=status.HTTP_200_OK
+            )
+        scores = None
+        loop = asyncio.new_event_loop()
+        try:
+            scores = loop.run_until_complete(
+                asyncio.wait_for(_aextract_review_scores(task), timeout=45)
+            )
+        except Exception as e:
+            logger.warning(f"任务 {task.task_id} 按需抽取评分失败（已忽略）: {e}")
+        finally:
+            loop.close()
+        if scores:
+            task.review_scores = scores
+            task.save(update_fields=['review_scores'])
+        return Response({'review_scores': scores}, status=status.HTTP_200_OK)
+
     def _parse_test_cases_content(self, content):
         """解析测试用例内容 - 代理到 case_parser 模块级函数"""
         return parse_test_cases_content(content)
@@ -2903,10 +3185,6 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
             content_lines.append("")  # 空行分隔
 
         return "\n".join(content_lines)
-
-    def _map_priority(self, priority_str):
-        """映射优先级 - 代理到 case_parser"""
-        return map_priority(priority_str)
 
     @action(detail=False, methods=['get'])
     def statistics(self, request):

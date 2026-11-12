@@ -28,9 +28,9 @@ export default {
   registerFailed: 'Registration failed',
 
   // Features
-  aiCaseGeneration: 'AI Case Generation',
+  aiCaseGeneration: 'Intelligent Test Cases',
   aiCaseGenerationDesc: 'Auto-generate test cases from natural language',
-  aiIntelligentTesting: 'AI Intelligent Testing',
+  aiIntelligentTesting: 'AI Exploratory Testing',
   aiIntelligentTestingDesc: 'Intelligently analyze requirements and automate testing',
   multiTypeTesting: 'Multi-Type Testing',
   multiTypeTestingDesc: 'Support API and UI automation testing',

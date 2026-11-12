@@ -17,6 +17,11 @@ export function createPipelineRun(data) {
   return request({ url: '/pipeline/runs/', method: 'post', data })
 }
 
+// 编辑流水线配置（仅终态可编辑：failed / created / completed）
+export function updatePipelineRun(id, data) {
+  return request({ url: `/pipeline/runs/${id}/`, method: 'put', data })
+}
+
 export function deletePipelineRun(id) {
   return request({ url: `/pipeline/runs/${id}/`, method: 'delete' })
 }

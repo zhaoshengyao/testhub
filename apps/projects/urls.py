@@ -9,5 +9,6 @@ urlpatterns = [
     path('<int:project_id>/members/add/', views.add_project_member, name='add-member'),
     path('<int:project_id>/members/<int:member_id>/', views.remove_project_member, name='remove-member'),
     path('<int:project_id>/environments/', views.ProjectEnvironmentListCreateView.as_view(), name='environment-list'),
+    path('<int:project_id>/environments/<int:env_id>/production/', views.ProjectEnvironmentProductionView.as_view(), name='environment-production'),
     path('list/', project_list_views.user_projects_list, name='user-projects-list'),
 ]

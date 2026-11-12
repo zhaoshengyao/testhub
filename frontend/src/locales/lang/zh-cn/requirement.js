@@ -208,10 +208,10 @@ export default {
     // Empty State
     noTasks: '暂无生成任务',
     noTasksHint: '还没有AI生成用例任务，去',
-    noTasksLink: 'AI用例生成',
+    noTasksLink: '智能测试用例',
     noTasksHint2: '页面创建一个任务吧！',
     emptyHint: '还没有AI生成用例任务，去',
-    aiGeneration: 'AI用例生成',
+    aiGeneration: '智能测试用例',
     createTask: '页面创建一个任务吧！',
 
     // Loading
@@ -608,12 +608,47 @@ export default {
 
     // Excel 导出
     excelSheetName: '测试用例',
-    excelFileName: '测试用例_{taskId}_{date}.xlsx'
+    excelFileName: '测试用例_{taskId}_{date}.xlsx',
+
+    // XMind 导出
+    exportXMindBtn: '🧠 导出XMind',
+    exportingXMind: '🧠 导出中...',
+    exportXMindFailed: '导出XMind失败',
+    xmindFileName: '测试用例_{taskId}_{date}.xmind',
+
+    // Markdown 导出
+    exportMarkdownBtn: '📝 导出Markdown',
+    exportingMarkdown: '📝 导出中...',
+    exportMarkdownFailed: '导出Markdown失败',
+    markdownFileName: '测试用例_{taskId}_{date}.md',
+
+    // 评审质量评分卡
+    scoreTitle: '评审质量评分',
+    scoreOverall: '综合评分',
+    scoreFunctionalCoverage: '功能覆盖率',
+    scoreLogicRigor: '逻辑严密性',
+    scoreExecutability: '可执行性',
+    scoreExceptionCoverage: '异常覆盖度',
+    scoreRedundancyControl: '冗余控制',
+    scoreNotExtracted: '评分尚未生成（完成生成时未同步抽取，以节省网关资源）',
+    scoreExtractBtn: '生成评分',
+    scoreExtracting: '评分生成中...',
+    scoreExtractSuccess: '评分生成成功',
+    scoreExtractFailed: '评分生成失败（可重试）',
+
+    // 用例变更说明卡
+    changeTitle: '用例变更说明',
+    changeAdded: '新增',
+    changeRemoved: '删除',
+    changeModified: '修改',
+    changeNone: '初稿与终稿一致，无变更',
+    changeGenerated: '初稿用例数',
+    changeFinal: '终稿用例数'
   },
 
   // 配置引导弹框
   configGuide: {
-    title: '开始使用AI用例生成功能',
+    title: '开始使用智能测试用例功能',
     subtitle: '在使用前，请先完成以下配置：',
     // 配置分组
     modelConfig: '模型配置',

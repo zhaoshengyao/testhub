@@ -28,9 +28,9 @@ export default {
   registerFailed: '注册失败',
 
   // Features
-  aiCaseGeneration: 'AI用例生成',
+  aiCaseGeneration: '智能测试用例',
   aiCaseGenerationDesc: '基于自然语言自动生成测试用例',
-  aiIntelligentTesting: 'AI智能测试',
+  aiIntelligentTesting: 'AI 探索测试',
   aiIntelligentTestingDesc: '智能分析需求，自动化执行测试',
   multiTypeTesting: '多类型测试',
   multiTypeTestingDesc: '支持接口、UI自动化测试',

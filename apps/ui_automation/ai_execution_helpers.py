@@ -95,11 +95,19 @@ def create_on_step_update(execution_record, safe_save):
     return on_step_update
 
 
-def process_gif_recording(execution_record):
+def process_gif_recording(execution_record, enable_gif=True):
     """
     处理 GIF 录制文件。
     在执行完成后查找生成的 GIF 文件并保存路径到数据库。
+
+    enable_gif=False 时直接跳过：既避免误挂上一轮残留的 agent_history.gif，
+    也避免刷出无意义的 "GIF file not found" 告警。
     """
+    if not enable_gif:
+        execution_record.gif_path = None
+        logger.info("⏭️ GIF 录制已关闭，跳过 GIF 处理")
+        return
+
     try:
         from django.conf import settings
 
@@ -234,8 +242,27 @@ def run_ai_execution_task(
             execution_record.status = 'stopped'
             execution_record.logs += "\n[System] 任务已由用户停止。"
         else:
-            execution_record.status = 'passed'
-            execution_record.logs += "\n执行完成。"
+            # 依据规划任务清单如实判定：全部完成才算 passed。
+            # 此前无条件置 passed，模型一次 goto + auto-mark 就能让"什么都没做"的
+            # 执行记录显示成功——明细打勾与结论自相矛盾。
+            planned = execution_record.planned_tasks or []
+            pending = [t for t in planned if t.get('status') != 'completed']
+            if planned and pending:
+                execution_record.status = 'failed'
+                detail = '；'.join(
+                    f"#{t['id']} {str(t.get('description', ''))[:40]}"
+                    for t in pending
+                )
+                execution_record.logs += (
+                    f"\n[系统] 执行结束：{len(pending)}/{len(planned)} 个规划任务未完成"
+                    f"（{detail}），判定为失败。"
+                )
+                logger.warning(
+                    f"⚠️ Execution {execution_record.id}: {len(pending)}/{len(planned)} "
+                    f"planned tasks not completed -> status=failed")
+            else:
+                execution_record.status = 'passed'
+                execution_record.logs += "\n执行完成。"
 
             if execution_record.planned_tasks:
                 total_tasks = len(execution_record.planned_tasks)
@@ -260,8 +287,8 @@ def run_ai_execution_task(
         if execution_record.planned_tasks:
             auto_mark_completed_tasks(execution_record)
 
-        # 处理 GIF 录制文件
-        process_gif_recording(execution_record)
+        # 处理 GIF 录制文件（尊重前端"GIF 录制"开关）
+        process_gif_recording(execution_record, enable_gif=enable_gif)
 
         safe_save(execution_record)
 

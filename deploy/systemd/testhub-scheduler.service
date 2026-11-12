@@ -1,0 +1,21 @@
+[Unit]
+Description=TestHub Scheduled Tasks Runner
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=testhub
+Group=testhub
+WorkingDirectory=/opt/testhub_platform
+Environment="DJANGO_SETTINGS_MODULE=backend.settings"
+Environment="PYTHONUNBUFFERED=1"
+EnvironmentFile=/opt/testhub_platform/.env
+# 项目唯一的真实定时器：API/UI/APP/性能 定时任务 + 环境健康巡检 + 长任务维护（僵尸判定/产物清理）。
+# 注意：CELERY_BEAT_SCHEDULE 是死配置，本项目不依赖 celery beat，必须靠本服务常驻。
+ExecStart=/opt/testhub_platform/venv/bin/python manage.py run_all_scheduled_tasks --interval 60
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

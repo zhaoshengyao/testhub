@@ -55,8 +55,8 @@ export default {
     reports: '测试报告',
     scheduledTasks: '定时任务',
     notifications: '通知管理',
-    aiTesting: 'AI智能测试',
-    aiCases: 'AI用例',
+    aiTesting: 'AI 探索测试',
+    aiCases: 'AI探索用例',
     aiRecords: 'AI测试报告'
   },
 
@@ -444,9 +444,9 @@ export default {
     }
   },
 
-  // AI智能测试
+  // AI 探索测试
   ai: {
-    title: 'AI 智能测试',
+    title: 'AI 探索测试',
     taskInput: '任务输入',
     taskDescription: '任务描述',
     taskPlaceholder: '请用自然语言描述要执行的任务，例如：\n1. 访问 https://www.baidu.com\n2. 搜索 \'TestHub\'\n3. 点击第一条搜索结果',
@@ -458,14 +458,14 @@ export default {
     stopExecution: '停止执行',
     saveAsCase: '保存为用例',
     tip: '提示',
-    tipContent1: 'AI 模式使用"配置中心-AI智能模式配置"中的模型（如未添加模型，请前往添加）。',
+    tipContent1: 'AI 模式使用"配置中心-AI 探索测试配置"中的模型（如未添加模型，请前往添加）。',
     tipContent2: '支持中英文任务描述，任务描述越详细，执行效果越好。',
     executionLogs: '执行日志',
     noLogs: '暂无执行日志',
     taskDetails: '任务明细',
     analyzing: '任务分析中...',
     noTasks: '暂无任务',
-    saveAsCaseTitle: '保存为 AI 用例',
+    saveAsCaseTitle: '保存为用例',
     caseName: '用例名称',
     caseNamePlaceholder: '请输入用例名称',
     caseDescPlaceholder: '请输入用例描述',
@@ -484,30 +484,30 @@ export default {
       saveSuccess: '保存成功',
       saveFailed: '保存失败'
     },
-    // AI用例列表
+    // AI 探索用例列表
     caseList: {
-      title: 'AI 用例管理',
-      newCase: '新建AI用例',
+      title: 'AI探索用例',
+      newCase: '新建用例',
       searchPlaceholder: '搜索用例名称或描述',
       caseName: '用例名称',
       taskDescription: '任务描述',
       runCount: '执行次数',
-      createCase: '新建 AI 用例',
-      editCase: '编辑 AI 用例',
+      createCase: '新建用例',
+      editCase: '编辑用例',
       rules: {
         taskDescriptionRequired: '请输入任务描述'
       },
       messages: {
-        loadFailed: '获取AI用例列表失败',
+        loadFailed: '获取用例列表失败',
         createSuccess: '创建成功',
-        createFailed: '创建AI用例失败',
+        createFailed: '创建用例失败',
         updateSuccess: '更新成功',
-        updateFailed: '更新AI用例失败',
+        updateFailed: '更新用例失败',
         deleteConfirm: '确定要删除该用例吗?',
         deleteSuccess: '删除成功',
-        deleteFailed: '删除AI用例失败',
+        deleteFailed: '删除用例失败',
         runSuccess: '用例开始执行',
-        runFailed: '执行AI用例失败'
+        runFailed: '执行用例失败'
       }
     },
     // AI执行记录
@@ -706,7 +706,7 @@ export default {
       testCase: '测试用例执行',
       testSuiteShort: '测试套件',
       testCaseShort: '测试用例',
-      aiCase: 'AI用例'
+      aiCase: 'AI探索用例'
     },
     triggerTypes: {
       cron: 'Cron表达式',

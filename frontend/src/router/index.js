@@ -93,7 +93,7 @@ const routes = [
         path: 'requirement-analysis',
         name: 'RequirementAnalysis',
         component: () => import('@/views/requirement-analysis/RequirementAnalysisView.vue'),
-        meta: { title: 'AI用例生成' }
+        meta: { title: '智能测试用例' }
       },
       {
         path: 'versions',
@@ -413,13 +413,13 @@ const routes = [
         path: 'testing',
         name: 'AITesting',
         component: () => import('@/views/ui-automation/ai/AITesting.vue'),
-        meta: { title: 'AI 智能测试' }
+        meta: { title: 'AI 探索测试' }
       },
       {
         path: 'cases',
         name: 'AICaseList',
         component: () => import('@/views/ui-automation/ai/AICaseList.vue'),
-        meta: { title: 'AI 用例管理' }
+        meta: { title: 'AI探索用例' }
       },
       {
         path: 'execution-records',
@@ -453,7 +453,7 @@ const routes = [
             path: 'ai-model',
             name: 'ConfigAIModel',
             component: () => import('@/views/requirement-analysis/AIModelConfig.vue'),
-            meta: { title: '用例模型配置' }
+            meta: { title: '智能测试用例模型配置' }
           },
           {
             path: 'prompt-config',
@@ -483,7 +483,7 @@ const routes = [
             path: 'ai-mode',
             name: 'ConfigAIMode',
             component: () => import('@/views/configuration/AIIntelligentModeConfig.vue'),
-            meta: { title: 'AI智能模式配置' }
+            meta: { title: 'AI 探索测试配置' }
           },
           {
             path: 'dify',
@@ -600,6 +600,126 @@ const routes = [
         name: 'AppReportList',
         component: () => import('@/views/app-automation/reports/ReportList.vue'),
         meta: { title: '测试报告' }
+      }
+    ]
+  },
+  // 性能测试（Locust 压测）
+  {
+    path: '/perf-testing',
+    component: Layout,
+    meta: { requiresAuth: true },
+    children: [
+      {
+        path: '',
+        redirect: 'scenarios'
+      },
+      {
+        path: 'scenarios',
+        name: 'PerfScenarioList',
+        component: () => import('@/views/perf-testing/ScenarioList.vue'),
+        meta: { title: '压测场景' }
+      },
+      {
+        path: 'scenarios/new',
+        name: 'PerfScenarioCreate',
+        component: () => import('@/views/perf-testing/ScenarioEditor.vue'),
+        meta: { title: '新建压测场景' }
+      },
+      {
+        path: 'scenarios/:id/edit',
+        name: 'PerfScenarioEdit',
+        component: () => import('@/views/perf-testing/ScenarioEditor.vue'),
+        meta: { title: '编辑压测场景' }
+      },
+      {
+        path: 'executions',
+        name: 'PerfExecutionList',
+        component: () => import('@/views/perf-testing/ExecutionList.vue'),
+        meta: { title: '压测执行记录' }
+      },
+      {
+        path: 'executions/:id',
+        name: 'PerfExecutionDetail',
+        component: () => import('@/views/perf-testing/ExecutionDetail.vue'),
+        meta: { title: '压测执行详情' }
+      },
+      {
+        path: 'scheduled-tasks',
+        name: 'PerfScheduledTasks',
+        component: () => import('@/views/perf-testing/ScheduledTasks.vue'),
+        meta: { title: '压测定时任务' }
+      },
+      {
+        path: 'baselines',
+        name: 'PerfBaselines',
+        component: () => import('@/views/perf-testing/Baselines.vue'),
+        meta: { title: '性能基线' }
+      }
+    ]
+  },
+  // 安全扫描（SAST/SCA/密钥泄露）
+  {
+    path: '/security-testing',
+    component: Layout,
+    meta: { requiresAuth: true },
+    children: [
+      {
+        path: '',
+        redirect: 'tasks'
+      },
+      {
+        path: 'tasks',
+        name: 'SecScanTaskList',
+        component: () => import('@/views/security-testing/ScanTaskList.vue'),
+        meta: { title: '扫描任务' }
+      },
+      {
+        path: 'tasks/new',
+        name: 'SecScanTaskCreate',
+        component: () => import('@/views/security-testing/ScanTaskEditor.vue'),
+        meta: { title: '新建扫描任务' }
+      },
+      {
+        path: 'tasks/:id/edit',
+        name: 'SecScanTaskEdit',
+        component: () => import('@/views/security-testing/ScanTaskEditor.vue'),
+        meta: { title: '编辑扫描任务' }
+      },
+      {
+        path: 'runs',
+        name: 'SecScanRunList',
+        component: () => import('@/views/security-testing/ScanRunList.vue'),
+        meta: { title: '执行记录' }
+      },
+      {
+        path: 'runs/:id',
+        name: 'SecScanRunDetail',
+        component: () => import('@/views/security-testing/ScanRunDetail.vue'),
+        meta: { title: '执行详情' }
+      },
+      {
+        path: 'findings',
+        name: 'SecFindingList',
+        component: () => import('@/views/security-testing/FindingList.vue'),
+        meta: { title: '漏洞列表' }
+      },
+      {
+        path: 'findings/:id',
+        name: 'SecFindingDetail',
+        component: () => import('@/views/security-testing/FindingDetail.vue'),
+        meta: { title: '漏洞详情' }
+      },
+      {
+        path: 'rules',
+        name: 'SecApiSecurityRuleList',
+        component: () => import('@/views/security-testing/ApiSecurityRuleList.vue'),
+        meta: { title: '接口规则库' }
+      },
+      {
+        path: 'tools',
+        name: 'SecToolHealth',
+        component: () => import('@/views/security-testing/ToolHealth.vue'),
+        meta: { title: '工具健康' }
       }
     ]
   },

@@ -17,6 +17,22 @@
           <span v-if="isExporting">{{ $t('taskDetail.exporting') }}</span>
           <span v-else>{{ $t('taskDetail.exportBtn') }}</span>
         </button>
+        <button
+          v-if="testCases.length > 0"
+          class="export-btn xmind-btn"
+          @click="exportToXMind"
+          :disabled="isExportingXMind">
+          <span v-if="isExportingXMind">{{ $t('taskDetail.exportingXMind') }}</span>
+          <span v-else>{{ $t('taskDetail.exportXMindBtn') }}</span>
+        </button>
+        <button
+          v-if="testCases.length > 0"
+          class="export-btn markdown-btn"
+          @click="exportToMarkdown"
+          :disabled="isExportingMarkdown">
+          <span v-if="isExportingMarkdown">{{ $t('taskDetail.exportingMarkdown') }}</span>
+          <span v-else>{{ $t('taskDetail.exportMarkdownBtn') }}</span>
+        </button>
       </div>
     </div>
 
@@ -131,6 +147,62 @@
                 <button class="discard-btn" @click="discardSingleCase(testCase, index)">{{ $t('taskDetail.discard') }}</button>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 评审质量评分 + 用例变更说明卡片 -->
+      <div v-if="(task.review_scores || task.review_feedback) || (task.final_changes && task.final_changes.counts)" class="insight-cards">
+        <!-- 评分卡（已生成） -->
+        <div v-if="task.review_scores" class="insight-card score-card">
+          <h3 class="insight-title">{{ $t('taskDetail.scoreTitle') }}</h3>
+          <div class="score-overall">
+            <span class="overall-label">{{ $t('taskDetail.scoreOverall') }}</span>
+            <span class="overall-value">{{ task.review_scores.overall }}</span>
+          </div>
+          <div class="score-bars">
+            <div class="score-bar-row" v-for="item in scoreList" :key="item.key">
+              <span class="score-name">{{ item.label }}</span>
+              <div class="score-track">
+                <div class="score-fill" :style="{ width: (task.review_scores[item.key] || 0) + '%' }"></div>
+              </div>
+              <span class="score-num">{{ task.review_scores[item.key] }}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 评分卡（未生成：按需抽取，M4） -->
+        <div v-else-if="task.review_feedback" class="insight-card score-card score-empty">
+          <h3 class="insight-title">{{ $t('taskDetail.scoreTitle') }}</h3>
+          <p class="score-hint">{{ $t('taskDetail.scoreNotExtracted') }}</p>
+          <button class="extract-score-btn" :disabled="scoreExtracting" @click="extractScores">
+            <span v-if="scoreExtracting">{{ $t('taskDetail.scoreExtracting') }}</span>
+            <span v-else>{{ $t('taskDetail.scoreExtractBtn') }}</span>
+          </button>
+        </div>
+
+        <!-- 变更卡 -->
+        <div v-if="task.final_changes && task.final_changes.counts" class="insight-card change-card">
+          <h3 class="insight-title">{{ $t('taskDetail.changeTitle') }}</h3>
+          <div class="change-summary">
+            <span class="change-pill added">{{ $t('taskDetail.changeAdded') }}：{{ task.final_changes.counts.added }}</span>
+            <span class="change-pill removed">{{ $t('taskDetail.changeRemoved') }}：{{ task.final_changes.counts.removed }}</span>
+            <span class="change-pill modified">{{ $t('taskDetail.changeModified') }}：{{ task.final_changes.counts.modified }}</span>
+          </div>
+          <div class="change-meta">
+            {{ $t('taskDetail.changeGenerated') }}：{{ task.final_changes.counts.generated }} ｜ {{ $t('taskDetail.changeFinal') }}：{{ task.final_changes.counts.final }}
+          </div>
+          <div v-if="task.final_changes.added && task.final_changes.added.length" class="change-list">
+            <div class="change-list-title added">{{ $t('taskDetail.changeAdded') }}</div>
+            <span v-for="id in task.final_changes.added" :key="'a-' + id" class="change-tag">{{ id }}</span>
+          </div>
+          <div v-if="task.final_changes.removed && task.final_changes.removed.length" class="change-list">
+            <div class="change-list-title removed">{{ $t('taskDetail.changeRemoved') }}</div>
+            <span v-for="id in task.final_changes.removed" :key="'r-' + id" class="change-tag">{{ id }}</span>
+          </div>
+          <div v-if="task.final_changes.modified && task.final_changes.modified.length" class="change-list">
+            <div class="change-list-title modified">{{ $t('taskDetail.changeModified') }}</div>
+            <span v-for="id in task.final_changes.modified" :key="'m-' + id" class="change-tag">{{ id }}</span>
           </div>
         </div>
       </div>
@@ -258,6 +330,7 @@ import api from '@/utils/api'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { DocumentCopy } from '@element-plus/icons-vue'
 import * as XLSX from 'xlsx'
+import { buildExcelRows, buildMarkdownTable, formatTextForList as formatTextForListFn } from '@/utils/exportCases'
 
 export default {
   name: 'TaskDetail',
@@ -274,6 +347,9 @@ export default {
       currentPage: 1,
       pageSize: 10,
       isExporting: false,
+      isExportingXMind: false,
+      isExportingMarkdown: false,
+      scoreExtracting: false,
       // 编辑相关状态
       isEditing: false,
       isSaving: false,
@@ -291,6 +367,17 @@ export default {
   computed: {
     isAllSelected() {
       return this.testCases.length > 0 && this.selectedCases.length === this.testCases.length
+    },
+
+    scoreList() {
+      const t = this.$t
+      return [
+        { key: 'functional_coverage', label: t('taskDetail.scoreFunctionalCoverage') },
+        { key: 'logic_rigor', label: t('taskDetail.scoreLogicRigor') },
+        { key: 'executability', label: t('taskDetail.scoreExecutability') },
+        { key: 'exception_coverage', label: t('taskDetail.scoreExceptionCoverage') },
+        { key: 'redundancy_control', label: t('taskDetail.scoreRedundancyControl') }
+      ]
     },
 
     totalPages() {
@@ -494,9 +581,7 @@ export default {
 
     // 格式化列表中的文本，将<br>转换为换行
     formatTextForList(text) {
-      if (!text) return ''
-      // 将<br>、<br/>、<br />等标签替换为换行符
-      return text.replace(/<br\s*\/?>/gi, '\n')
+      return formatTextForListFn(text)
     },
 
     // 格式化文本，去除markdown标记并保留格式
@@ -904,11 +989,8 @@ export default {
         // 创建工作簿
         const workbook = XLSX.utils.book_new()
 
-        // 准备数据
-        const worksheetData = []
-
-        // 添加表头
-        worksheetData.push([
+        // 准备数据（表头 + 数据行，复用纯函数便于测试）
+        const worksheetData = buildExcelRows(this.testCases, [
           this.$t('taskDetail.tableCaseId'),
           this.$t('taskDetail.tableScenario'),
           this.$t('taskDetail.tablePrecondition'),
@@ -916,18 +998,6 @@ export default {
           this.$t('taskDetail.tableExpected'),
           this.$t('taskDetail.tablePriority')
         ])
-
-        // 添加数据行
-        this.testCases.forEach((testCase, index) => {
-          worksheetData.push([
-            testCase.caseId || `TC${String(index + 1).padStart(3, '0')}`,
-            testCase.scenario || '',
-            this.formatTextForList(testCase.precondition || ''),
-            this.formatTextForList(testCase.steps || ''),
-            this.formatTextForList(testCase.expected || ''),
-            testCase.priority || 'P2'
-          ])
-        })
 
         // 创建工作表
         const worksheet = XLSX.utils.aoa_to_sheet(worksheetData)
@@ -974,6 +1044,106 @@ export default {
         ElMessage.error(this.$t('taskDetail.exportFailed') + ': ' + (error.message || ''))
       } finally {
         this.isExporting = false
+      }
+    },
+
+    // 导出到 XMind（后端生成 .xmind 包，前端触发下载）
+    async exportToXMind() {
+      if (this.testCases.length === 0) {
+        ElMessage.warning(this.$t('taskDetail.noCasesToExport'))
+        return
+      }
+
+      this.isExportingXMind = true
+      try {
+        const response = await api.get(
+          `/requirement-analysis/testcase-generation/${this.taskId}/export-xmind/`,
+          { responseType: 'blob' }
+        )
+        const blob = new Blob([response.data], { type: 'application/vnd.xmind.workbook' })
+        const url = window.URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        const dateStr = new Date().toISOString().slice(0, 10)
+        link.download = this.$t('taskDetail.xmindFileName', { taskId: this.taskId, date: dateStr })
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+        window.URL.revokeObjectURL(url)
+        ElMessage.success(this.$t('taskDetail.exportSuccess'))
+      } catch (error) {
+        console.error('Export XMind failed:', error)
+        let msg = this.$t('taskDetail.exportXMindFailed')
+        if (error.response && error.response.data) {
+          // 后端错误以 JSON 文本形式返回，尝试解析
+          try {
+            const text = await error.response.data.text()
+            const obj = JSON.parse(text)
+            if (obj.error) msg = obj.error
+          } catch (e) { /* 忽略解析失败，使用默认提示 */ }
+        }
+        ElMessage.error(msg)
+      } finally {
+        this.isExportingXMind = false
+      }
+    },
+
+    // 导出到 Markdown（纯前端拼接，无需后端）
+    async exportToMarkdown() {
+      if (this.testCases.length === 0) {
+        ElMessage.warning(this.$t('taskDetail.noCasesToExport'))
+        return
+      }
+
+      this.isExportingMarkdown = true
+      try {
+        const content = buildMarkdownTable(
+          this.testCases,
+          this.task.title || this.$t('taskDetail.title')
+        )
+
+        const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' })
+        const url = window.URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        const dateStr = new Date().toISOString().slice(0, 10)
+        link.download = this.$t('taskDetail.markdownFileName', { taskId: this.taskId, date: dateStr })
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+        window.URL.revokeObjectURL(url)
+        ElMessage.success(this.$t('taskDetail.exportSuccess'))
+      } catch (error) {
+        console.error('Export Markdown failed:', error)
+        ElMessage.error(this.$t('taskDetail.exportMarkdownFailed') + ': ' + (error.message || ''))
+      } finally {
+        this.isExportingMarkdown = false
+      }
+    },
+
+    // M4：点开评分卡时按需抽取结构化评分（best-effort，失败不阻塞主流程）
+    async extractScores() {
+      if (!this.task.review_feedback) {
+        ElMessage.info(this.$t('taskDetail.scoreNotExtracted'))
+        return
+      }
+      this.scoreExtracting = true
+      try {
+        const res = await api.post(
+          `/requirement-analysis/testcase-generation/${this.taskId}/extract-scores/`
+        )
+        const scores = res.data && res.data.review_scores
+        if (scores) {
+          this.task.review_scores = scores
+          ElMessage.success(this.$t('taskDetail.scoreExtractSuccess'))
+        } else {
+          ElMessage.warning(this.$t('taskDetail.scoreExtractFailed'))
+        }
+      } catch (error) {
+        console.error('Extract scores failed:', error)
+        ElMessage.error(this.$t('taskDetail.scoreExtractFailed'))
+      } finally {
+        this.scoreExtracting = false
       }
     }
   }
@@ -1145,6 +1315,204 @@ export default {
 .export-btn:disabled {
   background: #bdc3c7;
   cursor: not-allowed;
+}
+
+.xmind-btn {
+  background: #722ed1;
+}
+
+.xmind-btn:hover:not(:disabled) {
+  background: #8e44ad;
+}
+
+.markdown-btn {
+  background: #409eff;
+}
+
+.markdown-btn:hover:not(:disabled) {
+  background: #66b1ff;
+}
+
+/* 评审评分 + 变更说明卡片 */
+.insight-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+
+.insight-card {
+  background: white;
+  border-radius: 8px;
+  padding: 20px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.insight-title {
+  margin: 0 0 16px 0;
+  color: #2c3e50;
+  font-size: 16px;
+  border-left: 4px solid #409eff;
+  padding-left: 10px;
+}
+
+/* M4：评分未生成占位卡 + 按需抽取按钮 */
+.score-empty .score-hint {
+  color: #909399;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0 0 16px 0;
+}
+
+.extract-score-btn {
+  background: #409eff;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 8px 18px;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.extract-score-btn:hover:not(:disabled) {
+  background: #66b1ff;
+}
+
+.extract-score-btn:disabled {
+  background: #bdc3c7;
+  cursor: not-allowed;
+}
+
+.score-overall {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.overall-label {
+  color: #909399;
+  font-size: 13px;
+}
+
+.overall-value {
+  font-size: 32px;
+  font-weight: bold;
+  color: #409eff;
+}
+
+.score-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.score-bar-row {
+  display: grid;
+  grid-template-columns: 110px 1fr 40px;
+  align-items: center;
+  gap: 10px;
+}
+
+.score-name {
+  font-size: 13px;
+  color: #606266;
+}
+
+.score-track {
+  height: 10px;
+  background: #ebeef5;
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.score-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #409eff, #67c23a);
+  border-radius: 5px;
+  transition: width 0.4s ease;
+}
+
+.score-num {
+  font-size: 13px;
+  color: #303133;
+  text-align: right;
+  font-weight: 600;
+}
+
+.change-summary {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.change-pill {
+  padding: 4px 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.change-pill.added {
+  background: #e8f5e8;
+  color: #388e3c;
+}
+
+.change-pill.removed {
+  background: #ffebee;
+  color: #d32f2f;
+}
+
+.change-pill.modified {
+  background: #fff3e0;
+  color: #f57c00;
+}
+
+.change-meta {
+  font-size: 13px;
+  color: #909399;
+  margin-bottom: 12px;
+}
+
+.change-list {
+  margin-top: 10px;
+}
+
+.change-list-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.change-list-title.added {
+  color: #388e3c;
+}
+
+.change-list-title.removed {
+  color: #d32f2f;
+}
+
+.change-list-title.modified {
+  color: #f57c00;
+}
+
+.change-tag {
+  display: inline-block;
+  background: #f5f7fa;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  padding: 2px 8px;
+  margin: 0 6px 6px 0;
+  font-size: 12px;
+  color: #606266;
+}
+
+@media (max-width: 900px) {
+  .insight-cards {
+    grid-template-columns: 1fr;
+  }
 }
 
 .batch-actions {

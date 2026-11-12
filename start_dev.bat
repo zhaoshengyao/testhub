@@ -32,6 +32,8 @@ set "SCHED_LOG=%LOG_DIR%\dev_scheduler.log"
 set "SCHED_ERR=%LOG_DIR%\dev_scheduler.err.log"
 set "CELERY_LOG=%LOG_DIR%\dev_celery.log"
 set "CELERY_ERR=%LOG_DIR%\dev_celery.err.log"
+set "CELERY_LONGRUN_LOG=%LOG_DIR%\dev_celery_longrun.log"
+set "CELERY_LONGRUN_ERR=%LOG_DIR%\dev_celery_longrun.err.log"
 
 set "RUNSERVER_ARGS="
 set "ACTION=start"
@@ -126,8 +128,19 @@ call :spawn backend "%ROOT%" ""%PYTHON_EXE%" manage.py runserver 0.0.0.0:%BACKEN
 echo Starting scheduled task runner ^(every %SCHED_INTERVAL%s^) ...
 call :spawn scheduler "%ROOT%" ""%PYTHON_EXE%" manage.py run_all_scheduled_tasks --interval %SCHED_INTERVAL%" "%SCHED_LOG%" "%SCHED_ERR%"
 
-echo Starting Celery worker ^(pipeline / async tasks^) ...
+rem Brackets instead of parentheses: cmd's ^( ... ^) escaping is unreliable here.
+echo Starting Celery worker [pipeline / async tasks] ...
 call :spawn celery "%ROOT%" ""%PYTHON_EXE%" -m celery -A backend worker -l info --pool=solo --concurrency=1" "%CELERY_LOG%" "%CELERY_ERR%"
+
+rem Long-run queue: perf_testing / security_testing tasks are routed to "longrun"
+rem via CELERY_TASK_ROUTES. Isolated from the default queue below, so a long task
+rem cannot starve app_automation / pipeline / the periodic health check.
+rem NOTE: must use "python -m celery" -- venv\Scripts\celery.exe has a shebang
+rem pointing at another project dir and fails with "No Python at ...".
+rem NOTE: comments here are ASCII only -- cmd.exe parses this file as GBK, and
+rem UTF-8 Chinese bytes get mangled into bogus commands (e.g. 'peline').
+echo Starting Celery longrun worker [perf / security] ...
+call :spawn celery_longrun "%ROOT%" ""%PYTHON_EXE%" -m celery -A backend worker -l info --pool=solo --concurrency=1 -Q longrun -n longrun@dev" "%CELERY_LONGRUN_LOG%" "%CELERY_LONGRUN_ERR%"
 
 if "%HAS_FRONTEND%"=="1" (
     echo Starting Vite frontend on :%FRONTEND_PORT% ...
@@ -188,6 +201,8 @@ call :tail_log "%SCHED_ERR%"    "scheduler stderr"
 call :tail_log "%SCHED_LOG%"    "scheduler stdout"
 call :tail_log "%CELERY_ERR%"   "celery stderr"
 call :tail_log "%CELERY_LOG%"   "celery stdout"
+call :tail_log "%CELERY_LONGRUN_ERR%" "celery longrun stderr"
+call :tail_log "%CELERY_LONGRUN_LOG%" "celery longrun stdout"
 goto end_pause
 
 

@@ -417,6 +417,10 @@ class TestCaseGenerationTask(models.Model):
     review_feedback = models.TextField(blank=True, verbose_name='评审反馈')
     final_test_cases = models.TextField(blank=True, verbose_name='最终测试用例')
 
+    # P2 增强：结构化评分与变更说明（best-effort 生成，失败为 None）
+    review_scores = models.JSONField(null=True, blank=True, verbose_name='评审结构化评分')
+    final_changes = models.JSONField(null=True, blank=True, verbose_name='用例变更说明')
+
     # 元数据
     generation_log = models.TextField(blank=True, verbose_name='生成日志')
     error_message = models.TextField(blank=True, verbose_name='错误信息')
@@ -500,48 +504,89 @@ class AIModelService:
         logger.info(f"模型名称: {config.model_name}")
         logger.info(f"请求参数: max_tokens={actual_max_tokens}, temperature={config.temperature}, top_p={config.top_p}")
 
-        try:
-            # 增加HTTP超时时间到900秒（15分钟），支持大文档生成
-            # 禁用HTTP/2，使用HTTP/1.1以提高兼容性
-            # 显式设置所有超时参数，避免默认的连接超时导致请求失败
-            timeout_config = httpx.Timeout(
-                connect=60.0,  # 连接超时：60秒
-                read=900.0,  # 读取超时：900秒（15分钟）
-                write=60.0,  # 写入超时：60秒
-                pool=60.0  # 连接池超时：60秒
-            )
-            async with httpx.AsyncClient(timeout=timeout_config, http2=False) as client:
-                logger.info(f"发送POST请求到: {url}")
-                response = await client.post(
-                    url,
-                    headers=headers,
-                    json=data
+        # 智谱等供应商对长 prompt / 高频调用会触发限流（HTTP 429）或临时 5xx，
+        # 这里做指数退避重试：429/403/5xx/超时/网络错可重试；其余 4xx（401/400 等）
+        # 属于不可恢复错误，立即抛出。重试尊重 429 响应的 Retry-After 头。
+        # 所有 LLM 调用（writer / reviewer / browser_use_text / 需求分析）共享此逻辑。
+        #
+        # ⚠️ 403 必须重试（2026-10-16 事故）：自建 new-api 类网关在**上游渠道全部饱和**
+        # 时返回的是 403（body 写「当前分组上游负载已饱和」），这是瞬时容量问题，
+        # 与「密钥无效」性质完全不同（后者网关回 401）。此前把 403 归入「不可恢复」
+        # 直接抛出，导致 ai_explore 与后续 LLM 阶段被同一个饱和窗口打死。
+        # 代价有界：即便是真·权限 403，也只多耗至多 ~62s 退避即抛出同一错误。
+        MAX_RETRIES = 5
+        attempt = 0
+        while True:
+            try:
+                # 增加HTTP超时时间到900秒（15分钟），支持大文档生成
+                # 禁用HTTP/2，使用HTTP/1.1以提高兼容性
+                # 显式设置所有超时参数，避免默认的连接超时导致请求失败
+                timeout_config = httpx.Timeout(
+                    connect=60.0,  # 连接超时：60秒
+                    read=900.0,  # 读取超时：900秒（15分钟）
+                    write=60.0,  # 写入超时：60秒
+                    pool=60.0  # 连接池超时：60秒
                 )
+                async with httpx.AsyncClient(timeout=timeout_config, http2=False) as client:
+                    logger.info(f"发送POST请求到: {url}")
+                    response = await client.post(
+                        url,
+                        headers=headers,
+                        json=data
+                    )
 
-                logger.info(f"收到响应: status_code={response.status_code}")
+                    logger.info(f"收到响应: status_code={response.status_code}")
 
-                if response.status_code != 200:
-                    error_detail = response.text
-                    logger.error(f"API调用返回错误: Status={response.status_code}, Body={error_detail}")
+                    if response.status_code != 200:
+                        error_detail = response.text
+                        # 截断 body 防止日志过大（限流时 body 仍含有用错误码）
+                        logger.error(f"API调用返回错误: Status={response.status_code}, Body={error_detail[:500]}")
 
-                response.raise_for_status()
-                result = response.json()
-                logger.info(f"API调用成功，响应内容: {str(result)[:200]}...")
-                return result
-        except httpx.HTTPStatusError as e:
-            provider_name = config.get_model_type_display()
-            error_msg = f"{provider_name} API返回错误 {e.response.status_code}: {e.response.text}"
-            logger.error(error_msg)
-            raise Exception(error_msg)
-        except httpx.TimeoutException as e:
-            provider_name = config.get_model_type_display()
-            logger.error(f"{provider_name} API请求超时: {repr(e)}")
-            raise Exception(f"{provider_name} API请求超时，请稍后再试或检查网络连接")
-        except Exception as e:
-            provider_name = config.get_model_type_display()
-            # Use repr(e) to capture the full exception type and message, especially if str(e) is empty
-            logger.error(f"{provider_name} API调用失败: {repr(e)}")
-            raise Exception(f"{provider_name} API调用失败: {str(e) or repr(e)}")
+                    response.raise_for_status()
+                    result = response.json()
+                    logger.info(f"API调用成功，响应内容: {str(result)[:200]}...")
+                    return result
+            except httpx.HTTPStatusError as e:
+                provider_name = config.get_model_type_display()
+                status = e.response.status_code
+                error_msg = f"{provider_name} API返回错误 {status}: {e.response.text}"
+                logger.error(error_msg)
+                # 429 限流 / 403 网关上游饱和 / 5xx 服务端错误：可重试
+                if (status in (429, 403) or 500 <= status < 600) and attempt < MAX_RETRIES:
+                    backoff = 2.0 * (2 ** attempt)  # 2,4,8,16,32s
+                    retry_after = e.response.headers.get('Retry-After')
+                    if retry_after:
+                        try:
+                            backoff = max(backoff, float(retry_after))
+                        except (ValueError, TypeError):
+                            pass
+                    backoff = min(backoff, 60.0)  # 单次封顶 60s
+                    logger.warning(
+                        f"LLM 调用遇 {status}（限流/服务端错误），{backoff:.0f}s 后第 "
+                        f"{attempt + 2} 次重试（已重试 {attempt + 1}/{MAX_RETRIES}）"
+                    )
+                    await asyncio.sleep(backoff)
+                    attempt += 1
+                    continue
+                raise Exception(error_msg)
+            except httpx.TimeoutException as e:
+                provider_name = config.get_model_type_display()
+                logger.error(f"{provider_name} API请求超时: {repr(e)}")
+                if attempt < MAX_RETRIES:
+                    backoff = min(2.0 * (2 ** attempt), 60.0)
+                    logger.warning(
+                        f"LLM 调用超时，{backoff:.0f}s 后第 {attempt + 2} 次重试"
+                        f"（已重试 {attempt + 1}/{MAX_RETRIES}）"
+                    )
+                    await asyncio.sleep(backoff)
+                    attempt += 1
+                    continue
+                raise Exception(f"{provider_name} API请求超时，请稍后再试或检查网络连接")
+            except Exception as e:
+                provider_name = config.get_model_type_display()
+                # Use repr(e) to capture the full exception type and message, especially if str(e) is empty
+                logger.error(f"{provider_name} API调用失败: {repr(e)}")
+                raise Exception(f"{provider_name} API调用失败: {str(e) or repr(e)}")
 
     @staticmethod
     async def call_deepseek_api(config: AIModelConfig, messages: List[Dict[str, str]]) -> Dict[str, Any]:
@@ -600,6 +645,14 @@ class AIModelService:
         continuation_count = 0
         MAX_CONTINUATIONS = 5  # 最大续写次数，防止死循环
 
+        # HTTP 层重试（2026-10-16 补齐）：流式路径原先对网关抖动零容忍——非流式版
+        # 有 429/403/5xx 指数退避，流式版一个都没有，导致流水线的需求分析/用例生成
+        # 阶段被同一个网关饱和窗口直接打死。重试只在**本轮尚未收到任何 chunk**时进行
+        # （403/429/5xx 都发生在响应头阶段，此时还没 yield 过内容），因此不会出现
+        # "调用方收到重复内容"。与续写配额（MAX_CONTINUATIONS）相互独立计数。
+        MAX_RETRIES = 5
+        http_attempt = 0
+
         while continuation_count <= MAX_CONTINUATIONS:
             data = {
                 'model': config.model_name,
@@ -629,9 +682,30 @@ class AIModelService:
                     async with client.stream('POST', url, headers=headers, json=data) as response:
                         if response.status_code != 200:
                             error_detail = await response.aread()
-                            error_msg = error_detail.decode('utf-8')
-                            logger.error(f"流式API调用返回错误: Status={response.status_code}, Body={error_msg}")
-                            response.raise_for_status()
+                            error_msg = error_detail.decode('utf-8', 'replace')
+                            status = response.status_code
+                            logger.error(
+                                f"流式API调用返回错误: Status={status}, Body={error_msg[:500]}")
+                            # 403（网关上游饱和）/ 429（限流）/ 5xx 属瞬时容量问题，
+                            # 与非流式版保持同一判定（见 call_openai_compatible_api）。
+                            if (status in (429, 403) or 500 <= status < 600) \
+                                    and http_attempt < MAX_RETRIES:
+                                backoff = min(2.0 * (2 ** http_attempt), 60.0)
+                                retry_after = response.headers.get('Retry-After')
+                                if retry_after:
+                                    try:
+                                        backoff = max(backoff, float(retry_after))
+                                    except (ValueError, TypeError):
+                                        pass
+                                logger.warning(
+                                    f"流式调用遇 {status}（限流/网关饱和），{backoff:.0f}s 后第 "
+                                    f"{http_attempt + 2} 次重试（已重试 {http_attempt + 1}/{MAX_RETRIES}）"
+                                )
+                                await asyncio.sleep(backoff)
+                                http_attempt += 1
+                                continue
+                            raise Exception(
+                                f"流式 API 调用返回错误 {status}: {error_msg[:500]}")
 
                         async for line in response.aiter_lines():
                             if not line.strip():
@@ -683,7 +757,9 @@ class AIModelService:
                                 except json.JSONDecodeError:
                                     continue
 
-                # 本次请求结束
+                # 本次请求结束（成功读到流尾）：重置 HTTP 重试计数，
+                # 让续写轮拥有独立的重试配额。
+                http_attempt = 0
                 # 检查 finish_reason
                 if finish_reason == 'length':
                     logger.warning(

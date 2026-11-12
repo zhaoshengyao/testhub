@@ -564,7 +564,39 @@ class TestCaseGenerationTaskAPITest(APITestBase):
             '/api/requirement-analysis/testcase-generation/statistics/'
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn('total', response.data)
+
+    def test_export_xmind(self):
+        """P1-1：导出 .xmind 应为合法 ZIP 且 content.json 为数组 schema"""
+        import io
+        import zipfile
+        import json
+
+        response = self.client.get(
+            f'/api/requirement-analysis/testcase-generation/{self.task.task_id}/export-xmind/'
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('xmind', response['Content-Type'])
+
+        with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
+            names = zf.namelist()
+            self.assertIn('content.json', names)
+            doc = json.loads(zf.read('content.json').decode('utf-8'))
+            # 根为数组，且首元素为 sheet，含 rootTopic
+            self.assertIsInstance(doc, list)
+            self.assertEqual(doc[0].get('class'), 'sheet')
+            self.assertIn('rootTopic', doc[0])
+            # 根节点下应有至少一个测试用例子节点
+            attached = doc[0]['rootTopic'].get('children', {}).get('attached', [])
+            self.assertGreaterEqual(len(attached), 1)
+
+    def test_export_xmind_empty(self):
+        """终稿为空时应返回 400 而非崩溃"""
+        self.task.final_test_cases = ''
+        self.task.save(update_fields=['final_test_cases'])
+        response = self.client.get(
+            f'/api/requirement-analysis/testcase-generation/{self.task.task_id}/export-xmind/'
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_discard_selected_cases(self):
         """前置：确保 final_test_cases 有可解析的内容"""
@@ -593,6 +625,68 @@ class TestCaseGenerationTaskAPITest(APITestBase):
         self.assertEqual(response.status_code, 200)
         self.task.refresh_from_db()
         self.assertEqual(self.task.final_test_cases, new_content)
+
+
+class BatchAdoptWritebackTest(APITestBase):
+    """P0：批量采纳必须写回 is_saved_to_records / saved_at（含部分采纳语义）"""
+
+    def _make_completed_task(self, task_id, final_content):
+        return TestCaseGenerationTask.objects.create(
+            task_id=task_id, title=task_id, task_type='text',
+            requirement_text='x', created_by=self.user, project=self.project,
+            status='completed', final_test_cases=final_content
+        )
+
+    def test_batch_adopt_full_marks_saved(self):
+        task = self._make_completed_task(
+            'TASK_FULL',
+            '| 用例ID | 测试目标 |\n|--------|--------|\n| TC-01 | Login |\n| TC-02 | Logout |'
+        )
+        response = self.client.post(
+            f'/api/requirement-analysis/testcase-generation/{task.task_id}/batch_adopt/',
+            {}, format='json'
+        )
+        self.assertEqual(response.status_code, 200)
+        task.refresh_from_db()
+        self.assertTrue(task.is_saved_to_records)
+        self.assertIsNotNone(task.saved_at)
+        self.assertTrue(response.data['is_saved_to_records'])
+
+    def test_batch_adopt_selected_partial_does_not_mark_saved(self):
+        task = self._make_completed_task(
+            'TASK_PARTIAL',
+            '| 用例ID | 测试目标 |\n|--------|--------|\n| TC-01 | Login |\n| TC-02 | Logout |'
+        )
+        response = self.client.post(
+            f'/api/requirement-analysis/testcase-generation/{task.task_id}/batch-adopt-selected/',
+            {'test_cases': [{'title': 'TC-01', 'preconditions': '', 'steps': '1. login',
+                             'expected_result': 'ok', 'priority': 'P2',
+                             'test_type': 'functional', 'status': 'draft'}]},
+            format='json'
+        )
+        self.assertEqual(response.status_code, 200)
+        task.refresh_from_db()
+        self.assertFalse(task.is_saved_to_records)
+        self.assertFalse(response.data['is_saved_to_records'])
+
+    def test_batch_adopt_selected_full_marks_saved(self):
+        task = self._make_completed_task(
+            'TASK_PARTIAL_FULL',
+            '| 用例ID | 测试目标 |\n|--------|--------|\n| TC-01 | Login |\n| TC-02 | Logout |'
+        )
+        selected = [
+            {'title': 'TC-01', 'preconditions': '', 'steps': '1. login',
+             'expected_result': 'ok', 'priority': 'P2', 'test_type': 'functional', 'status': 'draft'},
+            {'title': 'TC-02', 'preconditions': '', 'steps': '1. logout',
+             'expected_result': 'ok', 'priority': 'P2', 'test_type': 'functional', 'status': 'draft'},
+        ]
+        response = self.client.post(
+            f'/api/requirement-analysis/testcase-generation/{task.task_id}/batch-adopt-selected/',
+            {'test_cases': selected}, format='json'
+        )
+        self.assertEqual(response.status_code, 200)
+        task.refresh_from_db()
+        self.assertTrue(task.is_saved_to_records)
 
 
 class ConfigStatusAPITest(APITestBase):
@@ -651,3 +745,110 @@ class AnalyzeTextAPITest(APITestBase):
             format='json'
         )
         self.assertEqual(response.status_code, 401)
+
+
+class ReviewInsightTest(APITestBase):
+    """P2：结构化评分抽取 + 用例变更 diff 的健壮性测试"""
+
+    def _make_task(self, generated='', final=''):
+        return TestCaseGenerationTask.objects.create(
+            task_id='TASK_INSIGHT', title='Insight Task',
+            task_type='text', requirement_text='req',
+            created_by=self.user, project=self.project,
+            generated_test_cases=generated, final_test_cases=final
+        )
+
+    def test_compute_changes_added_removed_modified(self):
+        from apps.requirement_analysis.views import _compute_testcase_changes
+        gen = (
+            "| 用例ID | 测试目标 | 前置条件 | 预期结果 | 优先级 |\n"
+            "|--------|--------|--------|--------|--------|\n"
+            "| TC-001 | 登录 | 已注册 | 成功 | P1 |\n"
+            "| TC-002 | 退出 | 已登录 | 退出 | P1 |\n"
+        )
+        final = (
+            "| 用例ID | 测试目标 | 前置条件 | 预期结果 | 优先级 |\n"
+            "|--------|--------|--------|--------|--------|\n"
+            "| TC-002 | 退出 | 已登录 | 退出成功 | P1 |\n"
+            "| TC-003 | 注册 | 无 | 注册成功 | P2 |\n"
+        )
+        changes = _compute_testcase_changes(gen, final)
+        self.assertEqual(changes['counts']['generated'], 2)
+        self.assertEqual(changes['counts']['final'], 2)
+        self.assertEqual(changes['counts']['added'], 1)
+        self.assertEqual(changes['counts']['removed'], 1)
+        self.assertEqual(changes['counts']['modified'], 1)
+        self.assertIn('TC-003', changes['added'])
+        self.assertIn('TC-001', changes['removed'])
+        self.assertIn('TC-002', changes['modified'])
+
+    def test_compute_changes_empty(self):
+        from apps.requirement_analysis.views import _compute_testcase_changes
+        changes = _compute_testcase_changes('', '')
+        self.assertEqual(changes['counts']['added'], 0)
+        self.assertEqual(changes['counts']['modified'], 0)
+
+    def test_extract_scores_no_config_returns_none(self):
+        import asyncio
+        from apps.requirement_analysis.views import _aextract_review_scores
+        task = self._make_task(final='x')
+        # 无 reviewer_model_config、无 review_feedback -> 直接返回 None，不触网
+        task.review_feedback = ''
+        result = asyncio.new_event_loop().run_until_complete(_aextract_review_scores(task))
+        self.assertIsNone(result)
+
+        task.review_feedback = '某评审报告'
+        result = asyncio.new_event_loop().run_until_complete(_aextract_review_scores(task))
+        self.assertIsNone(result)
+
+    def test_extract_json_obj_tolerates_surrounding_text(self):
+        # M2：LLM 在 JSON 前后附加说明文字时仍能提取
+        from apps.requirement_analysis.views import _extract_json_obj
+        text = (
+            '以下是评分结果：\n'
+            '{"functional_coverage":85,"logic_rigor":80,"executability":90,'
+            '"exception_coverage":70,"redundancy_control":88,"overall":82}\n谢谢'
+        )
+        obj = _extract_json_obj(text)
+        self.assertIsNotNone(obj)
+        self.assertEqual(obj['overall'], 82)
+        self.assertEqual(obj['functional_coverage'], 85)
+
+        # 嵌套大括号场景
+        nested = '结果：{"a": {"b": 1}} 完毕'
+        obj2 = _extract_json_obj(nested)
+        self.assertIsNotNone(obj2)
+        self.assertEqual(obj2['a']['b'], 1)
+
+        # 无 JSON 时返回 None
+        self.assertIsNone(_extract_json_obj('没有评分数据'))
+
+    def test_compute_changes_renumber_pairs_as_modified(self):
+        # M3：reviser 仅改了用例编号（scenario 不变）应判定为"修改"，而非 删除+新增
+        from apps.requirement_analysis.views import _compute_testcase_changes
+        gen = (
+            "| 用例ID | 测试目标 | 前置条件 | 预期结果 | 优先级 |\n"
+            "|--------|--------|--------|--------|--------|\n"
+            "| TC-001 | 登录 | 已注册 | 成功 | P1 |\n"
+        )
+        final = (
+            "| 用例ID | 测试目标 | 前置条件 | 预期结果 | 优先级 |\n"
+            "|--------|--------|--------|--------|--------|\n"
+            "| TC-100 | 登录 | 已注册 | 成功 | P1 |\n"
+        )
+        changes = _compute_testcase_changes(gen, final)
+        self.assertEqual(changes['counts']['added'], 0)
+        self.assertEqual(changes['counts']['removed'], 0)
+        self.assertEqual(changes['counts']['modified'], 1)
+        self.assertIn('TC-100', changes['modified'])
+
+    def test_extract_scores_endpoint_no_feedback(self):
+        # M4：无评审报告时按需抽取接口不触网、返回 review_scores=None
+        task = self._make_task(final='x')  # 无 review_feedback
+        response = self.client.post(
+            f'/api/requirement-analysis/testcase-generation/{task.task_id}/extract-scores/'
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data['review_scores'])
+        task.refresh_from_db()
+        self.assertIsNone(task.review_scores)

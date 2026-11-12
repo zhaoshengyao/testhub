@@ -13,7 +13,7 @@
           text-color="#fff"
           active-text-color="#1890ff"
         >
-          <!-- AI用例生成模块菜单 -->
+          <!-- 智能测试用例模块菜单 -->
           <template v-if="currentModule === 'ai-generation'">
             <el-sub-menu index="requirement">
               <template #title>
@@ -190,7 +190,51 @@
             </el-menu-item>
           </template>
 
-          <!-- AI 智能模式模块菜单 -->
+          <!-- 性能测试模块菜单 -->
+          <template v-else-if="currentModule === 'perf-testing'">
+            <el-menu-item index="/perf-testing/scenarios">
+              <el-icon><Odometer /></el-icon>
+              <span>{{ $t('menu.perfScenarios') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/perf-testing/executions">
+              <el-icon><VideoPlay /></el-icon>
+              <span>{{ $t('menu.perfExecutions') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/perf-testing/scheduled-tasks">
+              <el-icon><Timer /></el-icon>
+              <span>{{ $t('menu.perfScheduledTasks') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/perf-testing/baselines">
+              <el-icon><TrendCharts /></el-icon>
+              <span>{{ $t('menu.perfBaselines') }}</span>
+            </el-menu-item>
+          </template>
+
+          <!-- 安全扫描 -->
+          <template v-else-if="currentModule === 'security-testing'">
+            <el-menu-item index="/security-testing/tasks">
+              <el-icon><Document /></el-icon>
+              <span>{{ $t('menu.secScanTasks') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/security-testing/runs">
+              <el-icon><VideoPlay /></el-icon>
+              <span>{{ $t('menu.secScanRuns') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/security-testing/findings">
+              <el-icon><WarningFilled /></el-icon>
+              <span>{{ $t('menu.secFindings') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/security-testing/rules">
+              <el-icon><Collection /></el-icon>
+              <span>{{ $t('menu.secApiRules') }}</span>
+            </el-menu-item>
+            <el-menu-item index="/security-testing/tools">
+              <el-icon><Tools /></el-icon>
+              <span>{{ $t('menu.secToolHealth') }}</span>
+            </el-menu-item>
+          </template>
+
+          <!-- AI 探索测试模块菜单 -->
           <template v-else-if="currentModule === 'ai-intelligent-mode'">
             <el-menu-item index="/ai-intelligent-mode/testing">
               <el-icon><VideoPlay /></el-icon>
@@ -289,7 +333,7 @@
             </el-menu-item>
           </template>
 
-          <!-- AI测试流水线入口已合并到「AI 智能模式」模块菜单下（见上方 v-else-if="currentModule === 'ai-intelligent-mode'"） -->
+          <!-- AI 测试流水线入口已合并到「AI 探索测试」模块菜单下（见上方 v-else-if="currentModule === 'ai-intelligent-mode'"） -->
         </el-menu>
       </el-aside>
 
@@ -362,7 +406,7 @@ import { useI18n } from 'vue-i18n'
 import {
   Monitor, Folder, Document, Flag, Check, Collection, VideoPlay,
   DataAnalysis, ChatDotRound, DocumentCopy, Link, MagicStick,
-  Odometer, Timer, Setting, AlarmClock, Bell, Aim, Edit, Cpu, ArrowDown, Cellphone, Connection, FolderOpened, WarningFilled, Key, Coin, TrendCharts, Promotion
+  Odometer, Timer, Setting, AlarmClock, Bell, Aim, Edit, Cpu, ArrowDown, Cellphone, Connection, FolderOpened, WarningFilled, Key, Coin, TrendCharts, Promotion, Tools
 } from '@element-plus/icons-vue'
 import logoSvg from '@/assets/images/logo.svg'
 import logoHomePng from '@/assets/images/logo_home.png'
@@ -395,8 +439,10 @@ const currentModule = computed(() => {
   if (route.path.startsWith('/api-testing')) return 'api-testing'
   if (route.path.startsWith('/ui-automation')) return 'ui-automation'
   if (route.path.startsWith('/app-automation')) return 'app-automation'
+  if (route.path.startsWith('/perf-testing')) return 'perf-testing'
+  if (route.path.startsWith('/security-testing')) return 'security-testing'
   if (route.path.startsWith('/ai-intelligent-mode')) return 'ai-intelligent-mode'
-  // 流水线入口合并在「AI 智能模式」模块下：从 ai-intelligent-mode 菜单点进来仍属于该模块
+  // 流水线入口合并在「AI 探索测试」模块下：从 ai-intelligent-mode 菜单点进来仍属于该模块
   if (route.path.startsWith('/pipeline')) return 'ai-intelligent-mode'
   if (route.path.startsWith('/configuration')) return 'configuration'
   if (route.path.startsWith('/mock-server')) return 'mock-server'
@@ -413,6 +459,8 @@ const moduleName = computed(() => {
     'api-testing': t('modules.apiTesting'),
     'ui-automation': t('modules.uiAutomation'),
     'app-automation': t('modules.appAutomation'),
+    'perf-testing': t('modules.perfTesting'),
+    'security-testing': t('modules.securityTesting') || '安全扫描',
     'ai-intelligent-mode': t('modules.aiIntelligentMode'),
     'configuration': t('modules.configuration'),
     'mock-server': t('mockServer.mockServer'),
@@ -424,7 +472,7 @@ const moduleName = computed(() => {
 
 const breadcrumbTitle = computed(() => {
   const routeMap = {
-    // AI用例生成
+    // 智能测试用例
     '/ai-generation/requirement-analysis': t('menu.aiCaseGeneration'),
     '/ai-generation/generated-testcases': t('menu.aiGeneratedTestcases'),
     '/ai-generation/projects': t('menu.projectManagement'),
@@ -483,7 +531,13 @@ const breadcrumbTitle = computed(() => {
     '/app-automation/executions': t('menu.executionRecords'),
     '/app-automation/reports': t('menu.testReport'),
 
-    // AI 智能模式（页面标题/面包屑第三段用 home.aiIntelligentMode =「AI 智能模式」）
+    // 性能测试
+    '/perf-testing/scenarios': t('menu.perfScenarios'),
+    '/perf-testing/executions': t('menu.perfExecutions'),
+    '/perf-testing/scheduled-tasks': t('menu.perfScheduledTasks'),
+    '/perf-testing/baselines': t('menu.perfBaselines'),
+
+    // AI 探索测试（页面标题/面包屑第三段用 home.aiIntelligentMode =「AI 探索测试」）
     '/ai-intelligent-mode/testing': t('home.aiIntelligentMode'),
     '/ai-intelligent-mode/cases': t('menu.aiCaseManagement'),
     '/ai-intelligent-mode/execution-records': t('menu.aiExecutionRecords'),

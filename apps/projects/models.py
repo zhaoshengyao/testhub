@@ -114,6 +114,9 @@ class ProjectEnvironment(models.Model):
     description = models.TextField(blank=True, verbose_name='环境描述')
     variables = models.JSONField(default=dict, verbose_name='环境变量')
     is_default = models.BooleanField(default=False, verbose_name='是否默认')
+    # S4 接口安全测试的生产环境硬拦截判据（方案 §5.2）。
+    # ⚠️ keyword 启发式（prod/生产/线上）不可靠，必须有显式字段。
+    is_production = models.BooleanField(default=False, verbose_name='是否生产环境')
     created_at = models.DateTimeField(default=timezone.now, verbose_name='创建时间')
 
     class Meta:

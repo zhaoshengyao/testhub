@@ -55,8 +55,8 @@ export default {
     reports: 'Reports',
     scheduledTasks: 'Scheduled Tasks',
     notifications: 'Notifications',
-    aiTesting: 'AI Testing',
-    aiCases: 'AI Cases',
+    aiTesting: 'AI Exploratory Testing',
+    aiCases: 'AI Exploratory Cases',
     aiRecords: 'AI Records'
   },
 
@@ -446,7 +446,7 @@ export default {
 
   // AI Testing
   ai: {
-    title: 'AI Intelligent Testing',
+    title: 'AI Exploratory Testing',
     taskInput: 'Task Input',
     taskDescription: 'Task Description',
     taskPlaceholder: 'Describe the task in natural language, e.g.:\n1. Visit https://www.baidu.com\n2. Search \'TestHub\'\n3. Click the first search result',
@@ -458,14 +458,14 @@ export default {
     stopExecution: 'Stop Execution',
     saveAsCase: 'Save as Case',
     tip: 'Tips',
-    tipContent1: 'AI mode uses models from "Config Center - AI Mode Config" (please add models if not configured).',
+    tipContent1: 'AI mode uses models from "Config Center - AI Exploratory Testing Config" (please add models if not configured).',
     tipContent2: 'Supports Chinese and English task descriptions. More detailed descriptions yield better results.',
     executionLogs: 'Execution Logs',
     noLogs: 'No execution logs',
     taskDetails: 'Task Details',
     analyzing: 'Analyzing task...',
     noTasks: 'No tasks',
-    saveAsCaseTitle: 'Save as AI Case',
+    saveAsCaseTitle: 'Save as Case',
     caseName: 'Case Name',
     caseNamePlaceholder: 'Please enter case name',
     caseDescPlaceholder: 'Please enter case description',
@@ -484,30 +484,30 @@ export default {
       saveSuccess: 'Saved successfully',
       saveFailed: 'Failed to save'
     },
-    // AI Case List
+    // AI Exploratory Cases
     caseList: {
-      title: 'AI Case Management',
-      newCase: 'New AI Case',
+      title: 'AI Exploratory Cases',
+      newCase: 'New Case',
       searchPlaceholder: 'Search case name or description',
       caseName: 'Case Name',
       taskDescription: 'Task Description',
       runCount: 'Run Count',
-      createCase: 'Create AI Case',
-      editCase: 'Edit AI Case',
+      createCase: 'Create Case',
+      editCase: 'Edit Case',
       rules: {
         taskDescriptionRequired: 'Please enter task description'
       },
       messages: {
-        loadFailed: 'Failed to load AI cases',
+        loadFailed: 'Failed to load cases',
         createSuccess: 'Created successfully',
-        createFailed: 'Failed to create AI case',
+        createFailed: 'Failed to create case',
         updateSuccess: 'Updated successfully',
-        updateFailed: 'Failed to update AI case',
+        updateFailed: 'Failed to update case',
         deleteConfirm: 'Are you sure to delete this case?',
         deleteSuccess: 'Deleted successfully',
-        deleteFailed: 'Failed to delete AI case',
+        deleteFailed: 'Failed to delete case',
         runSuccess: 'Case execution started',
-        runFailed: 'Failed to execute AI case'
+        runFailed: 'Failed to execute case'
       }
     },
     // AI Execution Records
@@ -706,7 +706,7 @@ export default {
       testCase: 'Test Case Execution',
       testSuiteShort: 'Test Suite',
       testCaseShort: 'Test Case',
-      aiCase: 'AI Case'
+      aiCase: 'AI Exploratory Case'
     },
     triggerTypes: {
       cron: 'Cron Expression',

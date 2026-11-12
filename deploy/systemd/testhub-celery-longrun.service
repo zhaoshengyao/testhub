@@ -1,0 +1,20 @@
+[Unit]
+Description=TestHub Celery Worker (longrun queue: perf / security)
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=testhub
+Group=testhub
+WorkingDirectory=/opt/testhub_platform
+Environment="DJANGO_SETTINGS_MODULE=backend.settings"
+Environment="PYTHONUNBUFFERED=1"
+EnvironmentFile=/opt/testhub_platform/.env
+# 性能压测 / 安全扫描等 A 类长任务专用队列，独立进程互不干扰。
+ExecStart=/opt/testhub_platform/venv/bin/celery -A backend worker -Q longrun --loglevel=info --pool=solo --concurrency=1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

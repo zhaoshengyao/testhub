@@ -83,3 +83,9 @@ backups/
 dev.sqlite3
 dev.sqlite3-wal
 dev.sqlite3-shm
+
+# Windows 保留设备名垃圾文件（无法删除，仅忽略）
+/nul
+
+# 性能测试运行时工作空间（JMeter/Locust 产物）
+perf_workspace/
