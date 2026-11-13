@@ -4,6 +4,7 @@ RequirementAnalysis 解析与重构工具测试：测试用例内容的解析、
 """
 from django.test import TestCase
 from apps.requirement_analysis.views import TestCaseGenerationTaskViewSet
+from apps.requirement_analysis.case_parser import map_priority
 
 
 class TestCaseParseTableFormatTest(TestCase):
@@ -257,26 +258,23 @@ class TestCaseReconstructTest(TestCase):
 
 
 class MapPriorityTest(TestCase):
-    """优先级映射测试"""
-
-    def setUp(self):
-        self.viewset = TestCaseGenerationTaskViewSet()
+    """优先级映射测试（映射逻辑位于 case_parser.map_priority，视图直接调用该模块级函数）"""
 
     def test_map_chinese_priority(self):
-        self.assertEqual(self.viewset._map_priority('最高'), 'critical')
-        self.assertEqual(self.viewset._map_priority('高'), 'high')
-        self.assertEqual(self.viewset._map_priority('中'), 'medium')
-        self.assertEqual(self.viewset._map_priority('低'), 'low')
+        self.assertEqual(map_priority('最高'), 'critical')
+        self.assertEqual(map_priority('高'), 'high')
+        self.assertEqual(map_priority('中'), 'medium')
+        self.assertEqual(map_priority('低'), 'low')
 
     def test_map_p_priority(self):
-        self.assertEqual(self.viewset._map_priority('P0'), 'critical')
-        self.assertEqual(self.viewset._map_priority('P1'), 'high')
-        self.assertEqual(self.viewset._map_priority('P2'), 'medium')
-        self.assertEqual(self.viewset._map_priority('P3'), 'low')
+        self.assertEqual(map_priority('P0'), 'critical')
+        self.assertEqual(map_priority('P1'), 'high')
+        self.assertEqual(map_priority('P2'), 'medium')
+        self.assertEqual(map_priority('P3'), 'low')
 
     def test_map_unknown_priority(self):
-        self.assertEqual(self.viewset._map_priority('unknown'), 'medium')
-        self.assertEqual(self.viewset._map_priority(''), 'medium')
+        self.assertEqual(map_priority('unknown'), 'medium')
+        self.assertEqual(map_priority(''), 'medium')
 
 
 class ExtractFieldValueTest(TestCase):
