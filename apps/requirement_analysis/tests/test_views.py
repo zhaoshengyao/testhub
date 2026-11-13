@@ -9,7 +9,7 @@ from apps.projects.models import Project
 from apps.requirement_analysis.models import (
     RequirementDocument, RequirementAnalysis, BusinessRequirement,
     GeneratedTestCase, AnalysisTask, AIModelConfig, PromptConfig,
-    TestCaseGenerationTask, GenerationConfig
+    TestCaseGenerationTask, GenerationConfig, UiSelfHealConfig
 )
 
 User = get_user_model()
@@ -483,6 +483,89 @@ class GenerationConfigAPITest(APITestBase):
         self.config.save()
         response = self.staff_client.post(
             f'/api/requirement-analysis/generation-config/{self.config.id}/enable/'
+        )
+        self.assertEqual(response.status_code, 200)
+        self.config.refresh_from_db()
+        self.assertTrue(self.config.is_active)
+
+
+class UiSelfHealConfigAPITest(APITestBase):
+    """UiSelfHealConfigViewSet API 端点测试（配置中心「UI 自愈定位配置」）"""
+
+    def setUp(self):
+        super().setUp()
+        self.staff_user = User.objects.create_user(
+            username='sh_admin', email='sh@test.com',
+            password='Test@123456', is_staff=True
+        )
+        self.staff_client = APIClient()
+        self.staff_client.force_authenticate(user=self.staff_user)
+        self.config = UiSelfHealConfig.objects.create(
+            name='API SH Config', is_active=True
+        )
+
+    def test_list(self):
+        response = self.client.get('/api/requirement-analysis/ui-self-heal-config/')
+        self.assertEqual(response.status_code, 200)
+
+    def test_create(self):
+        data = {
+            'name': 'New SH Config',
+            'enable_self_heal': True,
+            'max_self_heal_per_case': 5,
+            'llm_timeout': 90,
+            'llm_max_retries': 3,
+            'llm_backoff_base': 2,
+        }
+        response = self.staff_client.post(
+            '/api/requirement-analysis/ui-self-heal-config/', data, format='json'
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['max_self_heal_per_case'], 5)
+
+    def test_retrieve(self):
+        response = self.client.get(
+            f'/api/requirement-analysis/ui-self-heal-config/{self.config.id}/'
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['name'], 'API SH Config')
+
+    def test_update(self):
+        response = self.staff_client.patch(
+            f'/api/requirement-analysis/ui-self-heal-config/{self.config.id}/',
+            {'enable_self_heal': False}, format='json'
+        )
+        self.assertEqual(response.status_code, 200)
+        self.config.refresh_from_db()
+        self.assertFalse(self.config.enable_self_heal)
+
+    def test_delete(self):
+        response = self.staff_client.delete(
+            f'/api/requirement-analysis/ui-self-heal-config/{self.config.id}/'
+        )
+        self.assertEqual(response.status_code, 204)
+
+    def test_active_action(self):
+        response = self.client.get(
+            '/api/requirement-analysis/ui-self-heal-config/active/'
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['is_active'])
+        self.assertEqual(response.data['name'], 'API SH Config')
+
+    def test_active_action_404_when_no_config(self):
+        # 无配置行时 /active 应返回 404（前端据此回退内存默认，见方案 §8.5）
+        UiSelfHealConfig.objects.all().delete()
+        response = self.client.get(
+            '/api/requirement-analysis/ui-self-heal-config/active/'
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_enable_action(self):
+        self.config.is_active = False
+        self.config.save()
+        response = self.staff_client.post(
+            f'/api/requirement-analysis/ui-self-heal-config/{self.config.id}/enable/'
         )
         self.assertEqual(response.status_code, 200)
         self.config.refresh_from_db()

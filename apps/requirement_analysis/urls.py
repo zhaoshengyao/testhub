@@ -9,6 +9,7 @@ from .views import (
     AIModelConfigViewSet,
     PromptConfigViewSet,
     GenerationConfigViewSet,
+    UiSelfHealConfigViewSet,
     TestCaseGenerationTaskViewSet,
     ConfigStatusViewSet,
     upload_and_analyze,
@@ -25,6 +26,7 @@ router.register(r'tasks', AnalysisTaskViewSet, basename='analysistask')
 router.register(r'ai-models', AIModelConfigViewSet, basename='aimodelconfig')
 router.register(r'prompts', PromptConfigViewSet, basename='promptconfig')
 router.register(r'generation-config', GenerationConfigViewSet, basename='generationconfig')
+router.register(r'ui-self-heal-config', UiSelfHealConfigViewSet, basename='uiselfhealconfig')
 router.register(r'testcase-generation', TestCaseGenerationTaskViewSet, basename='testcasegenerationtask')
 router.register(r'config', ConfigStatusViewSet, basename='configstatus')
 

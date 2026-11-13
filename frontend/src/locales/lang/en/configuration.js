@@ -137,6 +137,33 @@ export default {
     }
   },
 
+  // UI Self-Heal Locator Config
+  uiSelfHeal: {
+    title: 'UI Self-Heal Locator Config',
+    description: 'Configure global strategy parameters for UI Self-Heal Locator (dynamic element locator self-healing)',
+    selfHealNote: 'Note: This page controls the global strategy of UI Self-Heal Locator. The LLM model used by self-heal reuses the model in "AI Exploratory Testing Config" (role Browser-use). After changing that model gateway / key, self-heal follows automatically. To use an independent model for self-heal, create a config with role "UI Self-Heal Locator" in "Intelligent Test Case Model Config".',
+    form: {
+      enableSelfHeal: 'Enable Self-Heal Locator',
+      enableSelfHealHint: 'When disabled, no self-heal relocation triggers on any UI suite run (locator failure fails directly)',
+      maxPerCase: 'Max Self-Heals per Case',
+      maxPerCaseHint: 'Max relocation count per single case (prevents masking real defects), range 1-10',
+      llmTimeout: 'Self-Heal LLM Timeout (s)',
+      llmTimeoutHint: 'Max wait time for a single self-heal LLM call',
+      llmMaxRetries: 'LLM Max Retries',
+      llmMaxRetriesHint: 'Retry count on 429 rate-limit / timeout / connection error (excluding first try), range 0-5',
+      backoffBase: 'Backoff Base (s)',
+      backoffBaseHint: 'Exponential backoff base: the n-th retry waits backoffBase × 2^(n-1) seconds'
+    },
+    save: 'Save Config',
+    saving: 'Saving...',
+    messages: {
+      loadFailed: 'Failed to load self-heal config',
+      saveSuccess: 'Self-heal config saved',
+      saveFailed: 'Failed to save',
+      loadDefault: 'No active self-heal config found, loaded defaults (self-heal on / max 3 per case / 120s timeout)'
+    }
+  },
+
   // AI Model Configuration (Test Case Generation)
   aiModel: {
     title: '🤖 Intelligent Test Case Model Config',

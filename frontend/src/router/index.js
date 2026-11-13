@@ -486,6 +486,12 @@ const routes = [
             meta: { title: 'AI 探索测试配置' }
           },
           {
+            path: 'ui-self-heal',
+            name: 'ConfigUiSelfHeal',
+            component: () => import('@/views/configuration/UiSelfHealConfig.vue'),
+            meta: { title: 'UI 自愈定位配置' }
+          },
+          {
             path: 'dify',
             name: 'DifyConfig',
             component: () => import('@/views/assistant/AssistantConfig.vue'),

@@ -15,6 +15,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 from django.test import SimpleTestCase
 
 from apps.ui_automation import self_heal
@@ -228,6 +229,8 @@ class SelfHealUnitTests(SimpleTestCase):
         captured = {}
 
         class _Resp:
+            status_code = 200
+
             def raise_for_status(self):
                 pass
 
@@ -351,3 +354,161 @@ class SelfHealConfigFallbackTests(SimpleTestCase):
         )
         with self._patch_models({'browser_use_text': heal}):
             self.assertIs(te._resolve_heal_config(), heal)
+
+
+# ---------------------------------------------------------------------------
+# 自愈 LLM 重试 / 指数退避（配置中心 UiSelfHealConfig 接入后，参数来自 get_effective）
+# ---------------------------------------------------------------------------
+def _fake_resp(status_code, content=None):
+    """构造一个 httpx 兼容的假响应；>=400 时 raise_for_status 抛 HTTPStatusError。"""
+    req = httpx.Request('POST', 'http://fake.local/v1/chat/completions')
+
+    class _R:
+        def __init__(self, status, c):
+            self.status_code = status
+            self._c = c
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError(
+                    f"status {self.status_code}", request=req,
+                    response=httpx.Response(self.status_code, request=req),
+                )
+
+        def json(self):
+            return self._c
+
+    return _R(status_code, content)
+
+
+class SelfHealLlmRetryTests(SimpleTestCase):
+    """_call_llm_sync 重试策略：仅对 429/超时/连接错误重试，业务 4xx 不重试。"""
+
+    def _patch_effective(self, retries=2, backoff_base=0, timeout=5):
+        from apps.requirement_analysis.models import UiSelfHealConfig
+        eff = SimpleNamespace(
+            enable_self_heal=True, max_self_heal_per_case=3,
+            llm_timeout=timeout, llm_max_retries=retries, llm_backoff_base=backoff_base,
+        )
+        return patch.object(UiSelfHealConfig, 'get_effective', return_value=eff)
+
+    def test_retry_on_429_then_success(self):
+        captured = {'calls': 0}
+        sleep_calls = []
+        responses = [
+            _fake_resp(429),
+            _fake_resp(200, {'choices': [{'message': {'content': '{"index": 1}'}}]}),
+        ]
+
+        class _Client:
+            def __init__(self, timeout=None):
+                self._timeout = timeout
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def post(self, url, headers=None, json=None):
+                captured['calls'] += 1
+                return responses.pop(0)
+
+        with self._patch_effective(retries=2, backoff_base=0), \
+                patch.object(self_heal.httpx, 'Client', _Client), \
+                patch.object(self_heal.time, 'sleep', side_effect=lambda s: sleep_calls.append(s)):
+            out = self_heal._call_llm_sync(_cfg(), [{'role': 'user', 'content': 'x'}])
+
+        self.assertEqual(out, '{"index": 1}')
+        self.assertEqual(captured['calls'], 2)  # 第 1 次 429，第 2 次成功
+
+    def test_all_retries_exhausted_returns_none(self):
+        captured = {'calls': 0}
+        sleep_calls = []
+        responses = [_fake_resp(429), _fake_resp(429), _fake_resp(429)]
+
+        class _Client:
+            def __init__(self, timeout=None):
+                self._timeout = timeout
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def post(self, url, headers=None, json=None):
+                captured['calls'] += 1
+                return responses.pop(0)
+
+        with self._patch_effective(retries=2, backoff_base=2), \
+                patch.object(self_heal.httpx, 'Client', _Client), \
+                patch.object(self_heal.time, 'sleep', side_effect=lambda s: sleep_calls.append(s)):
+            out = self_heal._call_llm_sync(_cfg(), [{'role': 'user', 'content': 'x'}])
+
+        self.assertIsNone(out)
+        self.assertEqual(captured['calls'], 3)  # 共 2+1 次尝试
+        # 指数退避：backoff * 2**attempt → 2, 4（末次不等待）
+        self.assertEqual(sleep_calls, [2, 4])
+
+    def test_business_4xx_no_retry(self):
+        captured = {'calls': 0}
+
+        class _Client:
+            def __init__(self, timeout=None):
+                self._timeout = timeout
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def post(self, url, headers=None, json=None):
+                captured['calls'] += 1
+                return _fake_resp(401)  # 鉴权失败，业务错误，不应重试
+
+        with self._patch_effective(retries=2, backoff_base=0), \
+                patch.object(self_heal.httpx, 'Client', _Client):
+            out = self_heal._call_llm_sync(_cfg(), [{'role': 'user', 'content': 'x'}])
+
+        self.assertIsNone(out)
+        self.assertEqual(captured['calls'], 1)  # 不重试，直接返回 None
+
+
+# ---------------------------------------------------------------------------
+# 执行引擎读取配置中心「UI 自愈定位配置」全局策略（B2 修订：默认 None 时才读）
+# ---------------------------------------------------------------------------
+class SelfHealGlobalConfigTests(SimpleTestCase):
+    """TestExecutor / SeleniumTestEngine 在 enable_self_heal=None 时跟随全局配置。"""
+
+    def _patch_effective(self, enable=True, max_per_case=7):
+        from apps.requirement_analysis.models import UiSelfHealConfig
+        eff = SimpleNamespace(
+            enable_self_heal=enable, max_self_heal_per_case=max_per_case,
+            llm_timeout=120, llm_max_retries=2, llm_backoff_base=1,
+        )
+        return patch.object(UiSelfHealConfig, 'get_effective', return_value=eff)
+
+    def test_selenium_engine_reads_global_when_none(self):
+        with self._patch_effective(enable=False, max_per_case=7):
+            engine = SeleniumTestEngine(enable_self_heal=None, max_self_heal=None, heal_config=None)
+        self.assertFalse(engine.enable_self_heal)
+        self.assertEqual(engine.max_self_heal, 7)
+
+    def test_test_executor_reads_global_when_none(self):
+        from apps.ui_automation.test_executor import TestExecutor
+        with self._patch_effective(enable=True, max_per_case=9):
+            te = TestExecutor(
+                SimpleNamespace(project=SimpleNamespace()),
+                enable_self_heal=None, max_self_heal=None, heal_config=None,
+            )
+        self.assertTrue(te.enable_self_heal)
+        self.assertEqual(te.max_self_heal, 9)
+
+    def test_explicit_args_override_global(self):
+        # 显式传值优先于全局配置（运行弹窗可覆盖）
+        with self._patch_effective(enable=False, max_per_case=7):
+            engine = SeleniumTestEngine(enable_self_heal=True, max_self_heal=2, heal_config=None)
+        self.assertTrue(engine.enable_self_heal)
+        self.assertEqual(engine.max_self_heal, 2)

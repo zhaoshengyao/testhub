@@ -10,7 +10,7 @@ from apps.projects.models import Project
 from apps.requirement_analysis.models import (
     RequirementDocument, RequirementAnalysis, BusinessRequirement,
     GeneratedTestCase, AnalysisTask, AIModelConfig, PromptConfig,
-    TestCaseGenerationTask, GenerationConfig
+    TestCaseGenerationTask, GenerationConfig, UiSelfHealConfig
 )
 
 User = get_user_model()
@@ -524,6 +524,60 @@ class GenerationConfigModelTest(TestCase):
             name='No Review', enable_auto_review=False
         )
         self.assertFalse(config.enable_auto_review)
+
+
+class UiSelfHealConfigModelTest(TestCase):
+    """UiSelfHealConfig 模型测试（配置中心「UI 自愈定位配置」单例策略）"""
+
+    def test_default_values(self):
+        cfg = UiSelfHealConfig.objects.create(name='默认自愈配置')
+        self.assertEqual(cfg.name, '默认自愈配置')
+        self.assertTrue(cfg.enable_self_heal)
+        self.assertEqual(cfg.max_self_heal_per_case, 3)
+        self.assertEqual(cfg.llm_timeout, 120)
+        self.assertEqual(cfg.llm_max_retries, 2)
+        self.assertEqual(cfg.llm_backoff_base, 1)
+        self.assertTrue(cfg.is_active)
+
+    def test_str_representation(self):
+        cfg = UiSelfHealConfig.objects.create(name='我的自愈配置')
+        self.assertEqual(str(cfg), '我的自愈配置')
+
+    def test_get_active_config_class_method(self):
+        UiSelfHealConfig.objects.create(name='Active SH', is_active=True)
+        UiSelfHealConfig.objects.create(name='Inactive SH', is_active=False)
+        active = UiSelfHealConfig.get_active_config()
+        self.assertIsNotNone(active)
+        self.assertEqual(active.name, 'Active SH')
+
+    def test_get_effective_returns_active_row(self):
+        UiSelfHealConfig.objects.create(
+            name='Active SH', is_active=True,
+            enable_self_heal=False, max_self_heal_per_case=5,
+            llm_timeout=60, llm_max_retries=1, llm_backoff_base=2,
+        )
+        eff = UiSelfHealConfig.get_effective()
+        self.assertIsNotNone(eff)
+        self.assertEqual(eff.name, 'Active SH')
+        self.assertFalse(eff.enable_self_heal)
+        self.assertEqual(eff.max_self_heal_per_case, 5)
+        self.assertEqual(eff.llm_timeout, 60)
+        self.assertEqual(eff.llm_max_retries, 1)
+        self.assertEqual(eff.llm_backoff_base, 2)
+
+    def test_get_effective_returns_in_memory_default_when_no_rows(self):
+        # 清空后无配置行 → 返回内存默认（不落库、字段含合理默认值）
+        UiSelfHealConfig.objects.all().delete()
+        eff = UiSelfHealConfig.get_effective()
+        self.assertIsNotNone(eff)
+        self.assertIsNone(eff.id)  # 内存对象，未写入 DB
+        self.assertTrue(eff.enable_self_heal)
+        self.assertEqual(eff.max_self_heal_per_case, 3)
+        self.assertEqual(eff.llm_timeout, 120)
+        self.assertEqual(eff.llm_max_retries, 2)
+        self.assertEqual(eff.llm_backoff_base, 1)
+        # 断言未产生副作用：数据库仍无行
+        self.assertEqual(UiSelfHealConfig.objects.count(), 0)
 
 
 class TestCaseGenerationTaskModelTest(TestCase):

@@ -39,7 +39,7 @@ from django.db import models
 from .models import (
     RequirementDocument, RequirementAnalysis, BusinessRequirement,
     GeneratedTestCase, AnalysisTask, AIModelConfig, PromptConfig, TestCaseGenerationTask,
-    GenerationConfig, AIModelService
+    GenerationConfig, AIModelService, UiSelfHealConfig
 )
 from .serializers import (
     RequirementDocumentSerializer, RequirementAnalysisSerializer,
@@ -47,7 +47,7 @@ from .serializers import (
     AnalysisTaskSerializer, DocumentUploadSerializer,
     TestCaseGenerationRequestSerializer, TestCaseReviewRequestSerializer,
     AIModelConfigSerializer, PromptConfigSerializer, TestCaseGenerationTaskSerializer,
-    GenerationConfigSerializer
+    GenerationConfigSerializer, UiSelfHealConfigSerializer
 )
 from .services import RequirementAnalysisService, DocumentProcessor
 
@@ -1252,6 +1252,67 @@ class GenerationConfigViewSet(viewsets.ModelViewSet):
             }, status=status.HTTP_200_OK)
         except Exception as e:
             logger.error(f"禁用生成配置失败: {e}")
+            return Response({
+                'error': f'禁用失败: {str(e)}'
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+class UiSelfHealConfigViewSet(viewsets.ModelViewSet):
+    """UI 自愈定位配置视图集（全局平台配置，写仅管理员，读允许已登录）"""
+    queryset = UiSelfHealConfig.objects.all().order_by('-created_at')
+    serializer_class = UiSelfHealConfigSerializer
+    permission_classes = [IsAdminForWrite]
+
+    @action(detail=False, methods=['get'])
+    def active(self, request):
+        """获取活跃的自愈配置"""
+        try:
+            config = UiSelfHealConfig.get_active_config()
+            if not config:
+                return Response({
+                    'error': '未找到活跃的自愈配置，请先创建并启用一个配置'
+                }, status=status.HTTP_404_NOT_FOUND)
+            serializer = self.get_serializer(config)
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        except Exception as e:
+            logger.error(f"获取活跃自愈配置失败: {e}")
+            return Response({
+                'error': f'获取失败: {str(e)}'
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    @action(detail=True, methods=['post'])
+    def enable(self, request, pk=None):
+        """启用配置（禁用其他所有）"""
+        try:
+            UiSelfHealConfig.objects.all().update(is_active=False)
+            config = self.get_object()
+            config.is_active = True
+            config.save()
+            return Response({
+                'message': '自愈配置已启用',
+                'id': config.id,
+                'is_active': True
+            }, status=status.HTTP_200_OK)
+        except Exception as e:
+            logger.error(f"启用自愈配置失败: {e}")
+            return Response({
+                'error': f'启用失败: {str(e)}'
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    @action(detail=True, methods=['post'])
+    def disable(self, request, pk=None):
+        """禁用配置"""
+        try:
+            config = self.get_object()
+            config.is_active = False
+            config.save()
+            return Response({
+                'message': '自愈配置已禁用',
+                'id': config.id,
+                'is_active': False
+            }, status=status.HTTP_200_OK)
+        except Exception as e:
+            logger.error(f"禁用自愈配置失败: {e}")
             return Response({
                 'error': f'禁用失败: {str(e)}'
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

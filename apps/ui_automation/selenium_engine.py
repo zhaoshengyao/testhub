@@ -34,21 +34,37 @@ class SeleniumTestEngine:
     """Selenium测试执行引擎"""
 
     def __init__(self, browser_type='chrome', headless=True,
-                 enable_self_heal=True, max_self_heal=3, heal_config=None):
+                 enable_self_heal=None, max_self_heal=None, heal_config=None):
         """
         初始化测试引擎
 
         Args:
             browser_type: 浏览器类型 (chrome, firefox, safari, edge)
             headless: 是否无头模式
-            enable_self_heal: 是否启用动态自愈定位（元素彻底改版/消失时的 LLM 兜底）
-            max_self_heal: 每用例自愈次数上限（节流，防止掩盖真 bug）
+            enable_self_heal: 是否启用动态自愈定位（元素彻底改版/消失时的 LLM 兜底）；
+                             默认 None → 从配置中心「UI 自愈定位配置」读取
+            max_self_heal: 每用例自愈次数上限（节流，防止掩盖真 bug）；默认 None → 同上读取
             heal_config: AIModelConfig 实例；为 None 则即便开启也不自愈
         """
         self.browser_type = browser_type
         self.headless = headless
         self.driver = None
         # 动态自愈定位（P0）：候选定位链全失败时交由 LLM 兜底重定位
+        # 默认 None → 从配置中心「UI 自愈定位配置」读取（B2 修订）
+        if enable_self_heal is None or max_self_heal is None:
+            try:
+                from apps.requirement_analysis.models import UiSelfHealConfig
+                _eff = UiSelfHealConfig.get_effective()
+                if enable_self_heal is None:
+                    enable_self_heal = _eff.enable_self_heal
+                if max_self_heal is None:
+                    max_self_heal = _eff.max_self_heal_per_case
+            except Exception as e:
+                logger.warning(f"⚠️ 读取自愈全局配置失败，使用默认: {e}")
+                if enable_self_heal is None:
+                    enable_self_heal = True
+                if max_self_heal is None:
+                    max_self_heal = 3
         self.enable_self_heal = enable_self_heal
         self.max_self_heal = max_self_heal
         self.heal_config = heal_config

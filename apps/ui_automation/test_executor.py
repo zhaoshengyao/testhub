@@ -58,7 +58,7 @@ class TestExecutor:
     """测试执行器基类"""
 
     def __init__(self, test_suite, engine='playwright', browser='chrome', headless=False,
-                 executed_by=None, enable_self_heal=True, max_self_heal=3, heal_config=None):
+                 executed_by=None, enable_self_heal=None, max_self_heal=None, heal_config=None):
         self.test_suite = test_suite
         self.engine = engine
         self.browser = browser
@@ -68,6 +68,21 @@ class TestExecutor:
         self.test_cases = []
         self.results = []
         # 动态自愈定位（P0）：候选定位链全失败时交由 LLM 兜底重定位一次
+        # 默认 None → 从配置中心「UI 自愈定位配置」读取（B2 修订：否则全局配置被硬编码 True 架空）
+        if enable_self_heal is None or max_self_heal is None:
+            try:
+                from apps.requirement_analysis.models import UiSelfHealConfig
+                _eff = UiSelfHealConfig.get_effective()
+                if enable_self_heal is None:
+                    enable_self_heal = _eff.enable_self_heal
+                if max_self_heal is None:
+                    max_self_heal = _eff.max_self_heal_per_case
+            except Exception as e:
+                logger.warning(f"⚠️ 读取自愈全局配置失败，使用默认: {e}")
+                if enable_self_heal is None:
+                    enable_self_heal = True
+                if max_self_heal is None:
+                    max_self_heal = 3
         self.enable_self_heal = enable_self_heal
         self.max_self_heal = max_self_heal
         self.heal_config = heal_config

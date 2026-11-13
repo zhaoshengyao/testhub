@@ -751,9 +751,11 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
         engine = request.data.get('engine', 'playwright')
         browser = request.data.get('browser', 'chrome')
         headless = request.data.get('headless', False)
-        # 动态自愈定位（P0）：默认开启；自愈 LLM 配置按角色 ui_self_heal 解析
-        enable_self_heal = request.data.get('enable_self_heal', True)
-        max_self_heal = int(request.data.get('max_self_heal', 3) or 3)
+        # 动态自愈定位（P0）：默认从配置中心「UI 自愈定位配置」读取；前端运行弹窗可覆盖
+        from apps.requirement_analysis.models import UiSelfHealConfig
+        _global_sh = UiSelfHealConfig.get_effective()
+        enable_self_heal = request.data.get('enable_self_heal', _global_sh.enable_self_heal)
+        max_self_heal = int(request.data.get('max_self_heal', _global_sh.max_self_heal_per_case) or _global_sh.max_self_heal_per_case)
 
         # 更新套件执行状态为运行中
         test_suite.execution_status = 'running'

@@ -339,6 +339,50 @@ class GenerationConfig(models.Model):
         return cls.objects.filter(is_active=True).first()
 
 
+class UiSelfHealConfig(models.Model):
+    """UI 自愈定位全局配置（配置中心单例策略）"""
+    name = models.CharField(max_length=100, default='默认自愈配置', verbose_name='配置名称')
+    enable_self_heal = models.BooleanField(default=True, verbose_name='启用自愈定位',
+                                          help_text='关闭后所有 UI 套件运行均不触发自愈重定位')
+    max_self_heal_per_case = models.IntegerField(default=3, verbose_name='每用例自愈上限',
+                                                help_text='单个用例内自愈重定位的最大次数（防掩盖真 bug）')
+    llm_timeout = models.IntegerField(default=120, verbose_name='自愈 LLM 超时(秒)')
+    llm_max_retries = models.IntegerField(default=2, verbose_name='自愈 LLM 最大重试',
+                                          help_text='遇 429/超时/连接错误时的重试次数（不含首次）')
+    llm_backoff_base = models.IntegerField(default=1, verbose_name='退避基数(秒)',
+                                           help_text='指数退避基数：第 n 次重试等待 backoff_base * 2^(n-1) 秒')
+    is_active = models.BooleanField(default=True, verbose_name='是否启用')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'ui_self_heal_config'
+        verbose_name = 'UI 自愈定位配置'
+        verbose_name_plural = 'UI 自愈定位配置'
+
+    def __str__(self):
+        return self.name
+
+    @classmethod
+    def get_active_config(cls):
+        """获取活跃的自愈配置（对齐 GenerationConfig）"""
+        return cls.objects.filter(is_active=True).first()
+
+    @classmethod
+    def get_effective(cls):
+        """返回生效配置；无 DB 行时返回内存默认（保证安全回退）。
+
+        注：本方法是相对 GenerationConfig 新增的一层——GenerationConfig 仅有
+        get_active_config（无配置返回 None），由调用方自行兜底；本方案把兜底内聚进
+        get_effective，避免各消费点重复写默认字典。
+        """
+        cfg = cls.get_active_config()
+        if cfg:
+            return cfg
+        return cls(name='默认自愈配置', enable_self_heal=True, max_self_heal_per_case=3,
+                   llm_timeout=120, llm_max_retries=2, llm_backoff_base=1)
+
+
 class TestCaseGenerationTask(models.Model):
     """测试用例生成任务模型"""
     STATUS_CHOICES = [
@@ -599,23 +643,6 @@ class AIModelService:
     async def call_qwen_api(config: AIModelConfig, messages: List[Dict[str, str]]) -> Dict[str, Any]:
         """调用千问API (兼容OpenAI格式)"""
         return await AIModelService.call_openai_compatible_api(config, messages)
-
-    @staticmethod
-    async def call_ollama_api(config: AIModelConfig, messages: List[Dict[str, str]],
-                              max_tokens: int = None) -> Dict[str, Any]:
-        """调用 Ollama 本地模型（OpenAI 兼容接口）。
-
-        - base_url 缺省时默认 http://localhost:11434/v1
-        - api_key 可为空，统一传 'ollama'（Ollama 不校验密钥）
-        不修改传入的 config 实例，内部用副本处理缺省值。
-        """
-        import copy
-        cfg = copy.copy(config)
-        if not cfg.base_url:
-            cfg.base_url = 'http://localhost:11434/v1'
-        if not cfg.api_key:
-            cfg.api_key = 'ollama'
-        return await AIModelService.call_openai_compatible_api(cfg, messages, max_tokens)
 
     @staticmethod
     async def call_openai_compatible_api_stream(

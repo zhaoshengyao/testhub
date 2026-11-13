@@ -286,6 +286,7 @@ import {
 } from '@/api/ui-automation'
 import { useI18n } from 'vue-i18n'
 import ProjectOptions from '@/components/ProjectOptions.vue'
+import { getActiveUiSelfHealConfig } from '@/api/requirement-analysis'
 
 const { t } = useI18n()
 
@@ -546,6 +547,17 @@ const runSuite = (suite) => {
 
   currentRunningSuite.value = suite
   showRunDialog.value = true
+
+  // 自愈默认跟随配置中心「UI 自愈定位配置」；无配置(404)则用内存默认，避免硬编码架空全局
+  getActiveUiSelfHealConfig()
+    .then((res) => {
+      runConfig.enable_self_heal = res.data.enable_self_heal
+      runConfig.max_self_heal = res.data.max_self_heal_per_case
+    })
+    .catch(() => {
+      runConfig.enable_self_heal = true
+      runConfig.max_self_heal = 3
+    })
 }
 
 // 确认运行套件

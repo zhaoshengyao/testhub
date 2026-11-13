@@ -2,7 +2,7 @@ from django.contrib import admin
 from .models import (
     RequirementDocument, RequirementAnalysis, BusinessRequirement,
     GeneratedTestCase, AnalysisTask, AIModelConfig, PromptConfig,
-    GenerationConfig, TestCaseGenerationTask
+    GenerationConfig, TestCaseGenerationTask, UiSelfHealConfig
 )
 
 
@@ -83,6 +83,33 @@ class GenerationConfigAdmin(admin.ModelAdmin):
         }),
         ('超时配置', {
             'fields': ('review_timeout',)
+        }),
+        ('时间戳', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+
+@admin.register(UiSelfHealConfig)
+class UiSelfHealConfigAdmin(admin.ModelAdmin):
+    list_display = [
+        'name', 'enable_self_heal', 'max_self_heal_per_case',
+        'llm_timeout', 'llm_max_retries', 'llm_backoff_base', 'is_active', 'updated_at'
+    ]
+    list_filter = ['enable_self_heal', 'is_active']
+    search_fields = ['name']
+    readonly_fields = ['created_at', 'updated_at']
+
+    fieldsets = (
+        ('基本配置', {
+            'fields': ('name', 'is_active')
+        }),
+        ('自愈开关', {
+            'fields': ('enable_self_heal', 'max_self_heal_per_case')
+        }),
+        ('LLM 调用', {
+            'fields': ('llm_timeout', 'llm_max_retries', 'llm_backoff_base')
         }),
         ('时间戳', {
             'fields': ('created_at', 'updated_at'),

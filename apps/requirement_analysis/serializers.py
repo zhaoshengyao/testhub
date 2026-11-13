@@ -3,7 +3,7 @@ from rest_framework import serializers
 from .models import (
     RequirementDocument, RequirementAnalysis, BusinessRequirement,
     GeneratedTestCase, AnalysisTask, AIModelConfig, PromptConfig, TestCaseGenerationTask,
-    GenerationConfig
+    GenerationConfig, UiSelfHealConfig
 )
 
 
@@ -310,6 +310,18 @@ class GenerationConfigSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'name', 'default_output_mode', 'default_output_mode_display',
             'enable_auto_review', 'review_timeout',
+            'is_active', 'created_at', 'updated_at'
+        ]
+        read_only_fields = ['created_at', 'updated_at']
+
+
+class UiSelfHealConfigSerializer(serializers.ModelSerializer):
+    """UI 自愈定位配置序列化器"""
+    class Meta:
+        model = UiSelfHealConfig
+        fields = [
+            'id', 'name', 'enable_self_heal', 'max_self_heal_per_case',
+            'llm_timeout', 'llm_max_retries', 'llm_backoff_base',
             'is_active', 'created_at', 'updated_at'
         ]
         read_only_fields = ['created_at', 'updated_at']

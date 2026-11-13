@@ -148,6 +148,34 @@ export function deletePromptConfig(id) {
   })
 }
 
+// ==================== UI 自愈定位配置 ====================
+
+// 获取活跃的自愈定位配置
+export function getActiveUiSelfHealConfig() {
+  return request({
+    url: '/requirement-analysis/ui-self-heal-config/active/',
+    method: 'get'
+  })
+}
+
+// 创建自愈定位配置
+export function createUiSelfHealConfig(data) {
+  return request({
+    url: '/requirement-analysis/ui-self-heal-config/',
+    method: 'post',
+    data
+  })
+}
+
+// 更新自愈定位配置
+export function updateUiSelfHealConfig(id, data) {
+  return request({
+    url: `/requirement-analysis/ui-self-heal-config/${id}/`,
+    method: 'put',
+    data
+  })
+}
+
 // ==================== 文档解析引擎 ====================
 
 // 获取解析引擎状态

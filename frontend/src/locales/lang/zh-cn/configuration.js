@@ -137,6 +137,33 @@ export default {
     }
   },
 
+  // UI 自愈定位配置
+  uiSelfHeal: {
+    title: 'UI 自愈定位配置',
+    description: '配置 UI 自愈定位（动态自愈元素定位器）的全局策略参数',
+    selfHealNote: '说明：本页控制 UI 自愈定位的全局策略。自愈所使用的 LLM 模型复用「AI 探索测试配置」中的模型（角色 Browser-use）。修改该模型的网关 / 密钥后，自愈自动跟随生效。如需为自愈指定独立模型，可在「智能测试用例模型配置」中新建角色为「UI 自愈定位」的配置。',
+    form: {
+      enableSelfHeal: '启用自愈定位',
+      enableSelfHealHint: '关闭后，所有 UI 套件运行均不会触发自愈重定位（定位失败将直接报错）',
+      maxPerCase: '每用例自愈上限',
+      maxPerCaseHint: '单个用例内自愈重定位的最大次数（防止掩盖真实缺陷），范围 1-10',
+      llmTimeout: '自愈 LLM 超时(秒)',
+      llmTimeoutHint: '单次自愈 LLM 调用的最长等待时间',
+      llmMaxRetries: 'LLM 最大重试次数',
+      llmMaxRetriesHint: '遇 429 限流 / 超时 / 连接错误时的重试次数（不含首次），范围 0-5',
+      backoffBase: '退避基数(秒)',
+      backoffBaseHint: '指数退避基数：第 n 次重试等待 backoffBase × 2^(n-1) 秒'
+    },
+    save: '保存配置',
+    saving: '保存中...',
+    messages: {
+      loadFailed: '加载自愈配置失败',
+      saveSuccess: '自愈配置已保存',
+      saveFailed: '保存失败',
+      loadDefault: '未找到已启用的自愈配置，已加载默认值（启用自愈 / 每用例上限 3 / 超时 120s）'
+    }
+  },
+
   // AI 模型配置 (测试用例生成)
   aiModel: {
     title: '🤖 智能测试用例模型配置',

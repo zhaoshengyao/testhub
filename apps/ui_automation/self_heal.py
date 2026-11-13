@@ -19,6 +19,7 @@ test_executor）均为同步上下文，直接 await async 接口可能与已有
 import json
 import logging
 import re
+import time
 from typing import Dict, List, Optional, Tuple
 
 import httpx
@@ -166,39 +167,81 @@ def _build_messages(elements, element_desc, action_type, original_locators) -> L
     ]
 
 
-def _call_llm_sync(config, messages: List[Dict], timeout: float = _SELF_HEAL_LLM_TIMEOUT) -> Optional[str]:
-    """同步调用 OpenAI 兼容端点。空 api_key 时传 'ollama'（Ollama 不校验）。"""
+def _call_llm_sync(config, messages: List[Dict], timeout: Optional[float] = None) -> Optional[str]:
+    """同步调用 OpenAI 兼容端点。空 api_key 时传 'ollama'（Ollama 不校验）。
+
+    超时 / 重试 / 退避参数来自配置中心「UI 自愈定位配置」(UiSelfHealConfig.get_effective())；
+    读取失败则回退到模块级默认值 _SELF_HEAL_LLM_TIMEOUT。
+    重试策略：仅对 429 限流 / 连接错误 / 超时重试（指数退避）；业务 4xx（如 401 鉴权失败）
+    不重试，直接返回 None。
+    """
+    # 读取自愈策略参数（函数内 import，避免模块加载期跨 app 循环依赖）
     try:
-        base_url = (getattr(config, 'base_url', '') or '').rstrip('/')
-        if not base_url:
-            return None
-        if not base_url.endswith('/chat/completions'):
-            if re.search(r'/v\d+/?$', base_url):
-                url = f"{base_url}/chat/completions"
-            else:
-                url = f"{base_url}/v1/chat/completions"
-        else:
-            url = base_url
-        api_key = getattr(config, 'api_key', None) or 'ollama'
-        model_name = getattr(config, 'model_name', '') or ''
-        headers = {
-            'Authorization': f'Bearer {api_key}',
-            'Content-Type': 'application/json',
-        }
-        data = {
-            'model': model_name,
-            'messages': messages,
-            'max_tokens': 256,
-            'temperature': 0,
-            'stream': False,
-        }
-        with httpx.Client(timeout=timeout) as client:
-            resp = client.post(url, headers=headers, json=data)
-            resp.raise_for_status()
-            return resp.json()['choices'][0]['message']['content']
+        from apps.requirement_analysis.models import UiSelfHealConfig
+        _eff = UiSelfHealConfig.get_effective()
+        _timeout = float(timeout) if timeout is not None else float(_eff.llm_timeout)
+        _max_retries = int(_eff.llm_max_retries)
+        _backoff_base = float(_eff.llm_backoff_base)
     except Exception as e:
-        logger.warning(f"⚠️ 自愈 LLM 调用失败: {e}")
-        return None
+        logger.warning(f"⚠️ 读取自愈 LLM 配置失败，使用默认值: {e}")
+        _timeout = _SELF_HEAL_LLM_TIMEOUT
+        _max_retries = 2
+        _backoff_base = 1.0
+
+    last_err = None
+    for attempt in range(_max_retries + 1):
+        try:
+            base_url = (getattr(config, 'base_url', '') or '').rstrip('/')
+            if not base_url:
+                return None
+            if not base_url.endswith('/chat/completions'):
+                if re.search(r'/v\d+/?$', base_url):
+                    url = f"{base_url}/chat/completions"
+                else:
+                    url = f"{base_url}/v1/chat/completions"
+            else:
+                url = base_url
+            api_key = getattr(config, 'api_key', None) or 'ollama'
+            model_name = getattr(config, 'model_name', '') or ''
+            headers = {
+                'Authorization': f'Bearer {api_key}',
+                'Content-Type': 'application/json',
+            }
+            data = {
+                'model': model_name,
+                'messages': messages,
+                'max_tokens': 256,
+                'temperature': 0,
+                'stream': False,
+            }
+            with httpx.Client(timeout=_timeout) as client:
+                resp = client.post(url, headers=headers, json=data)
+                if resp.status_code == 429:
+                    resp.raise_for_status()  # 触发 HTTPStatusError(429) → 进入可重试分支
+                resp.raise_for_status()
+                return resp.json()['choices'][0]['message']['content']
+        except httpx.HTTPStatusError as e:
+            last_err = e
+            status = getattr(getattr(e, 'response', None), 'status_code', None)
+            # 429 可重试；其它 4xx（如 401）不重试
+            if status is not None and 400 <= status < 500 and status != 429:
+                logger.warning(f"⚠️ 自愈 LLM 返回业务错误 {status}，不重试: {e}")
+                return None
+            logger.warning(f"⚠️ 自愈 LLM 调用第 {attempt + 1} 次失败(可重试): {e}")
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout) as e:
+            last_err = e
+            logger.warning(f"⚠️ 自愈 LLM 调用第 {attempt + 1} 次超时/连接失败(可重试): {e}")
+        except Exception as e:
+            last_err = e
+            logger.warning(f"⚠️ 自愈 LLM 调用第 {attempt + 1} 次失败(不重试): {e}")
+            return None
+
+        # 指数退避（最后一次不等待）
+        if attempt < _max_retries:
+            time.sleep(_backoff_base * (2 ** attempt))
+
+    logger.warning(f"⚠️ 自愈 LLM 调用在 {_max_retries + 1} 次尝试后仍失败: {last_err}")
+    return None
 
 
 def _extract_json_obj(text: str) -> Optional[Dict]:
