@@ -216,6 +216,7 @@ class AIModelConfig(models.Model):
         ('qwen', '通义千问'),
         ('siliconflow', '硅基流动'),
         ('zhipu', '智谱'),
+        ('ollama', 'Ollama (本地)'),
         ('other', '其他'),
     ]
 
@@ -223,6 +224,7 @@ class AIModelConfig(models.Model):
         ('writer', '测试用例编写专家'),
         ('reviewer', '测试评审专家'),
         ('browser_use_text', 'Browser Use - 文本模式'),
+        ('ui_self_heal', 'UI 自愈定位'),
     ]
 
     name = models.CharField(max_length=100, verbose_name='配置名称')
@@ -597,6 +599,23 @@ class AIModelService:
     async def call_qwen_api(config: AIModelConfig, messages: List[Dict[str, str]]) -> Dict[str, Any]:
         """调用千问API (兼容OpenAI格式)"""
         return await AIModelService.call_openai_compatible_api(config, messages)
+
+    @staticmethod
+    async def call_ollama_api(config: AIModelConfig, messages: List[Dict[str, str]],
+                              max_tokens: int = None) -> Dict[str, Any]:
+        """调用 Ollama 本地模型（OpenAI 兼容接口）。
+
+        - base_url 缺省时默认 http://localhost:11434/v1
+        - api_key 可为空，统一传 'ollama'（Ollama 不校验密钥）
+        不修改传入的 config 实例，内部用副本处理缺省值。
+        """
+        import copy
+        cfg = copy.copy(config)
+        if not cfg.base_url:
+            cfg.base_url = 'http://localhost:11434/v1'
+        if not cfg.api_key:
+            cfg.api_key = 'ollama'
+        return await AIModelService.call_openai_compatible_api(cfg, messages, max_tokens)
 
     @staticmethod
     async def call_openai_compatible_api_stream(

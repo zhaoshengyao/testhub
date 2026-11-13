@@ -240,6 +240,13 @@
             <el-radio :label="true">{{ $t('uiAutomation.suite.headlessMode') }}</el-radio>
           </el-radio-group>
         </el-form-item>
+        <el-form-item :label="$t('uiAutomation.suite.selfHeal')">
+          <el-switch v-model="runConfig.enable_self_heal" />
+          <span class="form-hint-inline">{{ $t('uiAutomation.suite.selfHealHint') }}</span>
+        </el-form-item>
+        <el-form-item :label="$t('uiAutomation.suite.selfHealMax')" v-if="runConfig.enable_self_heal">
+          <el-input-number v-model="runConfig.max_self_heal" :min="1" :max="10" :step="1" />
+        </el-form-item>
       </el-form>
       <template #footer>
         <span class="dialog-footer">
@@ -322,7 +329,9 @@ const testCaseSearchText = ref('')
 const runConfig = reactive({
   engine: 'playwright',
   browser: 'chrome',
-  headless: false
+  headless: false,
+  enable_self_heal: true,
+  max_self_heal: 3
 })
 const currentRunningSuite = ref(null)
 
@@ -547,7 +556,9 @@ const confirmRunSuite = async () => {
       use_ai: false,
       engine: runConfig.engine,
       browser: runConfig.browser,
-      headless: runConfig.headless
+      headless: runConfig.headless,
+      enable_self_heal: runConfig.enable_self_heal,
+      max_self_heal: runConfig.max_self_heal
     }
 
     const response = await runTestSuite(currentRunningSuite.value.id, requestData)
@@ -788,6 +799,13 @@ const handleNewSuite = async () => {
   padding: 20px;
   background: #f5f5f5;
   min-height: 100vh;
+}
+
+.form-hint-inline {
+  margin-left: 12px;
+  color: #909399;
+  font-size: 12px;
+  font-style: italic;
 }
 
 .page-header {

@@ -126,6 +126,7 @@
                 <option value="qwen">{{ $t('configuration.aiModel.modelTypes.qwen') }}</option>
                 <option value="siliconflow">{{ $t('configuration.aiModel.modelTypes.siliconflow') }}</option>
                 <option value="zhipu">{{ $t('configuration.aiModel.modelTypes.zhipu') }}</option>
+                <option value="ollama">{{ $t('configuration.aiModel.modelTypes.ollama') }}</option>
                 <option value="other">{{ $t('configuration.aiModel.modelTypes.other') }}</option>
               </select>
             </div>
@@ -140,6 +141,7 @@
                 <option value="">{{ $t('configuration.aiModel.selectRole') }}</option>
                 <option value="writer">{{ $t('configuration.aiModel.roles.writer') }}</option>
                 <option value="reviewer">{{ $t('configuration.aiModel.roles.reviewer') }}</option>
+                <option value="ui_self_heal">{{ $t('configuration.aiModel.roles.ui_self_heal') }}</option>
               </select>
             </div>
 
@@ -150,9 +152,12 @@
                 type="password"
                 class="form-input"
                 :placeholder="isEditing ? $t('configuration.aiModel.apiKeyPlaceholderEdit') : $t('configuration.aiModel.apiKeyPlaceholder')"
-                :required="!isEditing">
+                :required="!isEditing && configForm.model_type !== 'ollama'">
               <small v-if="isEditing && configForm.api_key && configForm.api_key.includes('*')" class="form-hint">
                 {{ $t('configuration.aiModel.apiKeyMaskHint') }}
+              </small>
+              <small v-if="configForm.model_type === 'ollama'" class="form-hint">
+                Ollama 本地服务可不填 API Key（留空将自动使用占位值 'ollama'）。
               </small>
             </div>
 
@@ -311,6 +316,7 @@ export default {
         qwen: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
         siliconflow: 'https://api.siliconflow.cn/v1',
         zhipu: 'https://open.bigmodel.cn/api/paas/v4',
+        ollama: 'http://localhost:11434/v1',
         other: ''
       },
       testResult: {
@@ -483,15 +489,17 @@ export default {
       console.log('- base_url:', this.configForm.base_url, 'length:', this.configForm.base_url?.length)
       console.log('- model_name:', this.configForm.model_name, 'length:', this.configForm.model_name?.length)
       
-      // 验证必填字段
+      // 验证必填字段（Ollama 可不填 API Key）
       const requiredFields = [
         { name: 'name', value: this.configForm.name },
         { name: 'model_type', value: this.configForm.model_type },
         { name: 'role', value: this.configForm.role },
-        { name: 'api_key', value: this.configForm.api_key },
         { name: 'base_url', value: this.configForm.base_url },
         { name: 'model_name', value: this.configForm.model_name }
       ]
+      if (this.configForm.model_type !== 'ollama') {
+        requiredFields.push({ name: 'api_key', value: this.configForm.api_key })
+      }
       
       const emptyFields = requiredFields.filter(field => !field.value || field.value.trim() === '')
       

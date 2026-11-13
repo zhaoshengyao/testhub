@@ -77,6 +77,7 @@ export default {
   aiMode: {
     title: 'AI 探索测试配置',
     description: '配置 AI 探索测试（Browser-use）执行时的模型参数',
+    selfHealNote: '注意：此配置（Browser-use 模型）同时被「UI 自愈定位」复用。在此修改网关地址 / 模型 / 密钥后，UI 自愈定位会自动跟随生效，无需单独配置。如需为自愈指定独立模型，可在「智能测试用例模型配置」中新建一条角色为「UI 自愈定位」的配置。',
     configList: '配置列表',
     addConfig: '添加配置',
     addFirstConfig: '添加第一个配置',
@@ -180,11 +181,13 @@ export default {
       qwen: '通义千问',
       siliconflow: '硅基流动',
       zhipu: '智谱',
+      ollama: 'Ollama (本地)',
       other: '其他'
     },
     roles: {
       writer: '测试用例编写专家',
-      reviewer: '测试评审专家'
+      reviewer: '测试评审专家',
+      ui_self_heal: 'UI 自愈定位'
     },
     messages: {
       loadFailed: '加载配置失败',

@@ -77,6 +77,7 @@ export default {
   aiMode: {
     title: 'AI Exploratory Testing Config',
     description: 'Configure model parameters for AI Exploratory Testing (Browser-use) execution',
+    selfHealNote: 'Note: This Browser-use model config is also reused by "UI Self-Heal Locator". After you change the gateway URL / model / API key here, UI self-heal will automatically follow — no separate config needed. To assign a dedicated model for self-heal, create a config with role "UI Self-Heal" in "Smart Test Case Model Config".',
     configList: 'Configuration List',
     addConfig: 'Add Config',
     addFirstConfig: 'Add First Config',
@@ -180,11 +181,13 @@ export default {
       qwen: 'Qwen',
       siliconflow: 'SiliconFlow',
       zhipu: 'Zhipu AI',
+      ollama: 'Ollama (Local)',
       other: 'Other'
     },
     roles: {
       writer: 'Test Case Writer',
-      reviewer: 'Test Reviewer'
+      reviewer: 'Test Reviewer',
+      ui_self_heal: 'UI Self-Healing'
     },
     messages: {
       loadFailed: 'Failed to load configurations',

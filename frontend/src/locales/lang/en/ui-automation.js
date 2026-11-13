@@ -309,6 +309,9 @@ export default {
     executionMode: 'Execution Mode',
     headedMode: 'Headed Mode',
     headlessMode: 'Headless Mode',
+    selfHeal: 'Enable Self-Healing Locator',
+    selfHealHint: 'Auto-relocate elements via LLM when locators fail (requires a "UI Self-Healing" model config)',
+    selfHealMax: 'Max Self-Heal Attempts',
     startExecution: 'Start Execution',
     rules: {
       nameRequired: 'Please enter suite name'

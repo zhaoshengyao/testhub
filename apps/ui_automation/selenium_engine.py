@@ -33,17 +33,26 @@ logger = logging.getLogger(__name__)
 class SeleniumTestEngine:
     """Selenium测试执行引擎"""
 
-    def __init__(self, browser_type='chrome', headless=True):
+    def __init__(self, browser_type='chrome', headless=True,
+                 enable_self_heal=True, max_self_heal=3, heal_config=None):
         """
         初始化测试引擎
 
         Args:
             browser_type: 浏览器类型 (chrome, firefox, safari, edge)
             headless: 是否无头模式
+            enable_self_heal: 是否启用动态自愈定位（元素彻底改版/消失时的 LLM 兜底）
+            max_self_heal: 每用例自愈次数上限（节流，防止掩盖真 bug）
+            heal_config: AIModelConfig 实例；为 None 则即便开启也不自愈
         """
         self.browser_type = browser_type
         self.headless = headless
         self.driver = None
+        # 动态自愈定位（P0）：候选定位链全失败时交由 LLM 兜底重定位
+        self.enable_self_heal = enable_self_heal
+        self.max_self_heal = max_self_heal
+        self.heal_config = heal_config
+        self._self_heal_count = 0
 
     @staticmethod
     def check_browser_available(browser_type='chrome'):
@@ -375,6 +384,91 @@ class SeleniumTestEngine:
 
         return choose_locator(strategy, value, backups, count_fn)
 
+    # ----- 动态自愈定位（P0）-----
+    # 自愈 LLM 配置解析回退链：优先专用 ui_self_heal 角色；
+    # 若不存在则自动跟随 browser_use_text（UI/浏览器场景模型）。
+    _HEAL_ROLE_FALLBACK = ['ui_self_heal', 'browser_use_text']
+
+    def _resolve_heal_config(self):
+        """按需解析自愈 LLM 配置：优先用传入实例，否则按回退链取激活配置。
+
+        回退链见 _HEAL_ROLE_FALLBACK：ui_self_heal（可选专用）→ browser_use_text
+        （自动跟随用户已有的浏览器模型配置）。两者皆无则自愈关闭（None）。
+        """
+        if getattr(self, 'heal_config', None) is not None:
+            return self.heal_config
+        try:
+            from apps.requirement_analysis.models import AIModelConfig
+            cfg = None
+            for role in self._HEAL_ROLE_FALLBACK:
+                cfg = AIModelConfig.objects.filter(role=role, is_active=True).first()
+                if cfg:
+                    break
+            self.heal_config = cfg
+            return cfg
+        except Exception as e:
+            logger.warning(f"⚠️ 解析自愈 LLM 配置失败: {e}")
+            return None
+
+    def _can_self_heal(self):
+        if not getattr(self, 'enable_self_heal', False):
+            return False
+        cfg = getattr(self, 'heal_config', None)
+        if cfg is None:
+            cfg = self._resolve_heal_config()
+        return cfg is not None and getattr(self, '_self_heal_count', 0) < getattr(self, 'max_self_heal', 3)
+
+    def _do_self_heal(self, element_name, action_type, backups, locator_strategy, locator_value):
+        """调用 self_heal 模块；成功返回 (new_strategy, new_value) 并计数，失败返回 None。"""
+        from .self_heal import self_heal_locator
+        original = [{'strategy': locator_strategy, 'value': locator_value}] + list(backups or [])
+        try:
+            result = self_heal_locator(self.driver, element_name, action_type, original, self.heal_config)
+        except Exception as e:
+            logger.warning(f"⚠️ 自愈异常: {e}")
+            return None
+        if result:
+            self._self_heal_count += 1
+            logger.info(f"✅ 自愈定位成功：{locator_strategy}={locator_value} → {result[0]}={result[1]}")
+        return result
+
+    def _make_locator_fn(self, by_type, by_value, action_type, element_name):
+        """构造 wait.until 用的 locator 可调用对象；返回 (fn, is_dropdown)。"""
+        is_dropdown = ('dropdown' in by_value.lower() or 'el-select' in by_value.lower()
+                      or '下拉' in element_name or '选项' in element_name)
+        if is_dropdown:
+            def find_visible_element(driver):
+                elements = driver.find_elements(by_type, by_value)
+                for elem in elements:
+                    if elem.is_displayed():
+                        return elem
+                return False
+            return find_visible_element, True
+        if action_type == 'click':
+            return EC.element_to_be_clickable((by_type, by_value)), False
+        return EC.presence_of_element_located((by_type, by_value)), False
+
+    def _locate_element(self, wait, locator_strategy, locator_value, action_type, element_name, backups):
+        """定位元素；候选取链全失败时若开启自愈，交由 LLM 兜底重定位一次。
+        返回 (element, healed_locator_or_None)。"""
+        by_type, by_value = self._get_locator(locator_strategy, locator_value)
+        locator_fn, _ = self._make_locator_fn(by_type, by_value, action_type, element_name)
+        try:
+            return wait.until(locator_fn), None
+        except (NoSuchElementException, ElementNotInteractableException, TimeoutException):
+            if self._can_self_heal():
+                healed = self._do_self_heal(element_name, action_type, backups, locator_strategy, locator_value)
+                if healed:
+                    new_strategy, new_value = healed
+                    new_by, new_val = self._get_locator(new_strategy, new_value)
+                    new_fn, _ = self._make_locator_fn(new_by, new_val, action_type, element_name)
+                    try:
+                        return wait.until(new_fn), healed
+                    except Exception:
+                        # 自愈后仍失败：沿用原始异常语义（不再重试，避免死循环）
+                        pass
+            raise
+
     def execute_step(self, step, element_data: Dict) -> Tuple[bool, str, Optional[str]]:
         """
         执行单个测试步骤
@@ -488,25 +582,13 @@ class SeleniumTestEngine:
             wait = WebDriverWait(self.driver, timeout_seconds)
             from selenium.common.exceptions import StaleElementReferenceException
             
-            if action_type == 'click':
-                # 点击操作：等待元素可点击（解决 stale element 问题）
-                # 对于下拉框选项，需要等待可见性，且必须找到可见的那个（因为可能有多个同名元素，有的隐藏有的显示）
-                if 'dropdown' in by_value.lower() or 'el-select' in by_value.lower() or '下拉' in element_name or '选项' in element_name:
-                    logger.info(f"检测到下拉框选项，查找可见元素...")
-                    
-                    def find_visible_element(driver):
-                        elements = driver.find_elements(by_type, by_value)
-                        for elem in elements:
-                            if elem.is_displayed():
-                                return elem
-                        return False
-                    
-                    element = wait.until(find_visible_element)
-                else:
-                    element = wait.until(EC.element_to_be_clickable((by_type, by_value)))
-            else:
-                # 其他操作：等待元素出现
-                element = wait.until(EC.presence_of_element_located((by_type, by_value)))
+            # 定位元素；候选取链全失败时若开启自愈，交由 LLM 兜底重定位一次
+            element, healed = self._locate_element(
+                wait, locator_strategy, locator_value, action_type, element_name, backups)
+            if healed:
+                # 自愈成功：更新定位器，让后续 stale 重试（511+）用新定位器重定位
+                locator_strategy, locator_value = healed
+                by_type, by_value = self._get_locator(locator_strategy, locator_value)
 
             # 执行操作（添加 stale element 重试机制）
             execution_time = 0

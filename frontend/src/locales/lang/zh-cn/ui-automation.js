@@ -309,6 +309,9 @@ export default {
     executionMode: '执行模式',
     headedMode: '有头模式',
     headlessMode: '无头模式',
+    selfHeal: '启用自愈定位',
+    selfHealHint: '元素定位失效时由 LLM 自动重定位（需配置 UI 自愈定位 模型）',
+    selfHealMax: '自愈次数上限',
     startExecution: '开始执行',
     rules: {
       nameRequired: '请输入套件名称'

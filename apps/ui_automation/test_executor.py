@@ -41,10 +41,24 @@ from .step_executor_utils import (
 )
 
 
+# 自愈定位使用的 AIModelConfig 角色（与 requirement_analysis 的 AIModelConfig.role 对齐）
+# 自愈 LLM 配置解析回退链：优先专用 ui_self_heal 角色；
+# 若不存在则自动跟随 browser_use_text（UI/浏览器场景模型），免去单独维护。
+# 这样用户更换 LLM 只需改一处（browser_use_text），自愈自动跟随。
+_SELF_HEAL_ROLE_FALLBACK = ['ui_self_heal', 'browser_use_text']
+
+# Playwright 抛出的超时异常类型（非内置 TimeoutError，需单独导入）
+try:
+    from playwright.sync_api import TimeoutError as _PWTimeoutError
+except Exception:  # pragma: no cover - Playwright 未安装时降级
+    _PWTimeoutError = Exception
+
+
 class TestExecutor:
     """测试执行器基类"""
 
-    def __init__(self, test_suite, engine='playwright', browser='chrome', headless=False, executed_by=None):
+    def __init__(self, test_suite, engine='playwright', browser='chrome', headless=False,
+                 executed_by=None, enable_self_heal=True, max_self_heal=3, heal_config=None):
         self.test_suite = test_suite
         self.engine = engine
         self.browser = browser
@@ -53,6 +67,11 @@ class TestExecutor:
         self.execution = None
         self.test_cases = []
         self.results = []
+        # 动态自愈定位（P0）：候选定位链全失败时交由 LLM 兜底重定位一次
+        self.enable_self_heal = enable_self_heal
+        self.max_self_heal = max_self_heal
+        self.heal_config = heal_config
+        self._self_heal_count = 0
 
     def create_execution_record(self):
         """创建测试执行记录"""
@@ -122,6 +141,10 @@ class TestExecutor:
             logger.info("[TestExecutor] 创建执行记录...")
             self.create_execution_record()
             logger.info(f"[TestExecutor] 执行记录已创建: ID={self.execution.id}")
+
+            # 解析自愈 LLM 配置（若传入实例则跳过；否则按角色查找一次）
+            if self.enable_self_heal:
+                self._resolve_heal_config()
 
             # 获取测试用例
             logger.info("[TestExecutor] 获取测试用例...")
@@ -413,6 +436,8 @@ class TestExecutor:
         Note:
             使用 self.current_page 作为当前活动页面，switchTab会更新这个实例变量
         """
+        # 自愈节流按「每用例」复位（与设计文档一致：每用例自愈次数上限 max_self_heal）
+        self._self_heal_count = 0
         result = {
             'test_case_id': case_data['id'],
             'test_case_name': case_data['name'],
@@ -661,6 +686,108 @@ class TestExecutor:
                 return 0
 
         return choose_locator(strategy, value, backups, count_fn)
+
+    # ----- 动态自愈定位（P0）-----
+    def _resolve_heal_config(self):
+        """解析自愈 LLM 配置：优先用传入实例，否则按回退链取激活配置。
+
+        回退链见 _SELF_HEAL_ROLE_FALLBACK：ui_self_heal（可选专用）→ browser_use_text
+        （自动跟随用户已有的浏览器模型配置）。两者皆无则自愈关闭（None）。
+        """
+        if getattr(self, 'heal_config', None) is not None:
+            return self.heal_config
+        try:
+            from apps.requirement_analysis.models import AIModelConfig
+            cfg = None
+            for role in _SELF_HEAL_ROLE_FALLBACK:
+                cfg = AIModelConfig.objects.filter(role=role, is_active=True).first()
+                if cfg:
+                    break
+            self.heal_config = cfg
+            return cfg
+        except Exception as e:
+            logger.warning(f"⚠️ 解析自愈 LLM 配置失败: {e}")
+            return None
+
+    def _can_self_heal(self):
+        if not getattr(self, 'enable_self_heal', False):
+            return False
+        cfg = getattr(self, 'heal_config', None)
+        if cfg is None:
+            cfg = self._resolve_heal_config()
+        return cfg is not None and getattr(self, '_self_heal_count', 0) < getattr(self, 'max_self_heal', 3)
+
+    def _by_for_strategy(self, strategy):
+        mapping = {
+            'css': By.CSS_SELECTOR, 'css selector': By.CSS_SELECTOR,
+            'xpath': By.XPATH, 'id': By.ID, 'name': By.NAME,
+            'class': By.CLASS_NAME, 'class name': By.CLASS_NAME,
+            'tag': By.TAG_NAME, 'tag name': By.TAG_NAME,
+            'link text': By.LINK_TEXT, 'partial link text': By.PARTIAL_LINK_TEXT,
+        }
+        return mapping.get((strategy or 'css').lower(), By.CSS_SELECTOR)
+
+    def _pw_selector_for(self, strategy, value):
+        """根据策略把 (strategy, value) 还原成 Playwright 选择器字符串。"""
+        s = (strategy or 'css').lower()
+        if s in ('css', 'css selector'):
+            return value
+        if s == 'xpath':
+            return f'xpath={value}'
+        if s == 'id':
+            return f'#{value}'
+        if s == 'name':
+            return f'[name="{value}"]'
+        if s == 'text':
+            return f'text={value} >> nth=0'
+        return value
+
+    def _self_heal_selenium(self, driver, element_name, action_type, locator_strategy, locator_value, backups):
+        """Selenium 自愈：返回 (new_strategy, new_value) 或 None；成功则计数。"""
+        from apps.ui_automation.self_heal import self_heal_locator
+        original = [{'strategy': locator_strategy, 'value': locator_value}] + list(backups or [])
+        try:
+            result = self_heal_locator(driver, element_name, action_type, original, self.heal_config)
+        except Exception as e:
+            logger.warning(f"⚠️ 自愈异常: {e}")
+            return None
+        if result:
+            self._self_heal_count = getattr(self, '_self_heal_count', 0) + 1
+            logger.info(f"✅ 自愈定位成功：{locator_strategy}={locator_value} → {result[0]}={result[1]}")
+        return result
+
+    def _self_heal_playwright(self, page, element_name, action_type, locator_strategy, locator_value, backups):
+        """Playwright 自愈：返回 (new_strategy, new_value) 或 None；成功则计数。"""
+        from apps.ui_automation.self_heal import self_heal_locator
+        original = [{'strategy': locator_strategy, 'value': locator_value}] + list(backups or [])
+        try:
+            result = self_heal_locator(page, element_name, action_type, original, self.heal_config)
+        except Exception as e:
+            logger.warning(f"⚠️ 自愈异常: {e}")
+            return None
+        if result:
+            self._self_heal_count = getattr(self, '_self_heal_count', 0) + 1
+            logger.info(f"✅ 自愈定位成功：{locator_strategy}={locator_value} → {result[0]}={result[1]}")
+        return result
+
+    @staticmethod
+    def _is_locator_error(exc):
+        """判断异常是否由「定位失败/超时/不可见」引起（这些值适合触发自愈重定位）。
+
+        刻意排除页面级崩溃/导航超时（navigat/page crash/context destroyed 等）：
+        那种情况下页面已变化，自愈在失效页面上盲选风险高，应交给上层超时处理。
+        """
+        msg = str(exc).lower()
+        if any(k in msg for k in (
+            'navigat', 'page crash', 'context destroyed', 'target closed',
+            'connection refused', 'session deleted',
+        )):
+            return False
+        return any(k in msg for k in (
+            'timeout', 'not found', 'not visible', 'no element',
+            'strict mode', 'locator', 'element is not visible', 'element is not stable',
+            'element was destroyed', 'unable to locate',
+        ))
 
     def _candidate_diagnosis(self, element, resolved_strategy, resolved_value):
         """失败时输出每个候选定位器的实时匹配数，便于定位为什么找不到元素。"""
@@ -922,10 +1049,23 @@ class TestExecutor:
 
                                 # 使用更长的超时时间（至少10秒）
                                 extended_timeout = max(step_data['wait_time'], 10000)
-                                self.current_page.click(selector, timeout=extended_timeout)
-                                logger.info(f"  ✓ 点击成功（超时: {extended_timeout}ms）")
                             else:
-                                self.current_page.click(selector, timeout=step_data['wait_time'])
+                                extended_timeout = step_data['wait_time']
+                            # 动态自愈定位（P0）：点击定位失败则交由 LLM 兜底重定位一次（只改定位，不动断言）
+                            try:
+                                self.current_page.click(selector, timeout=extended_timeout)
+                            except Exception as e:
+                                if self._can_self_heal() and self._is_locator_error(e):
+                                    healed = self._self_heal_playwright(
+                                        self.current_page, element_name, 'click', locator_strategy, locator_value, backups)
+                                    if healed:
+                                        locator_strategy, locator_value = healed
+                                        selector = self._pw_selector_for(locator_strategy, locator_value)
+                                        self.current_page.click(selector, timeout=extended_timeout)
+                                    else:
+                                        raise
+                                else:
+                                    raise
                             step_result['success'] = True
 
                 elif step_data['action_type'] == 'fill':
@@ -936,10 +1076,24 @@ class TestExecutor:
                     if step_data.get('_just_switched_tab'):
                         # 确保页面保持在前台
                         self.current_page.bring_to_front()
-                        extended_timeout = max(step_data['wait_time'], 10000)
-                        self.current_page.fill(selector, resolved_value, timeout=extended_timeout)
+                        fill_timeout = max(step_data['wait_time'], 10000)
                     else:
-                        self.current_page.fill(selector, resolved_value, timeout=step_data['wait_time'])
+                        fill_timeout = step_data['wait_time']
+                    # 动态自愈定位（P0）：定位失败则交由 LLM 兜底重定位一次（只改定位，不动断言）
+                    try:
+                        self.current_page.fill(selector, resolved_value, timeout=fill_timeout)
+                    except Exception as e:
+                        if self._can_self_heal() and self._is_locator_error(e):
+                            healed = self._self_heal_playwright(
+                                self.current_page, element_name, 'input', locator_strategy, locator_value, backups)
+                            if healed:
+                                locator_strategy, locator_value = healed
+                                selector = self._pw_selector_for(locator_strategy, locator_value)
+                                self.current_page.fill(selector, resolved_value, timeout=fill_timeout)
+                            else:
+                                raise
+                        else:
+                            raise
 
                     step_result['success'] = True
                     # 记录解析后的值（用于调试）
@@ -1842,6 +1996,8 @@ class TestExecutor:
             driver: Selenium WebDriver对象
             case_data: 预先准备的用例数据字典，包含id, name, project_id, steps等
         """
+        # 自愈节流按「每用例」复位（与设计文档一致：每用例自愈次数上限 max_self_heal）
+        self._self_heal_count = 0
         result = {
             'test_case_id': case_data['id'],
             'test_case_name': case_data['name'],
@@ -1973,7 +2129,8 @@ class TestExecutor:
             driver: Selenium WebDriver对象
             step_data: 预先准备的步骤数据字典
         """
-        from selenium.common.exceptions import TimeoutException, StaleElementReferenceException
+        from selenium.common.exceptions import (TimeoutException, StaleElementReferenceException,
+                                                ElementNotInteractableException)
         start_time = time.time()
 
         step_result = {
@@ -2131,9 +2288,43 @@ class TestExecutor:
                                 element_obj = wait.until(EC.visibility_of_element_located((by, locator_value)))
                         else:
                             element_obj = wait.until(EC.element_to_be_clickable((by, locator_value)))
+                        # 动态自愈定位（P0）：点击定位失败则交由 LLM 兜底重定位一次（只改定位，不动断言）
+                        try:
+                            if is_dropdown_option and not found_visible:
+                                element_obj = wait.until(EC.visibility_of_element_located((by, locator_value)))
+                            elif not is_dropdown_option:
+                                element_obj = wait.until(EC.element_to_be_clickable((by, locator_value)))
+                        except (TimeoutException, ElementNotInteractableException):
+                            if self._can_self_heal():
+                                healed = self._self_heal_selenium(
+                                    driver, element_name, 'click', locator_strategy, locator_value, backups)
+                                if healed:
+                                    locator_strategy, locator_value = healed
+                                    by = self._by_for_strategy(locator_strategy)
+                                    if is_dropdown_option and not found_visible:
+                                        element_obj = wait.until(EC.visibility_of_element_located((by, locator_value)))
+                                    else:
+                                        element_obj = wait.until(EC.element_to_be_clickable((by, locator_value)))
+                                else:
+                                    raise
+                            else:
+                                raise
                     else:
                         # 其他操作：等待元素出现
-                        element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
+                        try:
+                            element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
+                        except TimeoutException:
+                            if self._can_self_heal():
+                                healed = self._self_heal_selenium(
+                                    driver, element_name, 'input', locator_strategy, locator_value, backups)
+                                if healed:
+                                    locator_strategy, locator_value = healed
+                                    by = self._by_for_strategy(locator_strategy)
+                                    element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
+                                else:
+                                    raise
+                            else:
+                                raise
 
                     # click操作的实际执行逻辑（使用 stale element 重试机制）
                     for attempt in range(max_retries):
@@ -2212,9 +2403,22 @@ class TestExecutor:
                                 raise
 
                 elif step_data['action_type'] == 'fill':
-                    # 先定位元素
-                    element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
-                    
+                    # 先定位元素（动态自愈定位：失败则交由 LLM 兜底重定位一次）
+                    try:
+                        element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
+                    except TimeoutException:
+                        if self._can_self_heal():
+                            healed = self._self_heal_selenium(
+                                driver, element_name, 'input', locator_strategy, locator_value, backups)
+                            if healed:
+                                locator_strategy, locator_value = healed
+                                by = self._by_for_strategy(locator_strategy)
+                                element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
+                            else:
+                                raise
+                        else:
+                            raise
+
                     # 解析输入值中的变量表达式
                     resolved_value = resolve_variables(step_data['input_value'])
 

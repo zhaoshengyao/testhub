@@ -751,6 +751,9 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
         engine = request.data.get('engine', 'playwright')
         browser = request.data.get('browser', 'chrome')
         headless = request.data.get('headless', False)
+        # 动态自愈定位（P0）：默认开启；自愈 LLM 配置按角色 ui_self_heal 解析
+        enable_self_heal = request.data.get('enable_self_heal', True)
+        max_self_heal = int(request.data.get('max_self_heal', 3) or 3)
 
         # 更新套件执行状态为运行中
         test_suite.execution_status = 'running'
@@ -772,7 +775,9 @@ class TestSuiteViewSet(viewsets.ModelViewSet):
                     engine=engine,
                     browser=browser,
                     headless=headless,
-                    executed_by=request.user
+                    executed_by=request.user,
+                    enable_self_heal=enable_self_heal,
+                    max_self_heal=max_self_heal,
                 )
                 executor.run()
 

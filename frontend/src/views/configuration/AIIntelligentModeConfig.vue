@@ -6,6 +6,12 @@
     </div>
 
     <div class="main-content">
+      <!-- 自愈跟随关系备注 -->
+      <div class="info-banner">
+        <span class="info-icon">ℹ️</span>
+        <span class="info-text">{{ $t('configuration.aiMode.selfHealNote') }}</span>
+      </div>
+
       <!-- 配置列表 -->
       <div class="configs-section">
         <div class="section-header">
@@ -590,6 +596,30 @@ onMounted(() => {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 30px;
+}
+
+.info-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #e6f4ff;
+  border: 1px solid #91caff;
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 24px;
+  color: #0958d9;
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+
+.info-banner .info-icon {
+  flex-shrink: 0;
+  font-size: 1.05rem;
+  line-height: 1.5;
+}
+
+.info-banner .info-text {
+  flex: 1;
 }
 
 .section-header h2 {

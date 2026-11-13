@@ -993,7 +993,13 @@ class BaseBrowserAgent:
             }
 
         self.api_key = model_config.get('api_key') or os.getenv('AUTH_TOKEN')
+        # Ollama 不校验密钥：api_key 为空时回退为占位值 'ollama'，避免 ChatOpenAI 因空 key 报错
+        if not self.api_key and model_config.get('provider') == 'ollama':
+            self.api_key = 'ollama'
         self.base_url = model_config.get('base_url') or os.getenv('BASE_URL')
+        # Ollama 缺省 base_url 时指向本地服务
+        if not self.base_url and model_config.get('provider') == 'ollama':
+            self.base_url = 'http://localhost:11434/v1'
         self.model_name = model_config.get('model_name') or os.getenv('MODEL_NAME')
         self.provider = model_config.get('provider', 'openai')
 
