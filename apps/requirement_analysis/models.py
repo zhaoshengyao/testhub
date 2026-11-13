@@ -635,16 +635,6 @@ class AIModelService:
                 raise Exception(f"{provider_name} API调用失败: {str(e) or repr(e)}")
 
     @staticmethod
-    async def call_deepseek_api(config: AIModelConfig, messages: List[Dict[str, str]]) -> Dict[str, Any]:
-        """调用DeepSeek API (兼容OpenAI格式)"""
-        return await AIModelService.call_openai_compatible_api(config, messages)
-
-    @staticmethod
-    async def call_qwen_api(config: AIModelConfig, messages: List[Dict[str, str]]) -> Dict[str, Any]:
-        """调用千问API (兼容OpenAI格式)"""
-        return await AIModelService.call_openai_compatible_api(config, messages)
-
-    @staticmethod
     async def call_openai_compatible_api_stream(
             config: AIModelConfig,
             messages: List[Dict[str, str]],
