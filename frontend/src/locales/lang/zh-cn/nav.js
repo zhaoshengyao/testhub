@@ -83,6 +83,7 @@ export default {
     uiEnvConfig: 'UI环境配置',
     appEnvConfig: 'APP环境配置',
     aiModeConfig: 'AI 探索测试配置',
+    uiSelfHealConfig: 'UI 自愈定位配置',
     difyConfig: 'AI助手配置',
     variableManagement: '变量管理',
     variableGroups: '变量组管理',

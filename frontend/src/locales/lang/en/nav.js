@@ -82,6 +82,7 @@ export default {
     generationConfig: 'Generation Behavior Config',
     uiEnvConfig: 'UI Environment Configuration',
     aiModeConfig: 'AI Exploratory Testing Config',
+    uiSelfHealConfig: 'UI Self-Heal Locator Config',
     difyConfig: 'Dify Configuration',
     variableManagement: 'Variable Management',
     variableGroups: 'Variable Groups',

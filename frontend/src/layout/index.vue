@@ -291,6 +291,10 @@
               <el-icon><MagicStick /></el-icon>
               <span>{{ $t('menu.aiModeConfig') }}</span>
             </el-menu-item>
+            <el-menu-item index="/configuration/ui-self-heal">
+              <el-icon><Aim /></el-icon>
+              <span>{{ $t('menu.uiSelfHealConfig') }}</span>
+            </el-menu-item>
             <el-menu-item index="/configuration/dify">
               <el-icon><ChatDotRound /></el-icon>
               <span>{{ $t('menu.difyConfig') }}</span>
@@ -549,6 +553,7 @@ const breadcrumbTitle = computed(() => {
     '/configuration/generation-config': t('menu.generationConfig'),
     '/configuration/ui-env': t('menu.uiEnvConfig'),
     '/configuration/ai-mode': t('menu.aiModeConfig'),
+    '/configuration/ui-self-heal': t('menu.uiSelfHealConfig'),
     '/configuration/dify': t('menu.difyConfig'),
     '/configuration/variables': t('menu.variableManagement'),
     '/configuration/variable-groups': t('menu.variableGroups'),
