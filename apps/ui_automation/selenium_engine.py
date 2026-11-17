@@ -68,7 +68,8 @@ class SeleniumTestEngine:
         self.enable_self_heal = enable_self_heal
         self.max_self_heal = max_self_heal
         self.heal_config = heal_config
-        self._self_heal_count = 0
+        self._self_heal_count = 0  # 自愈成功计数（兼作节流计数）
+        self._self_heal_attempts = 0  # D3 观测：自愈触发（含失败）累计数
 
     @staticmethod
     def check_browser_available(browser_type='chrome'):
@@ -434,8 +435,13 @@ class SeleniumTestEngine:
             cfg = self._resolve_heal_config()
         return cfg is not None and getattr(self, '_self_heal_count', 0) < getattr(self, 'max_self_heal', 3)
 
-    def _do_self_heal(self, element_name, action_type, backups, locator_strategy, locator_value):
-        """调用 self_heal 模块；成功返回 (new_strategy, new_value) 并计数，失败返回 None。"""
+    def _do_self_heal(self, element_name, action_type, backups, locator_strategy, locator_value, element=None):
+        """调用 self_heal 模块；成功返回 (new_strategy, new_value) 并计数（D3），失败返回 None。
+
+        element 为触发自愈的 Element 实例时，成功会把新定位器沉淀回
+        element.backup_locators（D2 沉淀，减少后续 LLM 调用）。
+        """
+        self._self_heal_attempts += 1
         from .self_heal import self_heal_locator
         original = [{'strategy': locator_strategy, 'value': locator_value}] + list(backups or [])
         try:
@@ -446,7 +452,38 @@ class SeleniumTestEngine:
         if result:
             self._self_heal_count += 1
             logger.info(f"✅ 自愈定位成功：{locator_strategy}={locator_value} → {result[0]}={result[1]}")
+            self._writeback_healed_locator(element, result)
         return result
+
+    def _writeback_healed_locator(self, element, healed):
+        """自愈成功后把新定位器沉淀回 Element.backup_locators（D2 沉淀，减少后续 LLM 调用）。
+
+        去重；用 try/except 包裹，任何异常只告警不阻断执行。
+        """
+        try:
+            if element is None or not hasattr(element, 'backup_locators'):
+                return
+            backups = list(element.backup_locators or [])
+            new = {'strategy': healed[0], 'value': healed[1]}
+            if any(b.get('strategy') == new['strategy'] and b.get('value') == new['value'] for b in backups):
+                return
+            backups.append(new)
+            element.backup_locators = backups
+            element.save(update_fields=['backup_locators'])
+            logger.info(f"📝 自愈定位已沉淀回 Element#{getattr(element, 'id', '?')} 的 backup_locators")
+        except Exception as e:
+            logger.warning(f"⚠️ 自愈定位回写 backup_locators 失败(不影响执行): {e}")
+
+    def get_self_heal_stats(self):
+        """D3 观测：返回本次执行的自愈触发/成功统计。"""
+        _count = getattr(self, '_self_heal_count', 0)
+        _attempts = getattr(self, '_self_heal_attempts', 0)
+        return {
+            'enabled': bool(getattr(self, 'enable_self_heal', False)),
+            'attempts': _attempts,
+            'successes': _count,
+            'success_rate': round(_count / _attempts * 100, 1) if _attempts else 0.0,
+        }
 
     def _make_locator_fn(self, by_type, by_value, action_type, element_name):
         """构造 wait.until 用的 locator 可调用对象；返回 (fn, is_dropdown)。"""
@@ -473,7 +510,8 @@ class SeleniumTestEngine:
             return wait.until(locator_fn), None
         except (NoSuchElementException, ElementNotInteractableException, TimeoutException):
             if self._can_self_heal():
-                healed = self._do_self_heal(element_name, action_type, backups, locator_strategy, locator_value)
+                healed = self._do_self_heal(element_name, action_type, backups, locator_strategy, locator_value,
+                                           element=step)
                 if healed:
                     new_strategy, new_value = healed
                     new_by, new_val = self._get_locator(new_strategy, new_value)

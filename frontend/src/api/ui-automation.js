@@ -1016,6 +1016,15 @@ export function getAIExecutionRecordDetail(id) {
 }
 
 // 执行临时 AI 任务
+// 自然语言转结构化探索计划（不落库、不执行）
+export function generateExplorePlan(data) {
+  return request({
+    url: '/ui-automation/ai-execution-records/nl_to_plan/',
+    method: 'post',
+    data
+  })
+}
+
 export function runAdhocAITask(data) {
   return request({
     url: '/ui-automation/ai-execution-records/run_adhoc/',

@@ -20,6 +20,51 @@
               />
             </el-form-item>
 
+            <el-form-item>
+              <el-collapse v-model="nlActive" class="nl-collapse">
+                <el-collapse-item name="nl">
+                  <template #title>
+                    <span class="nl-collapse-title">
+                      <el-icon><MagicStick /></el-icon>
+                      {{ $t('uiAutomation.ai.nlAssistTitle') }}
+                    </span>
+                  </template>
+                  <div class="nl-assist">
+                    <el-input
+                      v-model="nlText"
+                      type="textarea"
+                      :rows="3"
+                      :placeholder="$t('uiAutomation.ai.nlAssistPlaceholder')"
+                    />
+                    <div class="nl-assist-actions">
+                      <el-button
+                        type="primary"
+                        plain
+                        :loading="generatingPlan"
+                        :disabled="!nlText.trim()"
+                        @click="handleGeneratePlan"
+                      >
+                        {{ $t('uiAutomation.ai.nlGenerateBtn') }}
+                      </el-button>
+                      <span class="nl-assist-hint">{{ $t('uiAutomation.ai.nlAssistHint') }}</span>
+                    </div>
+                    <div v-if="generatedPlan" class="nl-plan-preview">
+                      <div class="nl-plan-line"><b>{{ $t('uiAutomation.ai.nlPlanGoal') }}</b> {{ generatedPlan.goal }}</div>
+                      <div v-if="generatedPlan.target_url_hint" class="nl-plan-line">
+                        <b>{{ $t('uiAutomation.ai.nlPlanUrl') }}</b> {{ generatedPlan.target_url_hint }}
+                      </div>
+                      <div v-if="generatedPlan.focus_areas && generatedPlan.focus_areas.length" class="nl-plan-line">
+                        <b>{{ $t('uiAutomation.ai.nlPlanFocus') }}</b> {{ generatedPlan.focus_areas.join('、') }}
+                      </div>
+                      <div v-if="generatedPlan.suggested_steps && generatedPlan.suggested_steps.length" class="nl-plan-line">
+                        <b>{{ $t('uiAutomation.ai.nlPlanSteps') }}</b> {{ generatedPlan.suggested_steps.join('；') }}
+                      </div>
+                    </div>
+                  </div>
+                </el-collapse-item>
+              </el-collapse>
+            </el-form-item>
+
             <el-form-item :label="$t('uiAutomation.ai.gifRecording')">
               <el-switch
                 v-model="taskForm.enableGif"
@@ -138,10 +183,11 @@
 <script setup>
 import { ref, reactive, nextTick, computed, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
-import { VideoPlay, DocumentAdd, CircleCheckFilled, CircleCheck, Loading, SwitchButton } from '@element-plus/icons-vue'
+import { VideoPlay, DocumentAdd, CircleCheckFilled, CircleCheck, Loading, SwitchButton, MagicStick } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import {
   runAdhocAITask,
+  generateExplorePlan,
   createAICase,
   getAIExecutionRecordDetail,
   stopAITask
@@ -161,6 +207,35 @@ const taskForm = reactive({
   description: '',
   enableGif: true  // GIF录制开关，默认开启
 })
+
+// P2 自然语言助手
+const nlActive = ref([])
+const nlText = ref('')
+const generatingPlan = ref(false)
+const generatedPlan = ref(null)
+
+// 自然语言 → 结构化计划 → 回填任务描述
+const handleGeneratePlan = async () => {
+  if (!nlText.value.trim()) return
+  generatingPlan.value = true
+  generatedPlan.value = null
+  try {
+    const response = await generateExplorePlan({ task_description: nlText.value })
+    generatedPlan.value = response.data
+    const composed = response.data?.task_description
+    if (composed) {
+      taskForm.description = composed
+      ElMessage.success(t('uiAutomation.ai.nlGenerateSuccess'))
+    } else {
+      ElMessage.warning(t('uiAutomation.ai.nlGenerateEmpty'))
+    }
+  } catch (error) {
+    console.error('生成探索计划失败:', error)
+    ElMessage.error(t('uiAutomation.ai.nlGenerateFailed') + ': ' + (error.response?.data?.error || error.message))
+  } finally {
+    generatingPlan.value = false
+  }
+}
 
 const showSaveDialog = ref(false)
 const saveForm = reactive({
@@ -346,6 +421,43 @@ const confirmSaveCase = async () => {
   margin-bottom: 15px;
   padding-left: 10px;
   border-left: 4px solid #409eff;
+}
+
+.nl-collapse {
+  width: 100%;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  background: #fff;
+}
+.nl-collapse-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #409eff;
+  font-weight: 600;
+}
+.nl-assist-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.nl-assist-hint {
+  color: #909399;
+  font-size: 12px;
+}
+.nl-plan-preview {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: #f5f7fa;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #303133;
+}
+.nl-plan-line b {
+  color: #606266;
+  margin-right: 4px;
 }
 
 .task-list-container {

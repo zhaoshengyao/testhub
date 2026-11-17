@@ -7,6 +7,7 @@ AI 执行任务共享辅助函数。
 """
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -17,6 +18,184 @@ from django.db import connection, DatabaseError
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
+
+
+def _action_dict(action):
+    """把 browser-use 的动作对象统一转成 dict（兼容 pydantic / 旧字典格式）。"""
+    try:
+        if hasattr(action, 'model_dump'):
+            return action.model_dump() or {}
+        if hasattr(action, '_action_dict'):
+            return action._action_dict or {}
+        if hasattr(action, '_dict'):
+            return action._dict or {}
+        if isinstance(action, dict):
+            return action
+    except Exception:
+        return {}
+    return {}
+
+
+def format_agent_action(action):
+    """动作的可读描述；ai_base 的执行日志与步骤落库共用同一实现。"""
+    try:
+        action_dict = _action_dict(action)
+        if not action_dict:
+            return "待机"
+
+        descriptions = []
+        for name, params in action_dict.items():
+            if name == 'mark_task_complete':
+                tid = params.get('task_id') if isinstance(params, dict) else params
+                descriptions.append(f"✅ 标记任务{tid}完成")
+                continue
+            if not params and name not in ['scroll_down', 'scroll_up', 'done']:
+                continue
+
+            if name in ['go_to_url', 'navigate']:
+                url = params.get('url') if isinstance(params, dict) else params
+                descriptions.append(f"访问: {url}")
+            elif name in ['click_element', 'click']:
+                index = params.get('index') if isinstance(params, dict) else params
+                descriptions.append(f"点击[{index}]")
+            elif name in ['input_text', 'input']:
+                text = params.get('text') if isinstance(params, dict) else None
+                descriptions.append(f"输入: '{text}'")
+            elif name == 'switch_tab':
+                descriptions.append(f"切换标签 {params.get('index', params) if isinstance(params, dict) else params}")
+            elif name == 'open_new_tab':
+                url = params.get('url', params) if isinstance(params, dict) else params
+                descriptions.append(f"新标签打开: {url}")
+            elif name == 'done':
+                text = params.get('text', '') if isinstance(params, dict) else ''
+                ok = bool(params.get('success', True)) if isinstance(params, dict) else True
+                label = '成功' if ok else '失败'
+                descriptions.append(f"🏁 结束[{label}]: {text}" if text else f"🏁 结束[{label}]")
+            else:
+                descriptions.append(f"{name}")
+        return " | ".join(descriptions)
+    except Exception:
+        return "执行操作"
+
+
+def history_items(history):
+    """
+    browser-use 0.10.1 返回 AgentHistoryList，步骤在 `.history` 而不是 `.steps`。
+    兼容旧对象（`.steps`）以及可直接迭代的列表。
+    """
+    if history is None:
+        return []
+    for attr in ('history', 'steps'):
+        items = getattr(history, attr, None)
+        if isinstance(items, (list, tuple)):
+            return list(items)
+    if isinstance(history, (list, tuple)):
+        return list(history)
+    return []
+
+
+def inspect_history_signals(history):
+    """
+    从真实执行历史中提取"成功证据"，不依赖 planned_tasks 的状态（它可能被自动补标污染）。
+
+    Returns:
+        dict: explicit_task_ids / done_success / done_seen / step_count
+    """
+    items = history_items(history)
+    explicit_task_ids = set()
+    done_success = None
+    done_seen = False
+
+    for step in items:
+        output = getattr(step, 'model_output', None)
+        actions = getattr(output, 'action', None) if output is not None else None
+        if actions is None:
+            actions = getattr(step, 'action', None)
+        if isinstance(actions, dict):
+            actions = [actions]
+        if not isinstance(actions, (list, tuple)):
+            continue
+
+        for action in actions:
+            action_dict = _action_dict(action)
+            if 'mark_task_complete' in action_dict:
+                params = action_dict['mark_task_complete']
+                task_id = params.get('task_id') if isinstance(params, dict) else params
+                try:
+                    explicit_task_ids.add(int(task_id))
+                except (TypeError, ValueError):
+                    pass
+            if 'done' in action_dict:
+                done_seen = True
+                params = action_dict['done']
+                done_success = bool(params.get('success', True)) if isinstance(params, dict) else True
+
+    return {
+        'explicit_task_ids': explicit_task_ids,
+        'done_success': done_success,
+        'done_seen': done_seen,
+        'step_count': len(items),
+    }
+
+
+def _count_numbered_substeps(description):
+    """统计任务描述里残留的编号子步骤行数（用于识别"合并大任务"）。"""
+    return len([line for line in str(description or '').splitlines()
+                if re.match(r'^\s*\d+[\.\s、:]+', line.strip())])
+
+
+def decide_execution_status(planned_tasks, step_count, explicit_task_ids=None, done_success=None, stopped=False):
+    """
+    收尾状态判定：只有"真实步骤 + 明确完成信号"才能判 passed。
+
+    事故（2026-11-16 id=7）：分析阶段异常兜底成 1 个大任务，第 6 步填项目名时
+    auto-mark 把它标 completed，模型从未 done，收尾却按"planned 全完成"判 passed。
+    因此这里不再信任 planned_tasks 的 completed 本身，必须核对历史里的
+    mark_task_complete / done(success=...) 原始信号。
+    """
+    if stopped:
+        return 'stopped', '任务已由用户停止。'
+
+    planned = planned_tasks or []
+    pending = [t for t in planned if t.get('status') != 'completed']
+    explicit = set()
+    for task_id in (explicit_task_ids or []):
+        try:
+            explicit.add(int(task_id))
+        except (TypeError, ValueError):
+            pass
+
+    reasons = []
+    if step_count <= 0:
+        reasons.append('未产生任何真实执行步骤')
+
+    # 历史脏数据兜底：任务明细如果仍是"1./2./3."合并成的一条大任务，
+    # 即使它后来被显式 mark_task_complete，也无法证明每个子步骤真的做完。
+    merged = [t for t in planned if _count_numbered_substeps(t.get('description')) >= 2]
+    if merged:
+        reasons.append(f"{len(merged)} 个任务仍是未拆分的合并大任务，无法逐条核验")
+
+    if planned:
+        if pending:
+            detail = '；'.join(
+                f"#{t.get('id')} {str(t.get('description', ''))[:40]}" for t in pending)
+            reasons.append(f"{len(pending)}/{len(planned)} 个规划任务未完成（{detail}）")
+        else:
+            unconfirmed = [t for t in planned if int(t.get('id', 0) or 0) not in explicit]
+            if done_success is False:
+                reasons.append('模型已判定任务失败（done success=False）')
+            elif unconfirmed and done_success is not True:
+                reasons.append(
+                    f"{len(unconfirmed)}/{len(planned)} 个任务仅靠自动补标，缺少显式完成确认或成功结束信号")
+    else:
+        if done_success is False:
+            reasons.append('模型已判定任务失败（done success=False）')
+        elif done_success is not True:
+            reasons.append('既无规划任务，也未收到成功结束信号')
+
+    if reasons:
+        return 'failed', '；'.join(reasons) + '，判定为失败。'
+    return 'passed', '执行完成：真实步骤与完成信号均已核验。'
 
 
 def create_safe_save():
@@ -137,31 +316,15 @@ def process_gif_recording(execution_record, enable_gif=True):
 
 def auto_mark_completed_tasks(execution_record):
     """
-    自动标记已完成的任务。
-    通过分析执行历史和当前任务状态，自动标记那些已经执行但未被标记完成的任务。
+    【已废弃，保留仅为兼容旧调用】不再把 pending 任务无条件改成 completed。
+
+    2026-11-16 事故：收尾先把所有 pending 补标 completed，再按"planned 全完成"
+    判 passed，导致步骤没走完却显示成功。收尾判定已改为
+    `decide_execution_status()`（只信真实历史信号），因此这里必须是空操作。
     """
-    try:
-        initial_completed = 0
-        initial_pending = 0
-        if execution_record.planned_tasks:
-            initial_completed = len([t for t in execution_record.planned_tasks if t.get('status') == 'completed'])
-            initial_pending = len([t for t in execution_record.planned_tasks if t.get('status') == 'pending'])
-            logger.info(f"📊 Before auto-mark: {initial_completed} completed, {initial_pending} pending tasks")
-
-        if execution_record.status == 'passed' and execution_record.planned_tasks:
-            auto_marked_count = 0
-            for task in execution_record.planned_tasks:
-                if task.get('status') == 'pending':
-                    task['status'] = 'completed'
-                    auto_marked_count += 1
-                    logger.info(f"🔒 Auto-marked task {task['id']} as completed")
-
-            if auto_marked_count > 0:
-                logger.info(f"✨ Auto-marked {auto_marked_count} tasks as completed")
-            else:
-                logger.info("📋 No pending tasks needed auto-marking")
-    except Exception as e:
-        logger.warning(f"⚠️ Failed to auto-mark completed tasks: {e}")
+    logger.debug(
+        "auto_mark_completed_tasks is deprecated and intentionally a no-op "
+        "(execution %s)", getattr(execution_record, 'id', None))
 
 
 def run_ai_execution_task(
@@ -182,7 +345,7 @@ def run_ai_execution_task(
     - should_stop 信号检测
     - on_analysis_complete / on_step_update 回调
     - run_full_process_sync 调用
-    - 执行结果处理（状态更新、步骤提取、GIF 处理、自动标记）
+    - 执行结果处理（步骤提取、状态判定、GIF 处理）
     - 异常处理和清理
 
     Args:
@@ -237,55 +400,40 @@ def run_ai_execution_task(
             case_name=task_description[:50] if task_description else "Adhoc Task",
         )
 
-        # 检查是否是手动停止
-        if should_stop_sync():
-            execution_record.status = 'stopped'
-            execution_record.logs += "\n[System] 任务已由用户停止。"
-        else:
-            # 依据规划任务清单如实判定：全部完成才算 passed。
-            # 此前无条件置 passed，模型一次 goto + auto-mark 就能让"什么都没做"的
-            # 执行记录显示成功——明细打勾与结论自相矛盾。
-            planned = execution_record.planned_tasks or []
-            pending = [t for t in planned if t.get('status') != 'completed']
-            if planned and pending:
-                execution_record.status = 'failed'
-                detail = '；'.join(
-                    f"#{t['id']} {str(t.get('description', ''))[:40]}"
-                    for t in pending
-                )
-                execution_record.logs += (
-                    f"\n[系统] 执行结束：{len(pending)}/{len(planned)} 个规划任务未完成"
-                    f"（{detail}），判定为失败。"
-                )
-                logger.warning(
-                    f"⚠️ Execution {execution_record.id}: {len(pending)}/{len(planned)} "
-                    f"planned tasks not completed -> status=failed")
-            else:
-                execution_record.status = 'passed'
-                execution_record.logs += "\n执行完成。"
+        # 步骤落库：browser-use 的步骤在 AgentHistoryList.history（不是 .steps），
+        # 旧代码只查 .steps → 每次 steps_completed 都是空数组，回放看不到执行证据。
+        items = history_items(history)
+        steps = [extract_step_info(step, i) for i, step in enumerate(items, 1)]
+        execution_record.steps_completed = steps
 
-            if execution_record.planned_tasks:
-                total_tasks = len(execution_record.planned_tasks)
-                completed_tasks = len(
-                    [t for t in execution_record.planned_tasks if t.get('status') == 'completed'])
-                pending_tasks = len([t for t in execution_record.planned_tasks if t.get('status') == 'pending'])
-                logger.info(
-                    f"🏁 Task completion summary: {completed_tasks}/{total_tasks} tasks completed, {pending_tasks} pending")
+        signals = inspect_history_signals(history)
+        stopped = should_stop_sync()
+        status, reason = decide_execution_status(
+            execution_record.planned_tasks,
+            step_count=len(steps),
+            explicit_task_ids=signals['explicit_task_ids'],
+            done_success=signals['done_success'],
+            stopped=stopped,
+        )
+        execution_record.status = status
+        execution_record.logs += f"\n[系统] {reason}"
+        if status == 'passed':
+            logger.info("✅ Execution %s: %s", execution_record.id, reason)
+        else:
+            logger.warning("⚠️ Execution %s: %s", execution_record.id, reason)
 
         execution_record.end_time = timezone.now()
         execution_record.duration = (execution_record.end_time - execution_record.start_time).total_seconds()
 
-        # 格式化 history 为步骤列表
-        steps = []
-        if history:
-            if hasattr(history, 'steps'):
-                steps = [extract_step_info(s, i) for i, s in enumerate(history.steps)]
-
-        execution_record.steps_completed = steps
-
-        # 自动标记已完成的任务
+        # 有规划任务时保留摘要便于对账；状态判定已完全改用历史信号，
+        # 不再在收尾把 pending 补标为 completed。
         if execution_record.planned_tasks:
-            auto_mark_completed_tasks(execution_record)
+            total_tasks = len(execution_record.planned_tasks)
+            completed_tasks = len(
+                [t for t in execution_record.planned_tasks if t.get('status') == 'completed'])
+            pending_tasks = len([t for t in execution_record.planned_tasks if t.get('status') == 'pending'])
+            logger.info(
+                f"🏁 Task completion summary: {completed_tasks}/{total_tasks} tasks completed, {pending_tasks} pending")
 
         # 处理 GIF 录制文件（尊重前端"GIF 录制"开关）
         process_gif_recording(execution_record, enable_gif=enable_gif)

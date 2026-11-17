@@ -175,32 +175,180 @@ class FormatActionVisibilityTests(SimpleTestCase):
 
 class FinalStatusHonestyTests(SimpleTestCase):
     """
-    收尾判定回归：存在未完成的规划任务时，执行记录不得置为 passed。
+    收尾判定回归（2026-11-16 id=7 事故）。
 
-    用纯源码断言（run_ai_execution_task 含 DB/线程逻辑，不宜在单测里整跑）：
-    passed 分支必须以"没有 pending 任务"为前提。
+    旧逻辑：planned 全 completed（可能来自自动补标）→ passed。
+    新逻辑：必须同时有真实步骤 + 显式 mark_task_complete 或 done(success=True)。
     """
 
-    def test_passed_branch_requires_no_pending_tasks(self):
-        import inspect
+    def _decide(self, planned, *, steps=1, explicit=(), done=None):
+        from apps.ui_automation.ai_execution_helpers import decide_execution_status
+        return decide_execution_status(planned, step_count=steps,
+                                       explicit_task_ids=explicit, done_success=done)
 
+    def test_auto_marked_only_task_cannot_pass(self):
+        """事故复现：1 个合并任务被自动补标 + 13 步真实操作，仍必须判失败。"""
+        status, reason = self._decide(
+            [{'id': 1, 'description': '登录并建项目并提交申请', 'status': 'completed'}],
+            steps=13)
+        self.assertEqual(status, 'failed')
+        self.assertIn('自动补标', reason)
+
+    def test_pending_task_fails_with_detail(self):
+        status, reason = self._decide([
+            {'id': 1, 'description': '打开首页', 'status': 'completed'},
+            {'id': 2, 'description': '提交申请', 'status': 'pending'},
+        ], steps=6)
+        self.assertEqual(status, 'failed')
+        self.assertIn('个规划任务未完成', reason)
+        self.assertIn('判定为失败', reason)
+        self.assertIn('提交申请', reason)
+
+    def test_explicit_completion_passes(self):
+        status, _ = self._decide(
+            [{'id': 1, 'description': '打开首页', 'status': 'completed'}],
+            steps=3, explicit=[1])
+        self.assertEqual(status, 'passed')
+
+    def test_done_success_covers_auto_marked_tasks(self):
+        status, _ = self._decide(
+            [{'id': 1, 'description': '打开首页', 'status': 'completed'}],
+            steps=3, done=True)
+        self.assertEqual(status, 'passed')
+
+    def test_done_failure_always_fails(self):
+        status, reason = self._decide(
+            [{'id': 1, 'description': '打开首页', 'status': 'completed'}],
+            steps=3, explicit=[1], done=False)
+        self.assertEqual(status, 'failed')
+        self.assertIn('done success=False', reason)
+
+    def test_merged_big_task_never_passes(self):
+        """2026-11-16 id=7 真实形态：合并任务 + 一次显式勾选，也判失败。"""
+        status, reason = self._decide(
+            [{'id': 1, 'description': (
+                '登录并建项目\n建议步骤：\n1. 打开首页\n2. 登录\n3. 进入项目列表\n'
+                '4. 创建项目\n5. 提交申请'), 'status': 'completed'}],
+            steps=13, explicit=[1])
+        self.assertEqual(status, 'failed')
+        self.assertIn('合并大任务', reason)
+
+    def test_zero_steps_never_passes(self):
+        status, reason = self._decide(
+            [{'id': 1, 'description': '打开首页', 'status': 'completed'}],
+            steps=0, explicit=[1], done=True)
+        self.assertEqual(status, 'failed')
+        self.assertIn('未产生任何真实执行步骤', reason)
+
+    def test_stopped_is_reported_as_stopped(self):
+        from apps.ui_automation.ai_execution_helpers import decide_execution_status
+        status, _ = decide_execution_status([], step_count=3, stopped=True)
+        self.assertEqual(status, 'stopped')
+
+    def test_finalizer_uses_decision_helper_and_no_auto_mark(self):
+        import inspect
         from apps.ui_automation import ai_execution_helpers
 
         src = inspect.getsource(ai_execution_helpers.run_ai_execution_task)
-        self.assertIn("pending = [t for t in planned if t.get('status') != 'completed']", src)
-        passed_pos = src.index("execution_record.status = 'passed'")
-        pending_guard_pos = src.index("if planned and pending")
-        self.assertLess(pending_guard_pos, passed_pos,
-                        "'passed' 分支必须位于'存在未完成任务则 failed'的判定之后")
+        self.assertIn('decide_execution_status(', src)
+        self.assertNotIn('auto_mark_completed_tasks(', src,
+                         '收尾不得再把 pending 补标为 completed')
+        self.assertIn('history_items(history)', src)
 
-    def test_failed_branch_logs_unfinished_detail(self):
-        import inspect
 
-        from apps.ui_automation import ai_execution_helpers
+class HistoryEvidenceTests(SimpleTestCase):
+    """browser-use 0.10.1 的历史结构与步骤落库回归。"""
 
-        src = inspect.getsource(ai_execution_helpers.run_ai_execution_task)
-        self.assertIn("个规划任务未完成", src)
-        self.assertIn("判定为失败", src)
+    def _action(self, payload):
+        class _A:
+            def model_dump(self):
+                return payload
+        return _A()
+
+    def _history(self):
+        from types import SimpleNamespace
+
+        step1 = SimpleNamespace(
+            model_output=SimpleNamespace(
+                action=[self._action({'go_to_url': {'url': 'https://example.com/'}})],
+                thinking='打开首页'),
+            result=[SimpleNamespace(error=None, extracted_content='ok')],
+            state=SimpleNamespace(url='https://example.com/', title='Home'),
+        )
+        step2 = SimpleNamespace(
+            model_output=SimpleNamespace(
+                action=[self._action({'mark_task_complete': {'task_id': 2}}),
+                        self._action({'done': {'success': False, 'text': '未完成'}})],
+                thinking=''),
+            result=[],
+            state=None,
+        )
+
+        class _H:
+            history = [step1, step2]
+        return _H()
+
+    def test_history_items_reads_history_not_steps(self):
+        from apps.ui_automation.ai_execution_helpers import history_items
+        self.assertEqual(len(history_items(self._history())), 2)
+
+    def test_inspect_history_signals(self):
+        from apps.ui_automation.ai_execution_helpers import inspect_history_signals
+        signals = inspect_history_signals(self._history())
+        self.assertEqual(signals['explicit_task_ids'], {2})
+        self.assertIs(signals['done_success'], False)
+        self.assertTrue(signals['done_seen'])
+        self.assertEqual(signals['step_count'], 2)
+
+    def test_extract_step_info_is_readable(self):
+        from apps.ui_automation.views import extract_step_info
+        first = extract_step_info(self._history().history[0], 1)
+        self.assertEqual(first['step_number'], 1)
+        self.assertIn('访问: https://example.com/', first['action'])
+        self.assertEqual(first['thinking'], '打开首页')
+        self.assertEqual(first['url'], 'https://example.com/')
+        second = extract_step_info(self._history().history[1], 2)
+        self.assertIn('标记任务2完成', second['action'])
+        self.assertIn('结束[失败]', second['action'])
+
+
+class PlanGranularityFromP2Tests(SimpleTestCase):
+    """自然语言入口生成的"计划大段文本"也必须拆成逐条编号任务。"""
+
+    PLAN = (
+        '测试登录系统后，在项目列表中创建项目并发起提交申请。\n'
+        '起始 URL：https://example.com/\n'
+        '关注点：\n- 登录功能\n- 提交申请\n'
+        '建议步骤：\n'
+        '1. 打开系统首页 https://example.com/\n'
+        '2. 使用账号 wangfang 登录系统\n'
+        '3. 进入项目列表页面\n'
+        '4. 点击创建项目按钮并保存\n'
+        '5. 在新建的项目中发起提交申请'
+    )
+
+    def test_llm_merged_blob_yields_numbered_tasks(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        import json
+
+        agent = _build_agent()
+        agent.llm.ainvoke = AsyncMock(return_value=SimpleNamespace(
+            content=json.dumps([self.PLAN], ensure_ascii=False)))
+        tasks = asyncio.run(agent.analyze_task(self.PLAN))
+        self.assertEqual(len(tasks), 5)
+        self.assertEqual([t['id'] for t in tasks], [1, 2, 3, 4, 5])
+        self.assertEqual(tasks[4]['description'], '在新建的项目中发起提交申请')
+
+    def test_llm_exception_still_splits_numbered_tasks(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        agent = _build_agent()
+        agent.llm.ainvoke = AsyncMock(side_effect=RuntimeError('gateway down'))
+        tasks = asyncio.run(agent.analyze_task(self.PLAN))
+        self.assertEqual(len(tasks), 5)
+        self.assertTrue(all(t['status'] == 'pending' for t in tasks))
 
 
 class TruncatedJsonSalvageTests(SimpleTestCase):
@@ -443,10 +591,14 @@ class LlmTimeoutBudgetTests(SimpleTestCase):
         from apps.ui_automation import ai_base
 
         src = inspect.getsource(ai_base.BaseBrowserAgent.run_task)
-        fix_pos = src.index('Auto-marking task')
-        guard_pos = src.index('if callback:', fix_pos)
-        call_pos = src.index('callback(data)', fix_pos)
-        self.assertLess(guard_pos, call_pos, 'auto-fix 回调必须先判空再调用')
+        self.assertNotIn('Auto-marking task', src,
+                         '自动补标已在 2026-11-16 移除，不得再污染任务明细')
+        self.assertIn("'source': 'explicit'", src)
+        explicit_pos = src.index("'source': 'explicit'")
+        guard_pos = src.rindex('if callback:', 0, explicit_pos)
+        call_pos = src.index('callback(data)', explicit_pos)
+        self.assertLess(guard_pos, explicit_pos)
+        self.assertLess(explicit_pos, call_pos, '显式完成回调必须先判空再调用')
 
     def test_llm_patch_timeout_matches_agent_budget(self):
         """补丁内层 wait_for 的 timeout 必须与 Agent llm_timeout 对齐。

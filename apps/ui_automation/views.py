@@ -68,65 +68,61 @@ User = get_user_model()
 
 
 def extract_step_info(s, step_index):
-    """提取步骤信息的辅助函数，确保返回可读的步骤描述"""
-    step_info = {'step': step_index}
+    """
+    提取 AgentHistory 步骤的可读描述。
 
-    # 尝试多种方式提取可读信息
-    if hasattr(s, 'action'):
-        # 如果有action属性
-        action_data = s.action
-        if isinstance(action_data, str):
-            step_info['action'] = action_data
-        elif hasattr(action_data, '__dict__'):
-            # 如果是对象，提取关键属性
-            attrs = {}
-            for key in ['type', 'description', 'goal', 'coordinate', 'text', 'output', 'result']:
-                if hasattr(action_data, key):
-                    value = getattr(action_data, key)
-                    if isinstance(value, str):
-                        attrs[key] = value
-                    elif callable(value):
-                        attrs[key] = getattr(value, '__name__', str(value))
-                    else:
-                        attrs[key] = str(value)
-            if attrs:
-                step_info['action'] = attrs
-        else:
-            step_info['action'] = str(action_data)
-    elif hasattr(s, 'model_output'):
-        # 如果有model_output属性
-        output_data = s.model_output
-        if isinstance(output_data, str):
-            step_info['action'] = output_data
-        elif hasattr(output_data, '__dict__'):
-            # 提取model_output的关键信息
-            attrs = {'type': 'model_output'}
-            for key in ['action', 'description', 'goal', 'coordinate', 'text']:
-                if hasattr(output_data, key):
-                    value = getattr(output_data, key)
-                    attrs[key] = str(value) if value else None
-            step_info['action'] = attrs
-        else:
-            step_info['action'] = str(output_data)
+    2026-11-16 修复：browser-use 0.10.1 的步骤字段是 `model_output.action`，
+    旧实现只认 `s.action`，落库后 action 是 pydantic 对象的 str()；更糟的是
+    收尾代码查 `history.steps`（实际是 `.history`），导致 steps_completed 恒为空。
+    现在统一走 ai_execution_helpers.format_agent_action，与执行日志同一口径。
+    """
+    from .ai_execution_helpers import format_agent_action
+
+    step_info = {'step': step_index, 'step_number': step_index}
+
+    output = getattr(s, 'model_output', None)
+    actions = getattr(output, 'action', None) if output is not None else None
+    if actions is None:
+        actions = getattr(s, 'action', None)
+
+    if isinstance(actions, str):
+        step_info['action'] = actions
+    elif isinstance(actions, dict):
+        step_info['action'] = format_agent_action(actions)
+    elif isinstance(actions, (list, tuple)):
+        step_info['action'] = ' | '.join(format_agent_action(a) for a in actions) or '（本步无动作）'
+    elif actions is not None:
+        step_info['action'] = format_agent_action(actions)
     elif hasattr(s, '__dict__'):
-        # 通用的对象提取
-        attrs = {}
-        for key in dir(s):
-            if not key.startswith('_'):
-                try:
-                    value = getattr(s, key)
-                    if not callable(value):
-                        attrs[key] = str(value)
-                except Exception as e:
-                    logger.warning(f"Failed to get serializer attribute '{key}': {e}")
-        if attrs:
-            step_info['action'] = attrs
+        step_info['action'] = str(s.__dict__)[:1000]
     else:
-        # 最后回退，但检查是否是函数对象
-        if callable(s):
-            step_info['action'] = f"<Action: {getattr(s, '__name__', 'unknown action')}>"
-        else:
-            step_info['action'] = str(s)
+        step_info['action'] = f"<Action: {getattr(s, '__name__', 'unknown action')}>" if callable(s) else str(s)
+
+    if output is not None:
+        thinking = getattr(output, 'thinking', None) or getattr(output, 'next_goal', None)
+        if thinking:
+            step_info['thinking'] = str(thinking)[:1000]
+
+    results = getattr(s, 'result', None)
+    if isinstance(results, (list, tuple)):
+        messages = []
+        has_error = False
+        for result in results:
+            if getattr(result, 'error', None):
+                has_error = True
+                messages.append(str(result.error))
+            elif getattr(result, 'extracted_content', None):
+                messages.append(str(result.extracted_content))
+        if messages:
+            step_info['result'] = ' | '.join(messages)[:1000]
+        if has_error:
+            step_info['status'] = 'failed'
+
+    state = getattr(s, 'state', None)
+    for key in ('url', 'title', 'screenshot_path'):
+        value = getattr(state, key, None)
+        if value:
+            step_info[key] = str(value)
 
     return step_info
 
@@ -1733,6 +1729,24 @@ class TestCaseViewSet(viewsets.ModelViewSet):
 
             # 保存执行日志和截图
             logger.info(f"[调试] 准备保存执行结果: execution_result['status'] = {execution_result['status']}")
+
+            # D3 观测：把自愈触发/成功统计追加进执行日志（持久化为 execution_logs）
+            try:
+                _sh = getattr(engine, 'get_self_heal_stats', lambda: None)()
+                if _sh:
+                    step_results.append({
+                        'step_number': len(step_results) + 1,
+                        'action_type': '自愈统计',
+                        'description': '动态自愈定位统计（D3 观测）',
+                        'success': True,
+                        'self_heal': _sh,
+                    })
+                    execution_logs.append(
+                        f"- 自愈定位：触发 {_sh['attempts']} 次 / 成功 {_sh['successes']} 次 "
+                        f"(成功率 {_sh['success_rate']}%)")
+            except Exception as _e:
+                logger.warning(f"⚠️ 自愈统计汇总失败(不影响执行): {_e}")
+
             save_execution_result(execution, execution_result, step_results, total_time, screenshots)
             logger.info(f"[调试] 执行结果已保存: execution.status = {execution.status}")
 
@@ -2273,6 +2287,24 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
                                 total_time = round(time.time() - start_time, 2)
 
                                 # 保存执行结果
+
+                                # D3 观测：把自愈触发/成功统计追加进执行日志（持久化为 execution_logs）
+                                try:
+                                    _sh = getattr(engine, 'get_self_heal_stats', lambda: None)()
+                                    if _sh:
+                                        step_results.append({
+                                            'step_number': len(step_results) + 1,
+                                            'action_type': '自愈统计',
+                                            'description': '动态自愈定位统计（D3 观测）',
+                                            'success': True,
+                                            'self_heal': _sh,
+                                        })
+                                        execution_logs.append(
+                                            f"- 自愈定位：触发 {_sh['attempts']} 次 / 成功 {_sh['successes']} 次 "
+                                            f"(成功率 {_sh['success_rate']}%)")
+                                except Exception as _e:
+                                    logger.warning(f"⚠️ 自愈统计汇总失败(不影响执行): {_e}")
+
                                 save_execution_result(execution, execution_result, step_results, total_time, screenshots)
 
                                 if execution.status == 'passed':
@@ -3342,6 +3374,23 @@ class AIExecutionRecordViewSet(viewsets.ModelViewSet):
         except Exception as e:
             logger.error(f"批量删除AI执行记录失败: {str(e)}", exc_info=True)
             return Response({'error': f'批量删除失败: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    @action(detail=False, methods=['post'], url_path='nl_to_plan')
+    def nl_to_plan(self, request):
+        """P2 自然语言任务入口：把自然语言描述拆成结构化探索计划。
+
+        纯转换、不落库、不触发执行；无可用 LLM 时后端优雅降级（原样返回描述）。
+        """
+        nl_text = request.data.get('task_description') or request.data.get('nl_text') or ''
+        if not str(nl_text).strip():
+            return Response({'error': '缺少任务描述参数'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            from .browser_explore import nl_to_plan as _nl_to_plan
+            plan = _nl_to_plan(str(nl_text))
+            return Response(plan)
+        except Exception as e:
+            logger.error(f"自然语言转计划失败: {e}", exc_info=True)
+            return Response({'error': f'生成计划失败: {e}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
     @action(detail=False, methods=['post'], url_path='run_adhoc')
     def run_adhoc(self, request):

@@ -512,3 +512,149 @@ class SelfHealGlobalConfigTests(SimpleTestCase):
             engine = SeleniumTestEngine(enable_self_heal=True, max_self_heal=2, heal_config=None)
         self.assertTrue(engine.enable_self_heal)
         self.assertEqual(engine.max_self_heal, 2)
+
+
+class SelfHealD2WritebackTests(SimpleTestCase):
+    """D2：自愈成功后把新定位器沉淀回 Element.backup_locators（去重、不阻断）。
+
+    用假 Element 对象（自建、内存），不访问真实 DB，避免污染 dev 库。
+    """
+
+    def _fake_element(self, backups):
+        el = SimpleNamespace(id=99001, backup_locators=backups)
+        el.save = lambda **kwargs: None
+        return el
+
+    def test_selenium_writeback_appends_and_dedups(self):
+        el = self._fake_element([{'strategy': 'id', 'value': 'old'}])
+        engine = SeleniumTestEngine.__new__(SeleniumTestEngine)
+        engine._writeback_healed_locator(el, ('css', '.new'))
+        engine._writeback_healed_locator(el, ('css', '.new'))  # 重复，应忽略
+        engine._writeback_healed_locator(el, ('id', 'old'))    # 已存在，应忽略
+        self.assertEqual(el.backup_locators, [
+            {'strategy': 'id', 'value': 'old'},
+            {'strategy': 'css', 'value': '.new'},
+        ])
+
+    def test_writeback_none_element_is_noop(self):
+        engine = SeleniumTestEngine.__new__(SeleniumTestEngine)
+        engine._writeback_healed_locator(None, ('css', '.x'))  # 不应抛异常
+
+    def test_test_executor_writeback_via_mock_orm(self):
+        from apps.ui_automation import test_executor as te_mod
+        from apps.ui_automation.test_executor import TestExecutor
+        el = self._fake_element([])
+        te = TestExecutor.__new__(TestExecutor)
+        # 函数内 import：需 patch 定义处，而非引用处模块属性
+        with patch('apps.ui_automation.models.Element') as mock_element:
+            mock_element.objects.get.return_value = el
+            te._writeback_healed_locator(99001, ('xpath', '//div'))
+            te._writeback_healed_locator(99001, ('xpath', '//div'))
+        self.assertEqual(el.backup_locators, [{'strategy': 'xpath', 'value': '//div'}])
+
+
+class SelfHealD3StatsTests(SimpleTestCase):
+    """D3：自愈触发次数/成功率汇总进执行结果 result_data。"""
+
+    def _executor(self, attempts, successes):
+        from apps.ui_automation.test_executor import TestExecutor
+        te = TestExecutor.__new__(TestExecutor)
+        te.execution = SimpleNamespace(save=lambda: None)
+        te.test_suite = SimpleNamespace(save=lambda: None)
+        te.results = []
+        te.enable_self_heal = True
+        te._self_heal_attempts = attempts
+        te._self_heal_successes = successes
+        return te
+
+    def test_stats_written_into_result_data(self):
+        te = self._executor(attempts=4, successes=3)
+        te.update_execution_result('SUCCESS', passed=2, failed=0, skipped=0, duration=1.5)
+        stats = te.execution.result_data['self_heal']
+        self.assertEqual(stats['attempts'], 4)
+        self.assertEqual(stats['successes'], 3)
+        self.assertEqual(stats['success_rate'], 75.0)
+        self.assertTrue(stats['enabled'])
+        self.assertEqual(te.execution.result_data['summary']['self_heal'], stats)
+
+    def test_zero_attempts_safe(self):
+        te = self._executor(attempts=0, successes=0)
+        te.update_execution_result('SUCCESS', passed=1)
+        self.assertEqual(te.execution.result_data['self_heal']['success_rate'], 0.0)
+
+    def test_selenium_engine_get_stats(self):
+        engine = SeleniumTestEngine.__new__(SeleniumTestEngine)
+        engine.enable_self_heal = True
+        engine._self_heal_attempts = 2
+        engine._self_heal_count = 1
+        stats = engine.get_self_heal_stats()
+        self.assertEqual(stats['attempts'], 2)
+        self.assertEqual(stats['successes'], 1)
+        self.assertEqual(stats['success_rate'], 50.0)
+
+
+class NLToPlanTests(SimpleTestCase):
+    """P2：自然语言转结构化探索计划（不联网、不访问 DB）。"""
+
+    def test_empty_text_degrades(self):
+        from apps.ui_automation.browser_explore import nl_to_plan
+        r = nl_to_plan('   ')
+        self.assertEqual(r['goal'], '')
+        self.assertEqual(r['task_description'], '')
+
+    def test_no_llm_config_degrades_to_original(self):
+        from apps.ui_automation import browser_explore as be
+        with patch.object(be, '_resolve_explore_llm_config_sync', return_value=None):
+            r = be.nl_to_plan('测试登录页')
+        self.assertEqual(r['goal'], '测试登录页')
+        self.assertEqual(r['task_description'], '测试登录页')
+
+    def test_success_parses_and_composes(self):
+        from apps.ui_automation import browser_explore as be
+        fake_cfg = SimpleNamespace()
+        llm_json = ('{"goal":"验证登录流程","focus_areas":["错误密码提示"],'
+                    '"suggested_steps":["输入错误密码","点击登录"],'
+                    '"target_url_hint":"http://example.com/login"}')
+        with patch.object(be, '_resolve_explore_llm_config_sync', return_value=fake_cfg), \
+                patch('apps.ui_automation.self_heal._call_llm_sync', return_value=llm_json):
+            r = be.nl_to_plan('帮我测登录')
+        self.assertEqual(r['goal'], '验证登录流程')
+        self.assertEqual(r['focus_areas'], ['错误密码提示'])
+        self.assertIn('http://example.com/login', r['task_description'])
+        self.assertIn('1. 输入错误密码', r['task_description'])
+
+    def test_invalid_llm_json_degrades(self):
+        from apps.ui_automation import browser_explore as be
+        fake_cfg = SimpleNamespace()
+        with patch.object(be, '_resolve_explore_llm_config_sync', return_value=fake_cfg), \
+                patch('apps.ui_automation.self_heal._call_llm_sync', return_value='not json'):
+            r = be.nl_to_plan('原始描述')
+        self.assertEqual(r['goal'], '原始描述')
+        self.assertEqual(r['task_description'], '原始描述')
+
+    def test_endpoint_returns_400_on_empty(self):
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        from apps.ui_automation.views import AIExecutionRecordViewSet
+        factory = APIRequestFactory()
+        req = factory.post('/api/ui-automation/ai-execution-records/nl_to_plan/', {}, format='json')
+        force_authenticate(req, user=SimpleNamespace(is_authenticated=True, pk=1))
+        view = AIExecutionRecordViewSet.as_view({'post': 'nl_to_plan'})
+        resp = view(req)
+        self.assertEqual(resp.status_code, 400)
+
+    def test_endpoint_returns_plan(self):
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        from apps.ui_automation import browser_explore as be
+        from apps.ui_automation.views import AIExecutionRecordViewSet
+        factory = APIRequestFactory()
+        req = factory.post(
+            '/api/ui-automation/ai-execution-records/nl_to_plan/',
+            {'task_description': '测试登录页'}, format='json',
+        )
+        force_authenticate(req, user=SimpleNamespace(is_authenticated=True, pk=1))
+        view = AIExecutionRecordViewSet.as_view({'post': 'nl_to_plan'})
+        with patch.object(be, '_resolve_explore_llm_config_sync', return_value=None):
+            resp = view(req)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['task_description'], '测试登录页')
+        self.assertEqual(resp.data['goal'], '测试登录页')

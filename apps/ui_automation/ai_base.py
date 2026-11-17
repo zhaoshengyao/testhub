@@ -969,6 +969,27 @@ from browser_use import Agent, Controller
 from browser_use.browser.profile import BrowserProfile
 
 
+def _numbered_task_lines(text: str):
+    """提取用户明确编号的步骤行（去掉编号），作为任务明细的权威来源。"""
+    lines = []
+    for raw in (text or '').splitlines():
+        desc = raw.strip()
+        if not desc:
+            continue
+        match = re.match(r'^\s*\d+[\.\s、:]+(.*)', desc)
+        if not match:
+            continue
+        desc = match.group(1).strip()
+        while True:
+            match = re.match(r'^\s*\d+[\.\s、:]+(.*)', desc)
+            if not match:
+                break
+            desc = match.group(1).strip()
+        if desc:
+            lines.append(desc)
+    return lines
+
+
 class BaseBrowserAgent:
     def __init__(self, execution_mode='text', enable_gif=True, case_name=None):
         self.execution_mode = 'text'
@@ -1062,54 +1083,9 @@ class BaseBrowserAgent:
             self.llm.__pydantic_extra__['model'] = self.model_name
 
     def _format_action(self, action):
-        try:
-            action_dict = {}
-            if hasattr(action, 'model_dump'):
-                action_dict = action.model_dump()
-            elif hasattr(action, '_action_dict'):
-                action_dict = action._action_dict
-            elif hasattr(action, '_dict'):
-                action_dict = action._dict
-            elif isinstance(action, dict):
-                action_dict = action
-            else:
-                return str(action)
-
-            if not action_dict: return "待机"
-
-            descriptions = []
-            for name, params in action_dict.items():
-                # mark_task_complete 即便参数为空也必须显示出来——否则日志出现
-                # 神秘的空 "执行: " 行，用户无法对应"明细为什么被打勾"
-                if name == 'mark_task_complete':
-                    tid = params.get('task_id') if isinstance(params, dict) else params
-                    descriptions.append(f"✅ 标记任务{tid}完成")
-                    continue
-                if not params and name not in ['scroll_down', 'scroll_up', 'done']: continue
-
-                if name in ['go_to_url', 'navigate']:
-                    url = params.get('url') if isinstance(params, dict) else params
-                    descriptions.append(f"访问: {url}")
-                elif name in ['click_element', 'click']:
-                    index = params.get('index') if isinstance(params, dict) else params
-                    descriptions.append(f"点击[{index}]")
-                elif name in ['input_text', 'input']:
-                    text = params.get('text') if isinstance(params, dict) else None
-                    descriptions.append(f"输入: '{text}'")
-                elif name == 'switch_tab':
-                    index = params.get('index', params)
-                    descriptions.append(f"切换标签 {index}")
-                elif name == 'open_new_tab':
-                    url = params.get('url', params)
-                    descriptions.append(f"新标签打开: {url}")
-                elif name == 'done':
-                    text = params.get('text', '') if isinstance(params, dict) else ''
-                    descriptions.append(f"🏁 结束: {text}" if text else "🏁 结束")
-                else:
-                    descriptions.append(f"{name}")
-            return " | ".join(descriptions)
-        except Exception:
-            return "执行操作"
+        # 与步骤落库（extract_step_info）共用同一格式化实现，避免日志与回放两套口径。
+        from .ai_execution_helpers import format_agent_action
+        return format_agent_action(action)
 
     async def analyze_task(self, task_description: str):
         try:
@@ -1155,27 +1131,25 @@ class BaseBrowserAgent:
                     if desc:
                         cleaned_steps.append(desc)
 
-            # 兜底：用户输入里带了 N 个编号行，拆出的步骤却更少 → 直接按用户编号行来，
-            # 保证任务明细逐条对应用户写下的每个编号步骤（宁可多拆，不可合并）。
-            numbered_lines = [ln for ln in task_description.split('\n')
-                              if re.match(r'^\s*\d+', ln) and ln.strip()]
-            if numbered_lines and len(cleaned_steps) < len(numbered_lines):
-                logger.warning(
-                    f"⚠️ Task analysis produced {len(cleaned_steps)} steps but input has "
-                    f"{len(numbered_lines)} numbered lines; falling back to input lines.")
-                cleaned_steps = []
-                for line in numbered_lines:
-                    desc = line.strip()
-                    while True:
-                        match = re.match(r'^\s*\d+[\.\s、:]+(.*)', desc)
-                        if not match: break
-                        desc = match.group(1).strip()
-                    if desc:
-                        cleaned_steps.append(desc)
+            # 兜底：用户输入里的编号行就是用户明确写下的步骤，必须优先于模型输出。
+            # 2026-11-16 事故：自然语言入口生成的计划把 5 个编号步骤 + 说明文字
+            # 塞进 1 个任务，第 6 步填项目名就被 auto-mark 打勾 → 全程显示成功。
+            numbered_lines = _numbered_task_lines(task_description)
+            if len(numbered_lines) >= 2:
+                if len(cleaned_steps) != len(numbered_lines):
+                    logger.warning(
+                        f"⚠️ Task analysis produced {len(cleaned_steps)} steps but input has "
+                        f"{len(numbered_lines)} numbered lines; using input lines as authoritative steps.")
+                cleaned_steps = numbered_lines
 
             return [{'id': i + 1, 'description': s, 'status': 'pending'} for i, s in enumerate(cleaned_steps)]
         except Exception:
-            return [{'id': 1, 'description': task_description, 'status': 'pending'}]
+            # LLM 调用失败时不能退化成"1 个大任务"——那样任何一次点击都会把它
+            # 标完成，收尾看起来全绿。按用户编号行拆分才能保住明细粒度。
+            numbered_lines = _numbered_task_lines(task_description)
+            steps = numbered_lines if len(numbered_lines) >= 2 else [
+                line.strip() for line in (task_description or '').splitlines() if line.strip()]
+            return [{'id': i + 1, 'description': s, 'status': 'pending'} for i, s in enumerate(steps)]
 
     def _cleanup_zombie_chrome(self):
         """Clean up any existing Chrome processes on port 9222 (Linux only)"""
@@ -1342,7 +1316,7 @@ class BaseBrowserAgent:
             logger.info(f"✅ Explicitly marking task {task_id} as completed")
             if callback:
                 try:
-                    data = {'task_id': int(task_id), 'status': 'completed'}
+                    data = {'task_id': int(task_id), 'status': 'completed', 'source': 'explicit'}
                     if asyncio.iscoroutinefunction(callback):
                         await callback(data)
                     else:
@@ -1477,34 +1451,15 @@ class BaseBrowserAgent:
                             else:
                                 callback({'type': 'log', 'content': log_content})
 
-                        # 关键修复：如果这一步有实际操作但没有调用mark_task_complete，
-                        # 且planned_tasks中下一个未标记的任务ID应该被标记
+                        # 2026-11-16：自动补标已移除。
+                        # 原逻辑"有动作就补标下一个任务"会把"填项目名"当成
+                        # "登录+建项目+提交申请"全部完成，收尾按 planned 判定 passed。
+                        # 任务完成只能来自显式 mark_task_complete 或 done(success=True)，
+                        # 这里只留可追溯日志，不再修改任务状态。
                         if has_real_action and not step_has_task_complete and planned_tasks:
-                            # 找出下一个应该标记的任务ID
-                            next_expected_task_id = last_marked_task_id + 1
-                            if next_expected_task_id <= len(planned_tasks):
-                                # 检查这个任务是否还没有被标记
-                                task_already_marked = False
-                                for task in planned_tasks:
-                                    if task['id'] == next_expected_task_id and task.get('status') == 'completed':
-                                        task_already_marked = True
-                                        break
-
-                                if not task_already_marked:
-                                    # 自动补充标记这个任务
-                                    logger.warning(
-                                        f"⚠️ Auto-fixing: Step {i + 1} had actions but no mark_task_complete. Auto-marking task {next_expected_task_id} as completed.")
-                                    data = {'task_id': int(next_expected_task_id), 'status': 'completed'}
-                                    # 修复（2026-10-13）：callback 为 None 时（如 AI 流水线不传
-                                    # step_callback）原先直接调用会抛 'NoneType' object is not
-                                    # callable，被外层 except 吞掉只剩一条 warning，自动补标全部
-                                    # 静默丢失。与上方 1174 行日志回调保持一致判空。
-                                    if callback:
-                                        if asyncio.iscoroutinefunction(callback):
-                                            await callback(data)
-                                        else:
-                                            callback(data)
-                                    last_marked_task_id = next_expected_task_id
+                            logger.info(
+                                "ℹ️ Step %s had actions but no mark_task_complete; "
+                                "task statuses remain unchanged", i + 1)
 
                     except Exception as e:
                         logger.warning(f"⚠️ Error in on_step_end processing: {e}")

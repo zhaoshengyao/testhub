@@ -31,6 +31,7 @@ manual 模式相同的 HAR→入库链路。
 
 import asyncio
 import contextlib
+import json
 import logging
 from urllib.parse import parse_qsl, urlparse
 
@@ -408,6 +409,91 @@ async def _build_agent_llm():
         'AIModelConfig(role=browser_use_text) 均无激活记录或 api_key 为空。'
         '请在「AI 配置中心」配置 browser_use_text 角色后重试。'
     )
+
+
+def _resolve_explore_llm_config_sync():
+    """同步解析探索用 LLM 配置（与 _build_agent_llm 同优先级，但同步返回 AIModelConfig）。
+
+    nl_to_plan 走 OpenAI 兼容接口，统一只用 AI 配置中心的 AIModelConfig(role=browser_use_text)
+    （探索 agent 的实际回退项），避免 AIServiceConfig 字段体系差异。
+    """
+    try:
+        from apps.requirement_analysis.models import AIModelConfig
+        cfg = AIModelConfig.objects.filter(is_active=True, role='browser_use_text').order_by('id').first()
+        if cfg and cfg.api_key:
+            return cfg
+    except Exception as e:
+        logger.warning(f"⚠️ 解析探索 LLM 配置失败: {e}")
+    return None
+
+
+def _compose_task_description(plan):
+    """把结构化计划拼成一段可直接回填到「任务描述」框的自然语言。"""
+    parts = [plan.get('goal') or '']
+    if plan.get('target_url_hint'):
+        parts.append(f"起始 URL：{plan['target_url_hint']}")
+    if plan.get('focus_areas'):
+        parts.append('关注点：\n' + '\n'.join(f"- {x}" for x in plan['focus_areas']))
+    if plan.get('suggested_steps'):
+        parts.append('建议步骤：\n' + '\n'.join(f"{i + 1}. {x}" for i, x in enumerate(plan['suggested_steps'])))
+    return '\n\n'.join(p for p in parts if p)
+
+
+def nl_to_plan(nl_text, llm_config=None):
+    """P2 自然语言任务入口：把自然语言描述拆成结构化探索计划。
+
+    复用 self_heal._call_llm_sync（OpenAI 兼容 + 重试/退避）。无可用 LLM 或解析失败时
+    优雅降级：原样把描述作为 goal 返回，不抛异常。
+    """
+    text = (nl_text or '').strip()
+    _empty = {'goal': text, 'focus_areas': [], 'suggested_steps': [], 'target_url_hint': '', 'raw': nl_text,
+              'task_description': text}
+    if not text:
+        return _empty
+    config = llm_config or _resolve_explore_llm_config_sync()
+    if config is None:
+        return _empty
+    prompt = (
+        "你是一个 UI 自动化探索测试的计划助手。用户用自然语言描述想要测试的页面或流程，"
+        "请拆成一个结构化的探索计划，仅输出如下 JSON（不要额外说明）：\n"
+        "{\n"
+        '  "goal": "一句话探索目标",\n'
+        '  "focus_areas": ["关注点1", "关注点2"],\n'
+        '  "suggested_steps": ["步骤1", "步骤2"],\n'
+        '  "target_url_hint": "若能从描述推断出的起始 URL，否则空字符串"\n'
+        "}\n"
+        f"用户描述：{text}\n"
+    )
+    try:
+        from .self_heal import _call_llm_sync
+        messages = [
+            {'role': 'system', 'content': '你是严谨的测试计划助手，只输出给定 JSON。'},
+            {'role': 'user', 'content': prompt},
+        ]
+        content = _call_llm_sync(config, messages, timeout=120)
+    except Exception as e:
+        logger.warning(f"⚠️ nl_to_plan LLM 调用失败(降级): {e}")
+        return _empty
+    if not content:
+        return _empty
+    try:
+        s = content.strip()
+        start = s.find('{')
+        end = s.rfind('}')
+        parsed = json.loads(s[start:end + 1]) if start != -1 and end != -1 else None
+    except Exception:
+        parsed = None
+    if not parsed or not isinstance(parsed, dict):
+        return _empty
+    plan = {
+        'goal': (parsed.get('goal') or text).strip(),
+        'focus_areas': parsed.get('focus_areas') or [],
+        'suggested_steps': parsed.get('suggested_steps') or [],
+        'target_url_hint': parsed.get('target_url_hint') or '',
+        'raw': nl_text,
+    }
+    plan['task_description'] = _compose_task_description(plan)
+    return plan
 
 
 def _llm_endpoint_label(llm) -> str:
