@@ -143,6 +143,13 @@
           </template>
         </el-input>
 
+        <div class="dialog-toolbar">
+          <el-button type="primary" plain :loading="selectingAll" @click="selectAllProjectTestcases">
+            {{ $t('reviewForm.selectAllCases') }} ({{ testcases.length }})
+          </el-button>
+          <span class="dialog-toolbar-tip">{{ $t('reviewForm.selectedCount', { count: tempSelectedTestcases.length }) }}</span>
+        </div>
+
         <el-table
           ref="dialogTableRef"
           :data="dialogTestcases"
@@ -153,7 +160,11 @@
         >
           <el-table-column type="selection" width="55" :reserve-selection="true" />
           <el-table-column prop="title" :label="$t('reviewForm.testcaseTitle')" min-width="200" show-overflow-tooltip />
-          <el-table-column prop="test_type" :label="$t('reviewForm.testType')" width="120" />
+          <el-table-column prop="test_type" :label="$t('reviewForm.testType')" width="120">
+            <template #default="{ row }">
+              {{ getTestTypeText(row.test_type) }}
+            </template>
+          </el-table-column>
           <el-table-column prop="priority" :label="$t('reviewForm.priority')" width="100">
             <template #default="{ row }">
               <el-tag :class="`priority-tag ${row.priority}`">{{ getPriorityText(row.priority) }}</el-tag>
@@ -198,7 +209,7 @@ import ProjectOptions from '@/components/ProjectOptions.vue'
 
 const route = useRoute()
 const router = useRouter()
-const { t } = useI18n()
+const { t, te } = useI18n()
 const isEdit = computed(() => !!route.params.id)
 
 const formRef = ref()
@@ -211,6 +222,7 @@ const dialogTestcases = ref([])
 const dialogPage = ref(1)
 const dialogPageSize = ref(20)
 const dialogTotal = ref(0)
+const selectingAll = ref(false)
 
 const projects = ref([])
 const projectUsers = ref([])
@@ -369,31 +381,34 @@ const fetchTestcases = async (projectIds) => {
 
 const fetchTemplates = async (projectIds) => {
   try {
-    // 如果没有选择项目，清空模板列表
+    let allTemplates = []
+
     if (!projectIds || projectIds.length === 0) {
-      templates.value = []
-      return
+      // 未选项目时仍加载全局内置模板，避免下拉只有值没有选项
+      const response = await api.get('/reviews/review-templates/')
+      allTemplates = response.data.results || response.data || []
+      templates.value = allTemplates.filter(t => t.is_builtin)
+    } else {
+      // 获取所有选中项目的模板（后端同时返回全局内置模板）
+      const promises = projectIds.map(projectId =>
+        api.get('/reviews/review-templates/', { params: { project: projectId } })
+      )
+      const responses = await Promise.all(promises)
+      responses.forEach(response => {
+        const temps = response.data.results || response.data || []
+        allTemplates.push(...temps)
+      })
+
+      // 去重（基于模板ID）
+      templates.value = allTemplates.filter((template, index, self) =>
+        index === self.findIndex(t => t.id === template.id)
+      )
     }
 
-    // 获取所有选中项目的模板
-    const promises = projectIds.map(projectId =>
-      api.get('/reviews/review-templates/', { params: { project: projectId } })
-    )
-
-    const responses = await Promise.all(promises)
-    const allTemplates = []
-
-    responses.forEach(response => {
-      const temps = response.data.results || response.data || []
-      allTemplates.push(...temps)
-    })
-
-    // 去重（基于模板ID）
-    const uniqueTemplates = allTemplates.filter((template, index, self) =>
-      index === self.findIndex(t => t.id === template.id)
-    )
-
-    templates.value = uniqueTemplates
+    // 清理失效的模板值，避免 el-select 直接显示裸 ID
+    if (form.template && !templates.value.some(t => t.id === form.template)) {
+      form.template = ''
+    }
   } catch (error) {
     console.error('Fetch templates failed:', error)
   }
@@ -404,9 +419,9 @@ const onProjectChange = (projectIds) => {
     fetchTestcases(projectIds)
     fetchTemplates(projectIds)
   } else {
-    // 如果没有选择项目，清空相关数据
+    // 如果没有选择项目，清空项目数据，但保留全局内置模板
     testcases.value = []
-    templates.value = []
+    fetchTemplates([])
   }
 
   // 清空相关选择
@@ -442,6 +457,32 @@ const confirmTestcaseSelection = () => {
   selectedTestcases.value = [...tempSelectedTestcases.value]
   form.testcases = selectedTestcases.value.map(tc => tc.id)
   testcaseSelectorVisible.value = false
+}
+
+// 一键全选当前项目（多项目时为全部已选项目）下的所有用例。
+// 全量用例已在 fetchTestcases 中按项目分页取回，不受弹窗内搜索/分页影响。
+const selectAllProjectTestcases = async () => {
+  if (!form.projects || form.projects.length === 0) return
+  selectingAll.value = true
+  try {
+    if (!testcases.value.length) {
+      await fetchTestcases(form.projects)
+    }
+    if (!testcases.value.length) {
+      ElMessage.error(t('reviewForm.fetchTestcasesFailed'))
+      return
+    }
+    selectedTestcases.value = [...testcases.value]
+    tempSelectedTestcases.value = [...testcases.value]
+    form.testcases = selectedTestcases.value.map(tc => tc.id)
+    testcaseSelectorVisible.value = false
+    ElMessage.success(t('reviewForm.selectAllSuccess', { count: selectedTestcases.value.length }))
+  } catch (error) {
+    console.error('Select all testcases failed:', error)
+    ElMessage.error(t('reviewForm.fetchTestcasesFailed'))
+  } finally {
+    selectingAll.value = false
+  }
 }
 
 const clearAllTestcases = () => {
@@ -524,6 +565,13 @@ const getPriorityText = (priority) => {
     critical: t('reviewForm.priorityUrgent')
   }
   return textMap[priority] || priority
+}
+
+const getTestTypeText = (type) => {
+  if (!type) return '-'
+  const key = `testcase.${String(type).toLowerCase()}`
+  // 复用 testcase 模块的测试类型双语映射，未知类型原样显示
+  return te(key) ? t(key) : type
 }
 
 const findMatchingTemplate = (review, templateList) => {
@@ -612,29 +660,38 @@ onMounted(async () => {
     // 如果是编辑模式，加载现有数据
     fetchReviewData(route.params.id)
   } else {
-    // 创建模式，检查是否有模板参数
+    // 创建模式，无项目时也加载全局内置模板
+    fetchTemplates([])
+
+    // 检查是否有模板参数
     const templateId = route.query.template
     if (templateId) {
       try {
         // 获取模板详情
         const response = await api.get(`/reviews/review-templates/${templateId}/`)
         const template = response.data
+        const parsedTemplateId = parseInt(templateId)
 
-        // 设置模板ID到表单
-        form.template = parseInt(templateId)
-
-        // 自动填充项目
+        // 自动填充项目；内置模板不绑项目，项目留给用户选择
         if (template.project && template.project.length > 0) {
           form.projects = template.project.map(p => p.id)
 
           // 触发项目变更，加载对应的用例和模板
           await onProjectChange(form.projects)
-
-          // 应用模板的默认评审人
-          if (template.default_reviewers && template.default_reviewers.length > 0) {
-            form.reviewers = template.default_reviewers.map(u => u.id)
-          }
+        } else {
+          // 无项目时也要加载模板下拉（至少包含全局内置模板）
+          await fetchTemplates([])
         }
+
+        // 兜底注入模板详情，保证下拉一定能显示模板名称
+        if (template && template.id && !templates.value.some(t => t.id === template.id)) {
+          templates.value.push(template)
+        }
+
+        form.template = parsedTemplateId
+
+        // 直接赋值不会触发 @change，需显式应用默认评审人
+        await applyTemplate(parsedTemplateId)
       } catch (error) {
         console.error('加载模板失败:', error)
       }
@@ -686,6 +743,18 @@ onMounted(async () => {
 .testcase-selector-content {
   .el-input {
     margin-bottom: 16px;
+  }
+}
+
+.dialog-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+
+  .dialog-toolbar-tip {
+    color: #909399;
+    font-size: 13px;
   }
 }
 

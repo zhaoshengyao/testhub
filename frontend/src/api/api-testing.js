@@ -9,10 +9,12 @@ export function getDashboardStats() {
 }
 
 // 一键执行采集集合并生成 Allure 报告（Phase 2 闭环，异步）
-export function executeCollectionAndReport(collectionId) {
+// environmentId 可选：指定执行环境（含 verify_ssl 开关）；不传则后端回退到项目已激活环境
+export function executeCollectionAndReport(collectionId, environmentId) {
   return request({
     url: `/api-testing/collections/${collectionId}/execute-and-report/`,
-    method: 'post'
+    method: 'post',
+    data: environmentId ? { environment_id: environmentId } : {}
   })
 }
 

@@ -216,15 +216,17 @@ def _call_llm_sync(config, messages: List[Dict], timeout: Optional[float] = None
             }
             with httpx.Client(timeout=_timeout) as client:
                 resp = client.post(url, headers=headers, json=data)
-                if resp.status_code == 429:
-                    resp.raise_for_status()  # 触发 HTTPStatusError(429) → 进入可重试分支
+                if resp.status_code in (429, 403):
+                    resp.raise_for_status()  # 触发 HTTPStatusError → 进入可重试分支
                 resp.raise_for_status()
                 return resp.json()['choices'][0]['message']['content']
         except httpx.HTTPStatusError as e:
             last_err = e
             status = getattr(getattr(e, 'response', None), 'status_code', None)
-            # 429 可重试；其它 4xx（如 401）不重试
-            if status is not None and 400 <= status < 500 and status != 429:
+            # 429 限流 / 403 网关上游饱和（PITFALLS #36）/ 5xx 可重试；
+            # 其余 4xx（如 401/400 业务错误）不重试
+            retryable = status in (429, 403) or (status is not None and 500 <= status < 600)
+            if status is not None and 400 <= status < 500 and not retryable:
                 logger.warning(f"⚠️ 自愈 LLM 返回业务错误 {status}，不重试: {e}")
                 return None
             logger.warning(f"⚠️ 自愈 LLM 调用第 {attempt + 1} 次失败(可重试): {e}")

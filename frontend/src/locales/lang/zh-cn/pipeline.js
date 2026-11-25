@@ -39,6 +39,7 @@ export default {
 
     // 状态
     statusCreated: '已创建',
+    statusQueued: '已入队',
     statusAnalyzing: '需求分析中',
     statusWritingCases: '写入用例中',
     statusBrowserExploring: '浏览器探索中',
@@ -52,7 +53,7 @@ export default {
 
     // 需求来源
     sourceText: '文本需求',
-    sourceAiRecognition: '原型识别',
+    sourceAiRecognition: '页面识别（原型/测试地址）',
 
     // 创建表单
     pipelineName: '流水线名称',
@@ -78,9 +79,10 @@ export default {
     recognizeSuccess: '文档识别成功，文本已填入需求文本',
     filledFromDoc: '已从文档识别填入，可编辑修改',
     documentProcessingFailed: '文档处理失败',
-    targetUrl: '原型/项目 URL',
-    targetUrlPlaceholder: '请输入原型或项目 URL',
-    targetUrlRequired: '原型识别模式下 URL 不能为空',
+    targetUrl: '原型/测试地址 URL',
+    targetUrlPlaceholder: '请输入原型页面或测试环境地址',
+    targetUrlRequired: '页面识别模式下 URL 不能为空',
+    targetUrlTip: '用真实浏览器打开该地址、读取页面内容作为需求来源。没有原型文件时可直接填测试环境地址；需登录的系统请在下方 AI 指令中说明登录方式与要覆盖的菜单/功能点（账号密码会随配置明文保存，请勿使用生产账号）。',
     aiInstruction: 'AI 指令',
     aiInstructionPlaceholder: '可选，给 AI 的额外指令',
     defaultAiInstruction: '请根据需求内容生成全面的测试用例，覆盖正常流程、异常场景和边界条件。每个用例应包含清晰的标题、前置条件、操作步骤和预期结果，确保用例可执行、可验证。',
@@ -136,6 +138,11 @@ export default {
 
     viewInApiTesting: '在接口自动化中查看',
     executeAndReport: '执行并查看 Allure 报告',
+    openAllureReport: '打开 Allure 报告',
+    cancelRun: '强制终止',
+    cancelRunConfirm: '确定强制终止？worker 将在下一个阶段边界停止，正在进行的 LLM 调用会自然结束。',
+    cancelRunSuccess: '已请求终止，等待 worker 停止',
+    cancelRunFailed: '终止请求失败',
     executing: '执行中...',
     executeReportSuccess: '执行完成：通过 {passed} / 失败 {failed}',
     executeReportNoAllure: '执行完成，但 Allure 报告未生成（缺少 Java 或 Allure 工具）',
@@ -160,6 +167,7 @@ export default {
     stepAnalyze: '需求分析',
     stepWriteCases: '写入用例',
     stepBrowserExplore: '浏览器探索',
+    stepGenerateUiCases: '生成 UI 用例',
     stepReview: '自动评审',
     stepScan: '接口扫描',
     stepImport: '接口入库',

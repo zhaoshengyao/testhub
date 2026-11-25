@@ -29,6 +29,8 @@
         <el-option label="需求分析中" value="analyzing" />
         <el-option label="写入用例中" value="writing_cases" />
         <el-option label="浏览器探索中" value="browser_exploring" />
+        <el-option label="生成 UI 用例中" value="generating_ui_cases" />
+        <el-option label="接口分析中" value="api_analyzing" />
         <el-option label="评审中" value="reviewing" />
         <el-option label="已完成" value="completed" />
         <el-option label="失败" value="failed" />
@@ -38,7 +40,7 @@
     <el-table :data="runs" v-loading="loading" stripe>
       <el-table-column prop="name" :label="$t('pipeline.name')" min-width="180" show-overflow-tooltip />
       <el-table-column prop="project_name" :label="$t('pipeline.project')" min-width="140" show-overflow-tooltip />
-      <el-table-column prop="source" :label="$t('pipeline.source')" width="120">
+      <el-table-column prop="source" :label="$t('pipeline.source')" width="190">
         <template #default="{ row }">
           <el-tag :type="row.source === 'text' ? 'primary' : 'warning'" size="small">
             {{ row.source === 'text' ? $t('pipeline.sourceText') : $t('pipeline.sourceAiRecognition') }}
@@ -80,11 +82,11 @@
           </el-button>
           <el-button
             v-if="row.status === 'failed' || row.status === 'created' || row.status === 'completed'"
-            type="warning" link size="small" @click="handleRetry(row)"
+            type="warning" link size="small" :loading="isRowPending(row.id)" :disabled="isRowPending(row.id)" @click="handleRetry(row)"
           >
             {{ $t('pipeline.rerun') }}
           </el-button>
-          <el-button type="danger" link size="small" @click="handleDelete(row)">
+          <el-button type="danger" link size="small" :loading="isRowPending(row.id)" :disabled="isRowPending(row.id)" @click="handleDelete(row)">
             {{ $t('pipeline.delete') }}
           </el-button>
         </template>
@@ -144,7 +146,7 @@ import { ref, reactive, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { getPipelineRuns, createPipelineRun, updatePipelineRun, deletePipelineRun, retryPipelineRun, getPipelineRunDetail, discoverSwagger } from '@/api/pipeline'
+import { getPipelineRuns, createPipelineRun, updatePipelineRun, deletePipelineRun, retryPipelineRun, getPipelineRunDetail, discoverSwagger, isActiveStatus } from '@/api/pipeline'
 import { getProjects } from '@/api/projects'
 import { getApiProjects } from '@/api/api-testing'
 import ProjectOptions from '@/components/ProjectOptions.vue'
@@ -201,8 +203,11 @@ const editForm = reactive(emptyForm())
 
 const statusMap = {
   created: t('pipeline.statusCreated'),
+  queued: t('pipeline.statusQueued'),
   analyzing: t('pipeline.statusAnalyzing'),
   writing_cases: t('pipeline.statusWritingCases'),
+  browser_exploring: t('pipeline.statusBrowserExploring'),
+  generating_ui_cases: t('pipeline.statusGeneratingUiCases'),
   reviewing: t('pipeline.statusReviewing'),
   api_scanning: t('pipeline.statusApiScanning'),
   api_importing: t('pipeline.statusApiImporting'),
@@ -217,7 +222,8 @@ function statusLabel(status) {
 
 function statusTagType(status) {
   const map = {
-    created: 'info', analyzing: 'warning', writing_cases: 'warning', reviewing: 'warning',
+    created: 'info', queued: 'info', analyzing: 'warning', writing_cases: 'warning',
+    browser_exploring: 'warning', generating_ui_cases: 'warning', reviewing: 'warning',
     api_scanning: 'warning', api_importing: 'warning', api_analyzing: 'warning',
     completed: 'success', failed: 'danger',
   }
@@ -396,7 +402,19 @@ function viewDetail(row) {
   router.push({ name: 'PipelineDetail', params: { id: row.id } })
 }
 
+const pendingRows = ref(new Set())
+
+function isRowPending(id) { return pendingRows.value.has(id) }
+
+function markRowPending(id, on) {
+  const next = new Set(pendingRows.value)
+  if (on) next.add(id); else next.delete(id)
+  pendingRows.value = next
+}
+
 async function handleDelete(row) {
+  if (isRowPending(row.id)) return
+  markRowPending(row.id, true)
   try {
     await ElMessageBox.confirm(t('pipeline.deleteConfirm'), t('common.tips'), {
       confirmButtonText: t('common.confirm'),
@@ -410,6 +428,8 @@ async function handleDelete(row) {
     if (e !== 'cancel') {
       ElMessage.error(t('pipeline.deleteFailed'))
     }
+  } finally {
+    markRowPending(row.id, false)
   }
 }
 
@@ -418,6 +438,7 @@ async function handleRetry(row) {
     ElMessage.error(t('pipeline.rowIdMissing'))
     return
   }
+  if (isRowPending(row.id)) return
   try {
     const confirmMsg = row.status === 'completed'
       ? t('pipeline.rerunConfirmCompleted')
@@ -430,6 +451,7 @@ async function handleRetry(row) {
   } catch (e) {
     return
   }
+  markRowPending(row.id, true)
   try {
     await retryPipelineRun(row.id)
     ElMessage.success(t('pipeline.rerunSuccess'))
@@ -442,6 +464,8 @@ async function handleRetry(row) {
     } else {
       ElMessage.error(t('pipeline.rerunFailed'))
     }
+  } finally {
+    markRowPending(row.id, false)
   }
 }
 
@@ -451,9 +475,7 @@ let pollTimer = null
 function startListPolling() {
   if (pollTimer) return
   pollTimer = setInterval(() => {
-    const hasRunning = runs.value.some(r =>
-      ['created', 'analyzing', 'writing_cases', 'reviewing', 'api_scanning', 'api_importing', 'api_analyzing', 'generating_ui_cases'].includes(r.status)
-    )
+    const hasRunning = runs.value.some(r => isActiveStatus(r.status))
     if (hasRunning) {
       loadRuns()
     } else {
@@ -469,15 +491,25 @@ function stopListPolling() {
   }
 }
 
+function handleVisibilityChange() {
+  if (document.hidden) {
+    stopListPolling()
+  } else {
+    startListPolling()
+  }
+}
+
 onMounted(() => {
   loadRuns()
   loadProjects()
   loadApiProjects()
   startListPolling()
+  document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
 onUnmounted(() => {
   stopListPolling()
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 </script>
 

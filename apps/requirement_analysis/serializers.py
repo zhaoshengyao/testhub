@@ -187,8 +187,25 @@ class AIModelConfigSerializer(serializers.ModelSerializer):
             if not default_user:
                 default_user = User.objects.first()
             validated_data['created_by'] = default_user
-        
-        return super().create(validated_data)
+
+        # 同 role 互斥：新建即启用时先禁用其他配置（配合 DB 部分唯一索引）
+        from django.db import transaction
+        with transaction.atomic():
+            if validated_data.get('is_active'):
+                AIModelConfig.objects.filter(
+                    role=validated_data['role'], is_active=True).update(is_active=False)
+            return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        # 同 role 互斥：把某配置改为启用/改角色为启用时，禁用同 role 其他配置
+        from django.db import transaction
+        with transaction.atomic():
+            new_role = validated_data.get('role', instance.role)
+            new_active = validated_data.get('is_active', instance.is_active)
+            if new_active:
+                AIModelConfig.objects.filter(
+                    role=new_role, is_active=True).exclude(pk=instance.pk).update(is_active=False)
+            return super().update(instance, validated_data)
 
 
 class PromptConfigSerializer(serializers.ModelSerializer):

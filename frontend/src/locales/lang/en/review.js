@@ -233,6 +233,8 @@ export default {
     // Testcase Selection UI
     selectedCount: '{count} test cases selected',
     clearAll: 'Clear All',
+    selectAllCases: 'Select All Cases',
+    selectAllSuccess: 'Selected all {count} cases',
 
     // Messages
     createSuccess: 'Review created successfully',
@@ -269,6 +271,9 @@ export default {
     noReviewers: 'No default reviewers',
     noData: 'No review templates',
     moreItems: '{count} more items...',
+    builtinTag: 'Built-in',
+    systemBuiltin: 'System built-in',
+    allProjects: 'All projects',
 
     // Dialog
     createTitle: 'Create Template',

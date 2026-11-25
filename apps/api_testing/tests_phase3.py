@@ -72,8 +72,9 @@ class ExecuteCollectionAndReportTests(TestCase):
     def _patch_task_sync(self):
         """将 Celery 任务替换为同步执行（不依赖 worker / eager 配置），模拟 worker 隔离。"""
         mock_task = MagicMock()
-        mock_task.delay.side_effect = lambda execution_id, user_id: run_api_collection_execution(
-            execution_id, user_id)
+        # 视图现在透传第三个参数 environment_id（未激活环境时为 None）
+        mock_task.delay.side_effect = lambda execution_id, user_id, environment_id=None: run_api_collection_execution(
+            execution_id, user_id, environment_id)
         return patch('apps.api_testing.tasks.run_api_collection_execution', mock_task)
 
     def test_execute_and_report_success(self):
@@ -107,6 +108,42 @@ class ExecuteCollectionAndReportTests(TestCase):
             set(suite.testsuiterequest_set.values_list('request__name', flat=True)),
             {'R0', 'R1', 'R2'})
 
+    def test_execute_and_report_passes_active_environment(self):
+        """未显式传 environment_id 时，应回退到项目已激活环境（含 verify_ssl 开关）。"""
+        from apps.api_testing.models import Environment
+
+        env = Environment.objects.create(
+            name='SSL Active Env', scope='LOCAL', project=self.project,
+            created_by=self.user, is_active=True, verify_ssl=False,
+        )
+        with patch('apps.api_testing.tasks.run_api_collection_execution') as mock_task, \
+             patch('apps.api_testing.execution_engine.ApiExecutionEngine.execute_test_suite',
+                   side_effect=self._mock_exec), \
+             patch('apps.api_testing.allure_builder.build_allure_report', return_value='x'):
+            self.client.post(self.url)
+
+        # delay 第三个参数必须是激活环境的 id
+        args = mock_task.delay.call_args[0]
+        self.assertEqual(len(args), 3, f'delay 应传 3 个参数，实际 {args}')
+        self.assertEqual(args[2], env.id, '应回退到项目已激活环境的 id')
+
+    def test_execute_and_report_falls_back_to_global_environment(self):
+        """没有项目级激活环境时，应回退到全局激活环境（scope=GLOBAL）。"""
+        from apps.api_testing.models import Environment
+
+        env = Environment.objects.create(
+            name='Global SSL Env', scope='GLOBAL', project=None,
+            created_by=self.user, is_active=True, verify_ssl=False,
+        )
+        with patch('apps.api_testing.tasks.run_api_collection_execution') as mock_task, \
+             patch('apps.api_testing.execution_engine.ApiExecutionEngine.execute_test_suite',
+                   side_effect=self._mock_exec), \
+             patch('apps.api_testing.allure_builder.build_allure_report', return_value='x'):
+            self.client.post(self.url)
+
+        args = mock_task.delay.call_args[0]
+        self.assertEqual(args[2], env.id, '项目无激活环境时应回退到全局激活环境')
+
     def test_execute_and_report_idempotent(self):
         """重复执行：仍只有 1 个 suite、3 个 request（不累积 / 与集合同步）。"""
         with self._patch_task_sync(), \
@@ -130,9 +167,9 @@ class ExecuteCollectionAndReportTests(TestCase):
 
     def test_execute_and_report_task_failure_records_error(self):
         """引擎异常：任务内捕获并标记 FAILED + error_message（不阻断视图返回 200）。"""
-        def _delay_raising(execution_id, user_id):
+        def _delay_raising(execution_id, user_id, environment_id=None):
             try:
-                run_api_collection_execution(execution_id, user_id)
+                run_api_collection_execution(execution_id, user_id, environment_id)
             except Exception:
                 pass  # worker 中异常已被任务内部处理，这里模拟 worker 隔离
 

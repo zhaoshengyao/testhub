@@ -83,6 +83,15 @@
           </el-select>
         </el-form-item>
 
+        <el-form-item :label="$t('apiTesting.environment.verifySsl')">
+          <el-switch v-model="form.verify_ssl" />
+          <div class="verify-ssl-help">
+            <el-text size="small" type="warning">
+              {{ $t('apiTesting.environment.verifySslHelp') }}
+            </el-text>
+          </div>
+        </el-form-item>
+
         <el-form-item :label="$t('apiTesting.environment.environmentVariables')" prop="variables">
           <div class="global-var-tip">
             <el-text size="small" type="info">{{ $t('apiTesting.environment.globalVarTip') }}</el-text>
@@ -202,6 +211,7 @@ const form = reactive({
   name: '',
   scope: 'GLOBAL',
   project: null,
+  verify_ssl: true,
   variables: [
     {
       key: '',
@@ -323,6 +333,8 @@ const editEnvironment = (environment) => {
   form.name = environment.name
   form.scope = environment.scope
   form.project = environment.project
+  // 旧环境序列化前没有该字段，后端默认 true；undefined 时按 true 处理。
+  form.verify_ssl = environment.verify_ssl !== false
   
   // 转换变量格式
   const variables = environment.variables || {}
@@ -430,6 +442,7 @@ const duplicateEnvironment = async (environment) => {
     project: environment.scope === 'LOCAL' ?
       (typeof environment.project === 'object' ? environment.project.id : environment.project) :
       null,
+    verify_ssl: environment.verify_ssl !== false,
     variables: environment.variables || {}
   }
 
@@ -470,6 +483,7 @@ const submitForm = async () => {
       name: form.name,
       scope: form.scope,
       project: form.scope === 'LOCAL' ? form.project : null,
+      verify_ssl: form.verify_ssl,
       variables
     }
     
@@ -501,6 +515,7 @@ const resetForm = () => {
     name: '',
     scope: 'GLOBAL',
     project: null,
+    verify_ssl: true,
     variables: [
       {
         key: '',
@@ -548,6 +563,11 @@ onMounted(async () => {
 
 .scope-help {
   margin-top: 5px;
+}
+
+.verify-ssl-help {
+  margin-left: 12px;
+  line-height: 1.4;
 }
 
 .global-var-tip {

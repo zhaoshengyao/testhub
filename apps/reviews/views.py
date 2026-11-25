@@ -1,5 +1,6 @@
 from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from django.utils import timezone
 from django.db.models import Q
@@ -241,9 +242,24 @@ class ReviewTemplateViewSet(viewsets.ModelViewSet):
         queryset = ReviewTemplate.objects.select_related('creator').prefetch_related('project', 'default_reviewers')
         
         if project_id:
-            queryset = queryset.filter(project__id=project_id)
-            
+            # 系统内置模板不绑定项目，但在按项目选用模板时同样可见
+            queryset = queryset.filter(Q(project__id=project_id) | Q(is_builtin=True)).distinct()
+
         return queryset.filter(is_active=True)
-    
+
     def perform_create(self, serializer):
         serializer.save(creator=self.request.user)
+
+    @staticmethod
+    def _reject_builtin(template):
+        """系统内置模板只读，禁止通过 API 修改或删除。"""
+        if template.is_builtin:
+            raise PermissionDenied('系统内置模板不可修改或删除')
+
+    def perform_update(self, serializer):
+        self._reject_builtin(serializer.instance)
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        self._reject_builtin(instance)
+        super().perform_destroy(instance)

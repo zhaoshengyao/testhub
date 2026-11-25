@@ -3,6 +3,16 @@
  */
 import request from '@/utils/api'
 
+// 单一活跃状态来源：列表轮询、详情轮询、健康轮询、步骤条共用。
+// 后端 services.py 实际写入的状态；api_scanning / api_importing 已弃用，仅保留兼容旧记录。
+export const ACTIVE_STATUSES = [
+  'created', 'queued', 'analyzing', 'writing_cases', 'browser_exploring',
+  'generating_ui_cases', 'api_analyzing', 'reviewing',
+  'api_scanning', 'api_importing',
+]
+
+export const isActiveStatus = (status) => ACTIVE_STATUSES.includes(status)
+
 // ==================== 流水线运行 ====================
 
 export function getPipelineRuns(params) {
@@ -29,6 +39,11 @@ export function deletePipelineRun(id) {
 // 重新运行（重跑）失败 / 卡住的流水线
 export function retryPipelineRun(id) {
   return request({ url: `/pipeline/runs/${id}/retry/`, method: 'post' })
+}
+
+// 强制终止运行中的流水线（worker 在下一阶段边界停止）
+export function cancelPipelineRun(id) {
+  return request({ url: `/pipeline/runs/${id}/cancel/`, method: 'post' })
 }
 
 // 探测 Celery Worker 与 Redis Broker 健康状态

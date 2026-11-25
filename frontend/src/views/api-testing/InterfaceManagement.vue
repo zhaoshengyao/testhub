@@ -317,7 +317,7 @@
                 <div v-else-if="bodyType === 'raw'" class="body-content">
                   <div class="raw-options">
                     <el-select v-model="rawType" style="width: 150px;">
-                      <el-option label="Text" value="text" />
+                      <el-option label="文本" value="text" />
                       <el-option label="JSON" value="json" />
                       <el-option label="HTML" value="html" />
                       <el-option label="XML" value="xml" />
@@ -654,9 +654,9 @@
                       :placeholder="$t('apiTesting.interface.messageType')"
                       style="width: 150px; margin-bottom: 15px;"
                     >
-                      <el-option label="Text" value="text" />
+                      <el-option label="文本" value="text" />
                       <el-option label="JSON" value="json" />
-                      <el-option label="Binary" value="binary" />
+                      <el-option label="二进制" value="binary" />
                     </el-select>
 
                     <div v-if="websocketMessageType === 'text' || websocketMessageType === 'json'">
@@ -846,8 +846,12 @@
                 <div class="extractor-results">
                   <el-table :data="response.extractor_results" size="small">
                     <el-table-column prop="name" label="名称" width="120" />
-                    <el-table-column prop="type" label="类型" width="100" />
-                    <el-table-column prop="source" label="来源" width="100" />
+                    <el-table-column prop="type" label="类型" width="100">
+                      <template #default="{ row }">{{ getExtractorTypeText(row.type) }}</template>
+                    </el-table-column>
+                    <el-table-column prop="source" label="来源" width="100">
+                      <template #default="{ row }">{{ getExtractorSourceText(row.source) }}</template>
+                    </el-table-column>
                     <el-table-column prop="expression" label="表达式" width="150" />
                     <el-table-column prop="target" label="变量名" width="120" />
                     <el-table-column prop="value" label="提取值">
@@ -1311,18 +1315,21 @@ const mergeRuntimeVariables = (variables) => {
 }
 
 const extractorTypeOptions = [
-  { value: 'json_path', label: 'JSON Path' },
+  { value: 'json_path', label: 'JSON 路径' },
   { value: 'header', label: '响应头' },
   { value: 'status_code', label: '状态码' },
   { value: 'regex', label: '正则表达式' }
 ]
 
 const extractorSourceOptions = [
-  { value: 'body_json', label: '响应JSON' },
+  { value: 'body_json', label: '响应 JSON' },
   { value: 'body_text', label: '响应文本' },
   { value: 'header', label: '响应头' },
   { value: 'status_code', label: '状态码' }
 ]
+
+const getExtractorTypeText = (type) => extractorTypeOptions.find(o => o.value === type)?.label || type || '-'
+const getExtractorSourceText = (source) => extractorSourceOptions.find(o => o.value === source)?.label || source || '-'
 
 const addExtractor = () => {
   requestExtractors.value.push({
@@ -1699,12 +1706,12 @@ const onNodeCollapse = (node) => {
 
 const createEmptyRequest = () => {
   if (!selectedProject.value) {
-    ElMessage.warning('Please select a project first')
+    ElMessage.warning('请先选择项目')
     return
   }
 
   if (!selectedCollectionId.value) {
-    ElMessage.warning('Please select a collection first')
+    ElMessage.warning('请先选择集合')
     return
   }
 
@@ -1761,7 +1768,7 @@ const addRequest = () => {
 
   const parentNode = rightClickedNode.value
   if (!parentNode || parentNode.type !== 'collection') {
-    ElMessage.warning('Please choose a collection first')
+    ElMessage.warning('请先选择集合')
     return
   }
 
@@ -1792,7 +1799,7 @@ const addCollection = () => {
 
   const parentNode = rightClickedNode.value
   if (!parentNode || parentNode.type !== 'collection') {
-    ElMessage.warning('Please add child collections under a collection')
+    ElMessage.warning('请在集合下添加子集合')
     return
   }
 
@@ -1806,7 +1813,7 @@ const editNode = () => {
 
   const node = rightClickedNode.value
   if (!node) {
-    ElMessage.warning('Unable to edit this node')
+    ElMessage.warning('无法编辑该节点')
     return
   }
 
@@ -1828,7 +1835,7 @@ const deleteNode = () => {
 
   const node = rightClickedNode.value
   if (!node) {
-    ElMessage.warning('Unable to delete this node')
+    ElMessage.warning('无法删除该节点')
     return
   }
 
@@ -1921,7 +1928,7 @@ const editCollectionForm = reactive({
 })
 
 const collectionRules = {
-  name: [{ required: true, message: 'Please enter a collection name', trigger: 'blur' }]
+  name: [{ required: true, message: '请输入集合名称', trigger: 'blur' }]
 }
 
 const methodClass = computed(() => {
@@ -2399,16 +2406,16 @@ const formatResponse = () => {
     if (response.value.response_data.json) {
       response.value.response_data.json = JSON.parse(JSON.stringify(response.value.response_data.json))
     }
-    ElMessage.success('Formatted successfully')
+    ElMessage.success('格式化成功')
   } catch (e) {
-    ElMessage.error('Format failed')
+    ElMessage.error('格式化失败')
   }
 }
 
 const copyResponse = () => {
   if (responseBody.value) {
     navigator.clipboard.writeText(responseBody.value)
-    ElMessage.success('Copied to clipboard')
+    ElMessage.success('已复制到剪贴板')
   }
 }
 
@@ -2448,7 +2455,7 @@ const evaluateJsonPath = () => {
 const copyJsonPathResult = () => {
   if (jsonPathResult.value) {
     navigator.clipboard.writeText(jsonPathResult.value)
-    ElMessage.success('Copied to clipboard')
+    ElMessage.success('已复制到剪贴板')
   }
 }
 
@@ -2465,7 +2472,7 @@ const formatAssertionValue = (value) => {
 
 const createCollection = async () => {
   if (!collectionForm.name.trim()) {
-    ElMessage.warning('Please enter a collection name')
+    ElMessage.warning('请输入集合名称')
     return
   }
 
@@ -2488,7 +2495,7 @@ const createCollection = async () => {
 
 const updateCollection = async () => {
   if (!editCollectionForm.name.trim()) {
-    ElMessage.warning('Please enter a collection name')
+    ElMessage.warning('请输入集合名称')
     return
   }
 
@@ -2608,7 +2615,7 @@ const exportRequest = () => {
 
     const curlCommand = RequestModelParser.toCurl(requestModel)
     navigator.clipboard.writeText(curlCommand)
-    ElMessage.success('Copied to clipboard')
+    ElMessage.success('已复制到剪贴板')
   } catch (error) {
     ElMessage.error('导出失败')
     console.error('导出失败:', error)
@@ -2681,7 +2688,7 @@ const generateCode = async (language) => {
 const copyGeneratedCode = () => {
   if (generatedCode.value) {
     navigator.clipboard.writeText(generatedCode.value)
-    ElMessage.success('Copied to clipboard')
+    ElMessage.success('已复制到剪贴板')
   }
 }
 
@@ -2698,7 +2705,7 @@ const toggleWebSocketConnection = async () => {
       websocketConnection.value = null
     }
     websocketConnectionStatus.value = 'disconnected'
-    ElMessage.success('WebSocket connection closed')
+    ElMessage.success('WebSocket 连接已关闭')
   } else {
     // 寤虹珛杩炴帴
     try {
@@ -2730,7 +2737,7 @@ const toggleWebSocketConnection = async () => {
         websocketConnection.value = null
         websocketMessages.value.push({
           type: 'info',
-          content: 'WebSocket connection closed',
+          content: 'WebSocket 连接已关闭',
           timestamp: new Date().toLocaleString()
         })
       }
@@ -2760,7 +2767,7 @@ const sendWebSocketMessage = () => {
   }
 
   if (websocketMessageType.value === 'binary' && !websocketBinaryFile.value) {
-    ElMessage.warning('Please select a binary file to send')
+    ElMessage.warning('请选择要发送的二进制文件')
     return
   }
 
@@ -2782,7 +2789,7 @@ const sendWebSocketMessage = () => {
       websocketMessageContent.value = ''
     }
   } catch (error) {
-    ElMessage.error('Failed to send message')
+    ElMessage.error('消息发送失败')
     console.error('发送消息失�?', error)
   }
 }
@@ -3108,7 +3115,7 @@ const loadVariableFunctions = async () => {
     }
   } catch (error) {
     console.error('加载变量函数失败:', error)
-    ElMessage.error('Failed to load variable functions, using local fallback')
+    ElMessage.error('加载变量函数失败，已使用本地备选方案')
     // 加载失败时使用本地变量分类数�?
     variableCategories.value = buildApiTestingLocalVariableCategories(t)
   } finally {

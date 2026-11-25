@@ -164,9 +164,24 @@ class ApiCollectionViewSet(viewsets.ModelViewSet):
         避免大集合同步执行阻塞请求线程。
         """
         from .tasks import run_api_collection_execution
-        from .models import TestSuite, TestSuiteRequest, TestExecution
+        from .models import TestSuite, TestExecution, TestSuiteRequest
 
         collection = self.get_object()
+
+        # 执行环境：显式 environment_id 优先；未传时先回退到本项目已激活的局部环境，
+        # 再回退到全局激活环境（scope=GLOBAL 且 project=None，对所有项目生效）。
+        # 2026-11-20：此前恒为 None；首版回退只查 project=... 又漏掉全局环境，
+        # 导致自签名/IP 证书环境（如 192.168.2.68:6088）必然 CERTIFICATE_VERIFY_FAILED。
+        environment_id = request.data.get('environment_id')
+        if not environment_id:
+            active_env = (Environment.objects
+                          .filter(project=collection.project, is_active=True)
+                          .order_by('sort_order', '-created_at').first())
+            if not active_env:
+                active_env = (Environment.objects
+                              .filter(scope='GLOBAL', project__isnull=True, is_active=True)
+                              .order_by('sort_order', '-created_at').first())
+            environment_id = active_env.id if active_env else None
 
         # 仅取 HTTP 接口（WebSocket 等无法用统一引擎执行）
         requests = collection.requests.filter(request_type='HTTP').order_by('id')
@@ -204,7 +219,7 @@ class ApiCollectionViewSet(viewsets.ModelViewSet):
         )
 
         # 异步执行：真实 HTTP + 生成 Allure 在 Celery worker 中跑
-        run_api_collection_execution.delay(execution.id, request.user.id)
+        run_api_collection_execution.delay(execution.id, request.user.id, environment_id)
 
         return Response({
             'execution_id': execution.id,

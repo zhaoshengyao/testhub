@@ -589,6 +589,8 @@ export default {
       local: 'Local Environment'
     },
     scopeHelp: 'Global environments apply to all projects, local environments only apply to the associated project',
+    verifySsl: 'Verify TLS Certificate',
+    verifySslHelp: 'Disable to skip HTTPS certificate validation (for self-signed / IP-cert test environments). Do not disable in production due to MITM risk',
     relatedProject: 'Related Project',
     selectRelatedProject: 'Select related project',
     environmentVariables: 'Environment Variables',

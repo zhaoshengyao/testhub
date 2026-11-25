@@ -992,11 +992,15 @@ class AIModelConfigViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def enable(self, request, pk=None):
-        """启用配置"""
+        """启用配置（同 role 互斥：其他配置自动禁用，保证「新配的立即生效」）。"""
         try:
             config = self.get_object()
-            config.is_active = True
-            config.save()
+            from django.db import transaction
+            with transaction.atomic():
+                AIModelConfig.objects.filter(role=config.role).exclude(pk=config.pk).update(
+                    is_active=False)
+                config.is_active = True
+                config.save(update_fields=['is_active', 'updated_at'])
             return Response({
                 'message': 'AI模型配置已启用',
                 'id': config.id,
@@ -1364,11 +1368,20 @@ def _extract_json_obj(text):
         return None
 
 
-async def _aextract_review_scores(task):
-    """独立非流式调用：从 review_feedback 抽取 5 维结构化评分。失败/缺失返回 None。"""
-    if not task.reviewer_model_config:
+async def _aextract_review_scores(task, config=None, feedback=None):
+    """独立非流式调用：从 review_feedback 抽取 5 维结构化评分。失败/缺失返回 None。
+
+    外键 reviewer_model_config 会触发 ORM 懒加载，async 上下文禁止同步 ORM。
+    优先由调用方在同步侧预读并传入 config/feedback；仅当直接调用（如单测）
+    未传时才用 sync_to_async 兜底读取。
+    """
+    if config is None:
+        config = await sync_to_async(lambda: task.reviewer_model_config)()
+    if not config:
         return None
-    feedback = (task.review_feedback or '').strip()
+    if feedback is None:
+        feedback = task.review_feedback or ''
+    feedback = feedback.strip()
     if not feedback:
         return None
 
@@ -1391,7 +1404,7 @@ async def _aextract_review_scores(task):
         {"role": "user", "content": prompt},
     ]
     try:
-        result = await AIModelService.call_openai_compatible_api(task.reviewer_model_config, messages)
+        result = await AIModelService.call_openai_compatible_api(config, messages)
         content = result['choices'][0]['message']['content']
         # M2: 容忍 LLM 在 JSON 前后附加说明文字，先剥离围栏、再提取首个 JSON 对象
         data = _extract_json_obj(content)
@@ -3116,11 +3129,17 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                 {'review_scores': None, 'message': '无评审报告，无法抽取评分'},
                 status=status.HTTP_200_OK
             )
+        # 同步上下文预读 ORM 字段，避免 async 内触发 SynchronousOnlyOperation
+        config = task.reviewer_model_config
+        feedback = task.review_feedback or ''
         scores = None
         loop = asyncio.new_event_loop()
         try:
             scores = loop.run_until_complete(
-                asyncio.wait_for(_aextract_review_scores(task), timeout=45)
+                asyncio.wait_for(
+                    _aextract_review_scores(task, config=config, feedback=feedback),
+                    timeout=45
+                )
             )
         except Exception as e:
             logger.warning(f"任务 {task.task_id} 按需抽取评分失败（已忽略）: {e}")

@@ -712,5 +712,12 @@ SIMPLEUI_ICON = {
     '需求文档': 'el-icon-document',
 }
 
+# ---------------------------------------------------------------------------
+# AI 页面内容回传上限（2026-11-23）
+# 仅用于「兜底路径」——即 AgentHistoryList 结构化抽取失败时 str(history) 的截断长度。
+# 主路径走 ai_agent.extract_structured_page_content 抽取的页面文本，不受此值影响。
+# 结构化抽取拿不到内容时 str(history) 是浏览器动作日志，业务价值低，故默认收紧到 12000。
+AI_PAGE_CONTENT_LIMIT = config('AI_PAGE_CONTENT_LIMIT', default=12000, cast=int)
+
 # 开发环境，暂时禁用迁移历史检查
 # SILENCED_SYSTEM_CHECKS = ['django.db.migrations.InconsistentMigrationHistory']

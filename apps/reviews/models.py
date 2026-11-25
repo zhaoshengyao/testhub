@@ -97,10 +97,12 @@ class ReviewTemplate(models.Model):
     name = models.CharField(max_length=200, verbose_name='模板名称')
     description = models.TextField(blank=True, verbose_name='模板描述')
     project = models.ManyToManyField(Project, related_name='review_templates', verbose_name='关联项目')
-    creator = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name='创建人')
+    # 系统内置模板不归属任何用户，creator 为空
+    creator = models.ForeignKey(User, on_delete=models.CASCADE, null=True, blank=True, verbose_name='创建人')
     checklist = models.JSONField(default=list, verbose_name='检查清单')  # 检查项列表
     default_reviewers = models.ManyToManyField(User, blank=True, related_name='template_reviews', verbose_name='默认评审人')
     is_active = models.BooleanField(default=True, verbose_name='是否启用')
+    is_builtin = models.BooleanField(default=False, verbose_name='系统内置')
     created_at = models.DateTimeField(default=timezone.now, verbose_name='创建时间')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
     

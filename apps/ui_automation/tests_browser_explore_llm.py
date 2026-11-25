@@ -1,8 +1,11 @@
-"""browser_explore._build_agent_llm 的 async 修复单测（纯 mock，不触网不连 DB）。
+"""browser_explore._build_agent_llm 的 async 修复 + 配置优先级单测（纯 mock）。
 
-回归背景：ai_explore 路径原本在 async event loop 中同步调用
-AIServiceConfig.objects...first()，触发 Django 的 SynchronousOnlyOperation。
-修复后 _build_agent_llm 改为 async，并用 sync_to_async 包裹该查询。
+回归背景：
+- ai_explore 原本在 async event loop 中同步查库，触发 SynchronousOnlyOperation；
+  修复后 _build_agent_llm 为 async，用 sync_to_async 包裹同步解析函数。
+- P0-3：探索侧与 nl_to_plan 共用 _resolve_explore_llm_config_sync，
+  优先级改为 AIModelConfig(browser_use_text) 优先、AIServiceConfig 回退，
+  保证「规划模型 = 执行模型」。
 """
 import asyncio
 from unittest.mock import patch, MagicMock
@@ -20,79 +23,74 @@ class BuildAgentLLMTests(SimpleTestCase):
         cfg.base_url = base
         return cfg
 
-    def test_async_returns_chatopenai(self):
-        """await _build_agent_llm() 应通过 sync_to_async 查到配置并构造 ChatOpenAI。"""
+    def test_async_returns_chatopenai_primary(self):
+        """browser_use_text 可用时构造 ChatOpenAI，且查询条件正确。"""
         cfg = self._mock_cfg()
         chat = MagicMock()
-        with patch('apps.api_testing.models.AIServiceConfig') as MockCfg, \
+        with patch('apps.requirement_analysis.models.AIModelConfig') as MockModel, \
+                patch('apps.api_testing.models.AIServiceConfig') as MockCfg, \
                 patch('browser_use.llm.ChatOpenAI', chat):
-            MockCfg.objects.filter.return_value.order_by.return_value.first.return_value = cfg
-            result = asyncio.run(_build_agent_llm())
+            MockModel.objects.filter.return_value.order_by.return_value.first.return_value = cfg
+            result = asyncio.run(_build_agent_llm(resilient=False))
 
         self.assertIs(result, chat.return_value)
         chat.assert_called_once_with(
             model='m', api_key='k', base_url='http://x', temperature=0.2,
         )
-        # 确认查询条件正确
-        MockCfg.objects.filter.assert_called_once_with(
-            is_active=True, role__in=('explore', 'description'),
-        )
+        MockModel.objects.filter.assert_called_once_with(is_active=True, role='browser_use_text')
+        MockCfg.objects.filter.assert_not_called()
 
     def test_no_config_raises_browseruse_unavailable(self):
-        """配置缺失/无 key 时应抛 BrowserUseUnavailable，而非静默返回。"""
-        with patch('apps.api_testing.models.AIServiceConfig') as MockCfg:
-            MockCfg.objects.filter.return_value.order_by.return_value.first.return_value = None
-            with self.assertRaises(BrowserUseUnavailable):
-                asyncio.run(_build_agent_llm())
-
-    def test_config_without_key_raises(self):
-        """有配置但 api_key 为空时也应抛 BrowserUseUnavailable。"""
-        cfg = self._mock_cfg(api_key='')
+        """两套都无配置时抛 BrowserUseUnavailable，而非静默返回。"""
         with patch('apps.api_testing.models.AIServiceConfig') as MockCfg, \
                 patch('apps.requirement_analysis.models.AIModelConfig') as MockModel:
-            MockCfg.objects.filter.return_value.order_by.return_value.first.return_value = cfg
             MockModel.objects.filter.return_value.order_by.return_value.first.return_value = None
+            MockCfg.objects.filter.return_value.order_by.return_value.first.return_value = None
             with self.assertRaises(BrowserUseUnavailable):
                 asyncio.run(_build_agent_llm())
 
-    # ── 回退到 AI 配置中心（2026-10-14 事故修复） ──
-    # 项目里两套 AI 配置并存，而 AIServiceConfig.ROLE_CHOICES 根本没有 'explore'。
-    # 用户在 AI 配置中心配了 browser_use_text，若这里只认第一套，就会报
-    # 「缺少可用配置」——明明配过 AI 却跑不起来。
-
-    def test_falls_back_to_aimodelconfig_when_service_config_missing(self):
+    def test_config_without_key_falls_through(self):
+        """browser_use_text 有记录但 api_key 为空 → 回退到 AIServiceConfig。"""
+        empty = self._mock_cfg(api_key='')
+        fb = self._mock_cfg(api_key='fb', model='fb-model', base='http://fb/v1')
         chat = MagicMock()
-        fb = self._mock_cfg(api_key='fb-key', model='fb-model', base='http://fb/v1')
-        with patch('apps.api_testing.models.AIServiceConfig') as MockCfg, \
-                patch('apps.requirement_analysis.models.AIModelConfig') as MockModel, \
+        with patch('apps.requirement_analysis.models.AIModelConfig') as MockModel, \
+                patch('apps.api_testing.models.AIServiceConfig') as MockCfg, \
                 patch('browser_use.llm.ChatOpenAI', chat):
-            MockCfg.objects.filter.return_value.order_by.return_value.first.return_value = None
-            MockModel.objects.filter.return_value.order_by.return_value.first.return_value = fb
-            result = asyncio.run(_build_agent_llm())
+            MockModel.objects.filter.return_value.order_by.return_value.first.return_value = empty
+            MockCfg.objects.filter.return_value.order_by.return_value.first.return_value = fb
+            result = asyncio.run(_build_agent_llm(resilient=False))
 
         self.assertIs(result, chat.return_value)
         chat.assert_called_once_with(
-            model='fb-model', api_key='fb-key', base_url='http://fb/v1', temperature=0.2,
+            model='fb-model', api_key='fb', base_url='http://fb/v1', temperature=0.2,
         )
-        MockModel.objects.filter.assert_called_once_with(is_active=True, role='browser_use_text')
 
-    def test_service_config_takes_priority_over_fallback(self):
-        """第一套可用时不查第二套（避免配置来源漂移）。"""
+    def test_service_config_fallback_when_model_config_missing(self):
+        """AIModelConfig 无记录时回退到 AIServiceConfig(explore/description)。"""
         chat = MagicMock()
-        cfg = self._mock_cfg(api_key='k')
-        with patch('apps.api_testing.models.AIServiceConfig') as MockCfg, \
-                patch('apps.requirement_analysis.models.AIModelConfig') as MockModel, \
+        cfg = self._mock_cfg(api_key='svc-key', model='svc-model', base='http://svc/v1')
+        with patch('apps.requirement_analysis.models.AIModelConfig') as MockModel, \
+                patch('apps.api_testing.models.AIServiceConfig') as MockCfg, \
                 patch('browser_use.llm.ChatOpenAI', chat):
+            MockModel.objects.filter.return_value.order_by.return_value.first.return_value = None
             MockCfg.objects.filter.return_value.order_by.return_value.first.return_value = cfg
-            asyncio.run(_build_agent_llm())
-            MockModel.objects.filter.assert_not_called()
+            result = asyncio.run(_build_agent_llm(resilient=False))
+
+        self.assertIs(result, chat.return_value)
+        chat.assert_called_once_with(
+            model='svc-model', api_key='svc-key', base_url='http://svc/v1', temperature=0.2,
+        )
+        MockCfg.objects.filter.assert_called_once_with(
+            is_active=True, role__in=('explore', 'description'),
+        )
 
     def test_error_message_mentions_both_config_sources(self):
         """报错必须说清两套配置都查过，否则用户不知道该去哪儿配。"""
         with patch('apps.api_testing.models.AIServiceConfig') as MockCfg, \
                 patch('apps.requirement_analysis.models.AIModelConfig') as MockModel:
-            MockCfg.objects.filter.return_value.order_by.return_value.first.return_value = None
             MockModel.objects.filter.return_value.order_by.return_value.first.return_value = None
+            MockCfg.objects.filter.return_value.order_by.return_value.first.return_value = None
             with self.assertRaises(BrowserUseUnavailable) as ctx:
                 asyncio.run(_build_agent_llm())
         msg = str(ctx.exception)

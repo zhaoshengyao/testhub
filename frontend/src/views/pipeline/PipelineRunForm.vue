@@ -62,6 +62,9 @@
       prop="target_url"
     >
       <el-input v-model="form.target_url" :placeholder="$t('pipeline.targetUrlPlaceholder')" />
+      <div style="color: #909399; font-size: 12px; line-height: 1.5; margin-top: 4px">
+        {{ $t('pipeline.targetUrlTip') }}
+      </div>
     </el-form-item>
     <el-form-item :label="$t('pipeline.aiInstruction')">
       <el-input

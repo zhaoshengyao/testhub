@@ -218,7 +218,7 @@ class PipelineRunCreateSerializer(serializers.Serializer):
     source = serializers.ChoiceField(
         choices=['text', 'ai_recognition'],
         default='text',
-        help_text='需求来源：text(文本需求) / ai_recognition(原型识别)',
+        help_text='需求来源：text(文本需求) / ai_recognition(页面识别：原型或测试地址)',
     )
     requirement_text = serializers.CharField(
         required=False, allow_blank=True,
@@ -226,7 +226,7 @@ class PipelineRunCreateSerializer(serializers.Serializer):
     )
     target_url = serializers.CharField(
         required=False, allow_blank=True,
-        help_text='原型/项目 URL（source=ai_recognition 时必填）',
+        help_text='页面 URL（source=ai_recognition 时必填）：原型页面或测试环境地址',
     )
     ai_instruction = serializers.CharField(
         required=False, allow_blank=True, default='',
@@ -269,7 +269,7 @@ class PipelineRunCreateSerializer(serializers.Serializer):
         if source == 'text' and not data.get('requirement_text'):
             raise serializers.ValidationError('文本需求模式下 requirement_text 不能为空')
         if source == 'ai_recognition' and not data.get('target_url'):
-            raise serializers.ValidationError('原型识别模式下 target_url 不能为空')
+            raise serializers.ValidationError('页面识别模式下 target_url 不能为空')
 
         # 接口扫描配置校验（P2-5：存在性 + 可见性）
         api_scan = data.get('api_scan') or {}

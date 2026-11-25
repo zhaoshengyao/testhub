@@ -27,30 +27,66 @@ def run_pipeline_phase1(self, pipeline_run_id):
     connection.close()
 
     from .models import PipelineRun
+    # 陈旧任务收口（P1-8）：run 已被删除时按 no-op 处理，不再打 7 次
+    # DoesNotExist ERROR，也不触发 Celery 重试噪音。
+    if not PipelineRun.objects.filter(id=pipeline_run_id).exists():
+        logger.warning(f'PipelineRun {pipeline_run_id} 已不存在，任务按 no-op 结束')
+        return
+
+    from django.utils import timezone
+    from .services import PipelineCancelled
 
     try:
         from .services import run_phase1
         run_phase1(str(pipeline_run_id))
+    except PipelineCancelled as exc:
+        # 用户强制终止：记录终止状态，不再标记为普通失败、不重抛。
+        logger.info(f'Pipeline Phase 1 已被用户终止: {exc}')
+        run = PipelineRun.objects.filter(id=pipeline_run_id).first()
+        if run:
+            arts = run.artifacts or {}
+            arts.pop('cancel_requested', None)
+            run.artifacts = arts
+            run.status = 'failed'
+            run.current_stage = '已终止'
+            run.error_message = str(exc)[:2000]
+            run.completed_at = timezone.now()
+            try:
+                from .services import append_stage_log
+                append_stage_log(run, '流水线已被用户终止', 'warning')
+            except Exception:
+                pass
+            run.save()
+        return
     except Exception as exc:
         logger.error(f'Pipeline Phase 1 失败: {exc}')
         try:
-            run = PipelineRun.objects.get(id=pipeline_run_id)
-            # 记录失败时的阶段 key（供前端步骤条定位错误步骤）。
-            # 此时 run.status 仍是最后一个执行中的阶段 key（如 'api_analyzing'），
-            # 先存档再覆盖为 failed；若 services 已显式标记 failed_stage 则保留。
+            # 条件更新：只有仍处于「运行中」状态的 run 才被标 failed。
+            # 若用户已 retry（status=created/queued）或已终态，旧任务异常延迟
+            # 到达时不再覆盖新状态、不写错误的 failed_stage。
+            run = PipelineRun.objects.filter(
+                id=pipeline_run_id,
+                status__in=('analyzing', 'writing_cases', 'browser_exploring',
+                            'generating_ui_cases', 'api_analyzing', 'reviewing'),
+            ).first()
+            if run is None:
+                logger.warning(
+                    f'PipelineRun {pipeline_run_id} 状态已变更，跳过失败兜底（避免覆盖新状态）')
+                return
+            # 记录失败时的阶段 key（供前端步骤条定位错误步骤）
             arts = run.artifacts or {}
-            if not arts.get('failed_stage') and run.status != 'failed':
+            if not arts.get('failed_stage'):
                 arts['failed_stage'] = run.status
                 run.artifacts = arts
             run.status = 'failed'
             run.error_message = str(exc)[:2000]
-            # 失败也写入时间线，便于用户在详情页看到卡在哪一步
+            run.completed_at = timezone.now()
             try:
                 from .services import append_stage_log
                 append_stage_log(run, f'流水线失败：{str(exc)[:300]}', 'error')
             except Exception:
                 pass
             run.save()
-        except PipelineRun.DoesNotExist:
-            logger.error(f'PipelineRun {pipeline_run_id} 不存在，无法记录失败状态')
+        except Exception as inner:
+            logger.error(f'记录 PipelineRun {pipeline_run_id} 失败状态时出错: {inner}')
         raise

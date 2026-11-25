@@ -177,7 +177,9 @@
                 style="width: 100%"
               >
                 <el-table-column prop="target" :label="tr('apiTesting.history.targetVariable', 'Target')" min-width="140" />
-                <el-table-column prop="type" :label="tr('apiTesting.history.extractorType', 'Type')" width="120" />
+                <el-table-column prop="type" :label="t('apiTesting.interface.extractorType')" width="120">
+                  <template #default="{ row }">{{ getExtractorTypeText(row.type) }}</template>
+                </el-table-column>
                 <el-table-column prop="expression" :label="tr('apiTesting.history.expression', 'Expression')" min-width="180" />
                 <el-table-column :label="tr('apiTesting.history.result', 'Result')" width="120">
                   <template #default="{ row }">
@@ -240,6 +242,16 @@ const selectedIds = ref([])
 const tr = (key, fallback) => {
   const value = t(key)
   return value === key ? fallback : value
+}
+
+const getExtractorTypeText = (type) => {
+  const map = {
+    json_path: t('apiTesting.interface.extractorTypes.jsonPath'),
+    header: t('apiTesting.interface.extractorTypes.header'),
+    status_code: t('apiTesting.interface.extractorTypes.statusCode'),
+    regex: t('apiTesting.interface.extractorTypes.regex')
+  }
+  return map[type] || type || '-'
 }
 
 const currentHistory = computed(() => {

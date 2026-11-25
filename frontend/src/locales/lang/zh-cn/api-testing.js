@@ -330,8 +330,8 @@ export default {
     clear: '清除',
     // 响应
     response: '响应',
-    responseBody: 'Body',
-    responseHeaders: 'Headers',
+    responseBody: '响应体',
+    responseHeaders: '响应头',
     assertionResults: '断言结果',
     // 右键菜单
     contextMenu: {
@@ -400,8 +400,8 @@ export default {
       regex: '正则'
     },
     extractorSources: {
-      bodyJson: 'Body JSON',
-      bodyText: 'Body 文本',
+      bodyJson: '响应 JSON',
+      bodyText: '响应文本',
       header: '响应头',
       statusCode: '状态码'
     },
@@ -591,6 +591,8 @@ export default {
       local: '局部环境变量'
     },
     scopeHelp: '全局环境变量对所有项目生效，局部环境变量仅对关联项目生效',
+    verifySsl: '校验 TLS 证书',
+    verifySslHelp: '关闭后跳过 HTTPS 证书校验（适用于自签名/IP 证书的测试环境）；生产环境请勿关闭，存在中间人攻击风险',
     relatedProject: '关联项目',
     selectRelatedProject: '请选择关联项目',
     environmentVariables: '环境变量',
@@ -776,10 +778,10 @@ export default {
   // 组件
   component: {
     keyValueEditor: {
-      key: 'Key',
-      value: 'Value',
-      description: '描述',
-      addRow: '添加行',
+    key: '键',
+    value: '值',
+    description: '描述',
+    addRow: '添加行',
       selectFile: '选择文件',
       referDataFactory: '引用数据工厂',
       insertDynamicVariable: '插入动态变量',

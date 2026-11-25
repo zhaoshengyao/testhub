@@ -11,7 +11,7 @@
           <div class="feature-icon bg-blue">
             <el-icon><DataAnalysis /></el-icon>
           </div>
-          <div class="feature-title">Dashboard</div>
+          <div class="feature-title">数据概览</div>
           <div class="feature-desc">查看统计数据和执行概览</div>
         </el-card>
         

@@ -62,15 +62,15 @@
                                         size="small"
                                     />
                                     <el-select v-model="item.scope" placeholder="作用域" size="small">
-                                        <el-option label="local" value="local" />
-                                        <el-option label="global" value="global" />
+                                        <el-option label="局部" value="local" />
+                                        <el-option label="全局" value="global" />
                                     </el-select>
                                     <el-select v-model="item.type" placeholder="类型" size="small">
-                                        <el-option label="string" value="string" />
-                                        <el-option label="number" value="number" />
-                                        <el-option label="boolean" value="boolean" />
-                                        <el-option label="array" value="array" />
-                                        <el-option label="object" value="object" />
+                                        <el-option label="字符串" value="string" />
+                                        <el-option label="数字" value="number" />
+                                        <el-option label="布尔值" value="boolean" />
+                                        <el-option label="数组" value="array" />
+                                        <el-option label="对象" value="object" />
                                     </el-select>
                                     <el-input
                                         v-model.trim="item.value"

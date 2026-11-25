@@ -23,17 +23,22 @@ MASKED_KEYS = {
 
 
 class ExecutionContext:
-    def __init__(self, env=None, runtime=None, step=None, var=None):
+    def __init__(self, env=None, runtime=None, step=None, var=None, verify_ssl=True):
         self.env = self._normalize_mapping(env or {})
         self.runtime = self._normalize_mapping(runtime or {})
         self.step = self._normalize_mapping(step or {})
         self.var = self._normalize_mapping(var or {})
+        # TLS 校验开关：默认 True（安全默认）。from_environment 会读取环境的
+        # verify_ssl；其他构造点（shim/临时 ctx）保持默认校验。
+        self.verify_ssl = verify_ssl
 
     @classmethod
     def from_environment(cls, environment, project_id=None):
         variables = environment.variables if environment and environment.variables else {}
         global_vars = cls._load_global_variables(project_id)
-        return cls(env=variables, var=global_vars)
+        # ProjectEnvironmentShim 等适配器不带 verify_ssl，用 getattr 兜底为 True。
+        verify_ssl = getattr(environment, 'verify_ssl', True) if environment else True
+        return cls(env=variables, var=global_vars, verify_ssl=verify_ssl)
 
     @classmethod
     def _load_global_variables(cls, project_id=None):
@@ -414,7 +419,8 @@ class ApiExecutionEngine:
             'headers': headers,
             'params': params,
             'timeout': 30,
-            'verify': True,
+            # 由环境的 verify_ssl 决定（自签名测试环境可显式关闭）；默认 True。
+            'verify': context.verify_ssl,
             'allow_redirects': True,
         })
 

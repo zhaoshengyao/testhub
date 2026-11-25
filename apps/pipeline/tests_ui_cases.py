@@ -533,6 +533,55 @@ class GenerateUiCasesTests(TestCase):
                     snaps, self.project, self.user, self.writer_model,
                 )
 
+    def test_empty_output_error_points_to_snapshot_not_model(self):
+        """模型 200 但输出 []：报错须指向快照质量，不得甩锅 writer 配置。"""
+        from apps.pipeline.services import _generate_ui_cases_from_snapshots
+        snaps = [{
+            'url': 'http://x/index', 'title': '首页',
+            'elements': [{
+                'tag': 'button', 'text': '新增', 'index': 1,
+                'locator': {'strategy': 'css', 'value': 'button:has-text("新增")',
+                            'backups': []},
+            }],
+        }]
+        with patch(
+            'apps.requirement_analysis.models.AIModelService.call_openai_compatible_api',
+            new=AsyncMock(return_value=self._fake_llm([])),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                _generate_ui_cases_from_snapshots(
+                    snaps, self.project, self.user, self.writer_model,
+                )
+        msg = str(ctx.exception)
+        self.assertIn('调用成功', msg)
+        self.assertIn('返回 0 条用例', msg)
+        self.assertIn('page_snapshots', msg)
+        self.assertNotIn('检查 writer 模型可用性/配置', msg)
+
+    def test_all_calls_failed_error_keeps_model_diagnosis(self):
+        """所有页面调用均抛异常：仍应提示检查 writer 模型，并带根因。"""
+        from apps.pipeline.services import _generate_ui_cases_from_snapshots
+        snaps = [{
+            'url': 'http://x/index', 'title': '首页',
+            'elements': [{
+                'tag': 'button', 'text': '新增', 'index': 1,
+                'locator': {'strategy': 'css', 'value': 'button:has-text("新增")',
+                            'backups': []},
+            }],
+        }]
+        with patch(
+            'apps.requirement_analysis.models.AIModelService.call_openai_compatible_api',
+            new=AsyncMock(side_effect=Exception('连接超时')),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                _generate_ui_cases_from_snapshots(
+                    snaps, self.project, self.user, self.writer_model,
+                )
+        msg = str(ctx.exception)
+        self.assertIn('调用均失败', msg)
+        self.assertIn('连接超时', msg)
+        self.assertIn('检查 writer 模型可用性/配置', msg)
+
     def test_rate_limited_page_logged_to_run(self):
         """某页因智谱限流(429)跳过时，应在 run.stage_logs 留下可排查提示。"""
         from unittest.mock import MagicMock
@@ -597,15 +646,19 @@ class ClearPipelineArtifactsElementTests(TestCase):
         )
         return tc
 
-    def test_clear_removes_orphan_elements_only(self):
-        """步骤删除后，本轮元素成孤儿才删；仍被其他用例引用的元素保留。"""
+    def test_clear_removes_only_artifact_recorded_elements(self):
+        """严格按 artifacts 记录的 ID 删元素（用户铁律：不捞现存记录再决定删什么）。
+
+        元素由 _ensure_element 按 (project, page, name) get_or_create，删除后可自动重建。
+        """
         from apps.pipeline.services import clear_pipeline_artifacts
         from apps.ui_automation.models import Element, TestCase as UiTestCase
 
         el_a = self._make_element('A')
         el_b = self._make_element('B')
-        tc_x = self._make_case_with_step(el_a)   # 本轮用例 → 步骤删除后 el_a 成孤儿
-        tc_y = self._make_case_with_step(el_b)   # 其他用例 → el_b 仍被引用，不应删
+        el_c = self._make_element('C')  # 不在 artifacts 中 → 绝不能删
+        tc_x = self._make_case_with_step(el_a)
+        tc_y = self._make_case_with_step(el_b)
 
         artifacts = {
             'ui_case_ids': [tc_x.id],
@@ -613,8 +666,10 @@ class ClearPipelineArtifactsElementTests(TestCase):
         }
         clear_pipeline_artifacts(artifacts)
 
-        self.assertFalse(Element.objects.filter(id=el_a.id).exists())  # 孤儿已删
-        self.assertTrue(Element.objects.filter(id=el_b.id).exists())   # 仍被引用，保留
+        # 只删 artifacts 记录的 ID；未记录的 el_c 保留
+        self.assertFalse(Element.objects.filter(id=el_a.id).exists())
+        self.assertFalse(Element.objects.filter(id=el_b.id).exists())
+        self.assertTrue(Element.objects.filter(id=el_c.id).exists())
         self.assertFalse(UiTestCase.objects.filter(id=tc_x.id).exists())
         self.assertTrue(UiTestCase.objects.filter(id=tc_y.id).exists())
 

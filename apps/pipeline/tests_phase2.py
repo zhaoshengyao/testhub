@@ -6,7 +6,7 @@
 - 探索失败不降级（fail-hard）：run.status='failed' + artifacts.failed_stage 记录
 - 凭据 runtime 透传、不落库
 - 幂等（重入 skip_existing 不重复建 ApiRequest）
-- AI 分析失败不阻断主流程
+- AI 分析失败 fail-hard（用户铁律：失败不降级，整条流水线判 failed）
 - serializer 对 api_project_id 的存在性 + 可见性校验
 """
 
@@ -20,6 +20,10 @@ from rest_framework import status
 
 User = get_user_model()
 
+# run_phase1 把 analyze_api_requests 的返回值当契约读（failed/skipped 即整条失败），
+# mock 必须返回真实结构的 dict，否则裸 MagicMock 会被误判成「分析失败」。
+ANALYZE_OK = {'analyzed': 0, 'failed': False, 'skipped': False, 'reason': '', 'usage': None}
+
 
 @override_settings(IS_TESTING=True)
 class Phase2ApiScanTests(TestCase):
@@ -31,9 +35,11 @@ class Phase2ApiScanTests(TestCase):
             name='目标接口项目', project_type='HTTP', status='active', owner=self.user)
         # writer 配置（Phase 1 前置条件）
         from apps.requirement_analysis.models import AIModelConfig, PromptConfig
+        # api_key 必填：Stage 0 前置检查会用 _resolve_api_analysis_config() 校验
+        # 接口分析阶段是否有可用模型（无 key 视为不可用 → 启动即失败）。
         AIModelConfig.objects.create(name='W', model_type='deepseek', role='writer',
                                       base_url='https://x', model_name='m', is_active=True,
-                                      created_by=self.user)
+                                      api_key='test-key', created_by=self.user)
         PromptConfig.objects.create(name='WP', prompt_type='writer', content='p',
                                      is_active=True, created_by=self.user)
         # 预置用例，跳过真实生成/采纳（走幂等分支）
@@ -94,17 +100,21 @@ class Phase2ApiScanTests(TestCase):
             'login_detected': True, 'login_success': True,
             'auth_headers': [], 'request_count': 2, 'storage_state': {},
             'page_snapshots': [
-                {'url': 'https://api.example.com/login', 'title': '登录'},
-                {'url': 'https://api.example.com/users', 'title': '用户列表'},
+                {'url': 'https://api.example.com/login', 'title': '登录',
+                 'elements': [{'tag': 'input', 'placeholder': '用户名', 'name': 'u', 'type': 'text'},
+                              {'tag': 'button', 'text': '登录'}]},
+                {'url': 'https://api.example.com/users', 'title': '用户列表',
+                 'elements': [{'tag': 'button', 'text': '新增'},
+                              {'tag': 'input', 'placeholder': '搜索', 'name': 'q', 'type': 'text'}]},
             ],
             'error': None,
         }
 
-    @patch('apps.api_testing.services.analyze_api_requests')
+    @patch('apps.api_testing.services.analyze_api_requests', return_value=ANALYZE_OK)
     @patch('apps.ui_automation.site_explorer.explore_site_sync')
     @patch('apps.pipeline.services._run_generation')
     def test_run_phase1_api_scan(self, mock_gen, mock_explore, mock_analyze):
-        def _fake_gen(task, usage_holder=None):
+        def _fake_gen(task, usage_holder=None, credentials=None):
             task.status = 'completed'
             task.final_test_cases = '场景：登录'
             task.save()
@@ -127,11 +137,11 @@ class Phase2ApiScanTests(TestCase):
             ApiRequest.objects.filter(
                 collection_id=result.artifacts['api_collection_id']).count(), 2)
 
-    @patch('apps.api_testing.services.analyze_api_requests')
+    @patch('apps.api_testing.services.analyze_api_requests', return_value=ANALYZE_OK)
     @patch('apps.ui_automation.site_explorer.explore_site_sync')
     @patch('apps.pipeline.services._run_generation')
     def test_idempotent_skip_existing(self, mock_gen, mock_explore, mock_analyze):
-        def _fake_gen(task, usage_holder=None):
+        def _fake_gen(task, usage_holder=None, credentials=None):
             task.status = 'completed'
             task.final_test_cases = '场景：登录'
             task.save()
@@ -151,22 +161,59 @@ class Phase2ApiScanTests(TestCase):
         run_phase1(str(run.id))  # 第二次：skip_existing 不重复建
         self.assertEqual(ApiRequest.objects.count(), count_after_first)
 
-    @patch('apps.api_testing.services.analyze_api_requests')
+    @patch('apps.api_testing.services.analyze_api_requests', return_value=ANALYZE_OK)
     @patch('apps.ui_automation.site_explorer.explore_site_sync')
     @patch('apps.pipeline.services._run_generation')
-    def test_analyze_failure_not_block(self, mock_gen, mock_explore, mock_analyze):
-        def _fake_gen(task, usage_holder=None):
+    def test_analyze_failure_fails_hard(self, mock_gen, mock_explore, mock_analyze):
+        """AI 接口分析失败 → 整条流水线 failed（失败不降级铁律）。"""
+        def _fake_gen(task, usage_holder=None, credentials=None):
             task.status = 'completed'
             task.final_test_cases = 'x'
             task.save()
         mock_gen.side_effect = _fake_gen
         mock_explore.return_value = self._fake_har()
-        mock_analyze.return_value = {'analyzed': 0, 'failed': True}
+        mock_analyze.return_value = {
+            'analyzed': 0, 'failed': True, 'skipped': False,
+            'reason': 'LLM 调用失败（测试注入）',
+        }
 
         run = self._make_run()
+        # 预置 ui_case_ids 跳过 Stage 3.5（该阶段需真实 writer LLM，隔离 Stage 4 验证）
+        run.artifacts['ui_case_ids'] = [999999]
+        run.save()
         from apps.pipeline.services import run_phase1
-        result = run_phase1(str(run.id))  # analyze 失败（返回 failed）不应阻断
-        self.assertEqual(result.status, 'completed')
+        with self.assertRaises(RuntimeError):
+            run_phase1(str(run.id))
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertEqual(run.artifacts.get('failed_stage'), 'api_analyzing')
+
+    @patch('apps.api_testing.services.analyze_api_requests', return_value=ANALYZE_OK)
+    @patch('apps.ui_automation.site_explorer.explore_site_sync')
+    @patch('apps.pipeline.services._run_generation')
+    def test_analyze_skipped_fails_hard(self, mock_gen, mock_explore, mock_analyze):
+        """配置缺失导致分析未执行 → 同样 fail-hard，不静默 completed。"""
+        def _fake_gen(task, usage_holder=None, credentials=None):
+            task.status = 'completed'
+            task.final_test_cases = 'x'
+            task.save()
+        mock_gen.side_effect = _fake_gen
+        mock_explore.return_value = self._fake_har()
+        mock_analyze.return_value = {
+            'analyzed': 0, 'failed': False, 'skipped': True,
+            'reason': '无可用配置',
+        }
+
+        run = self._make_run()
+        # 预置 ui_case_ids 跳过 Stage 3.5（该阶段需真实 writer LLM，隔离 Stage 4 验证）
+        run.artifacts['ui_case_ids'] = [999999]
+        run.save()
+        from apps.pipeline.services import run_phase1
+        with self.assertRaises(RuntimeError):
+            run_phase1(str(run.id))
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertEqual(run.artifacts.get('failed_stage'), 'api_analyzing')
 
     def test_credentials_decrypted_from_encrypted_input_config(self):
         """生产路径：凭据仅以加密态落库，run_phase1 不带 api_credentials 入参，
@@ -185,7 +232,8 @@ class Phase2ApiScanTests(TestCase):
 
         captured = {}
 
-        def _fake_gen(task, usage_holder=None):
+        def _fake_gen(task, usage_holder=None, credentials=None):
+            captured['stage1_credentials'] = credentials
             task.status = 'completed'
             task.final_test_cases = '场景：登录'
             task.save()
@@ -195,7 +243,8 @@ class Phase2ApiScanTests(TestCase):
             captured['password'] = password
             return self._fake_har()
 
-        with patch('apps.api_testing.services.analyze_api_requests'), \
+        with patch('apps.api_testing.services.analyze_api_requests',
+                   return_value=ANALYZE_OK), \
                 patch('apps.ui_automation.site_explorer.explore_site_sync',
                       side_effect=_manual), \
                 patch('apps.pipeline.services._run_generation') as mock_gen:
@@ -205,12 +254,52 @@ class Phase2ApiScanTests(TestCase):
         self.assertEqual(result.status, 'completed')
         self.assertEqual(captured.get('account'), 'u2')
         self.assertEqual(captured.get('password'), 'p2')
+        # 2026-11-23：text 模式Stage1无需访问页面，凭据不注入（仅 ai_recognition 需要）
+        self.assertEqual(captured.get('stage1_credentials'), {})
 
-    @patch('apps.api_testing.services.analyze_api_requests')
+    def test_stage1_credentials_injected_for_ai_recognition(self):
+        """页面识别模式：落库密文解密后必须经 _run_generation 传给 Stage1 的 agent。"""
+        from apps.pipeline.services import run_phase1
+        from unittest.mock import patch
+        from apps.api_testing.crypto import VariableCrypto
+        import json as _json
+
+        run = self._make_run()
+        run.source = 'ai_recognition'
+        run.input_config['source'] = 'ai_recognition'
+        run.input_config['api_scan']['credentials_enc'] = VariableCrypto().encrypt(
+            _json.dumps({'account': 'fin_user', 'password': 'fin_pwd'}, ensure_ascii=False)
+        )
+        run.save()
+
+        captured = {}
+
+        def _fake_gen(task, usage_holder=None, credentials=None):
+            captured['stage1_credentials'] = credentials
+            task.status = 'completed'
+            task.final_test_cases = '场景：登录后查看台账'
+            task.save()
+
+        def _manual(target, account, password, config, storage_state=None):
+            return self._fake_har()
+
+        with patch('apps.api_testing.services.analyze_api_requests',
+                   return_value=ANALYZE_OK), \
+                patch('apps.ui_automation.site_explorer.explore_site_sync',
+                      side_effect=_manual), \
+                patch('apps.pipeline.services._run_generation') as mock_gen:
+            mock_gen.side_effect = _fake_gen
+            result = run_phase1(str(run.id))
+
+        self.assertEqual(result.status, 'completed')
+        self.assertEqual(captured.get('stage1_credentials'),
+                         {'account': 'fin_user', 'password': 'fin_pwd'})
+
+    @patch('apps.api_testing.services.analyze_api_requests', return_value=ANALYZE_OK)
     @patch('apps.pipeline.services._run_generation')
     def test_run_phase1_api_scan_swagger_strategy(self, mock_gen, mock_analyze):
         """Swagger/OpenAPI 抓取策略：fetch 规范 → SwaggerImporter 入库 → AI 分析。"""
-        def _fake_gen(task, usage_holder=None):
+        def _fake_gen(task, usage_holder=None, credentials=None):
             task.status = 'completed'
             task.final_test_cases = 'x'
             task.save()
@@ -253,7 +342,7 @@ class Phase2ApiScanTests(TestCase):
     @patch('apps.pipeline.services._run_generation')
     def test_run_phase1_api_scan_swagger_ssrf_fails_hard(self, mock_gen):
         """swagger_url 使用危险协议时，SSRF 防护直接失败（不降级、不产用例）。"""
-        def _fake_gen(task, usage_holder=None):
+        def _fake_gen(task, usage_holder=None, credentials=None):
             task.status = 'completed'
             task.final_test_cases = 'x'
             task.save()
@@ -285,7 +374,7 @@ class Phase2ApiScanTests(TestCase):
     def test_explore_failure_fails_run_no_degradation(self, mock_gen, mock_explore):
         """浏览器探索失败 → run 失败不降级：status='failed'、failed_stage 记录、
         不创建接口、不执行自动评审（用户铁律：宁愿不生产用例都不要降级）。"""
-        def _fake_gen(task, usage_holder=None):
+        def _fake_gen(task, usage_holder=None, credentials=None):
             task.status = 'completed'
             task.final_test_cases = '场景：登录'
             task.save()
@@ -312,12 +401,12 @@ class Phase2ApiScanTests(TestCase):
         err_logs = [l for l in (run.stage_logs or []) if l.get('level') == 'error']
         self.assertTrue(any('浏览器探索失败' in l['msg'] for l in err_logs))
 
-    @patch('apps.api_testing.services.analyze_api_requests')
+    @patch('apps.api_testing.services.analyze_api_requests', return_value=ANALYZE_OK)
     @patch('apps.ui_automation.site_explorer.explore_site_sync')
     @patch('apps.pipeline.services._run_generation')
     def test_login_selectors_passed_to_explorer(self, mock_gen, mock_explore, mock_analyze):
         """前端三组登录 CSS 选择器应注入 explore_config['login_selectors'] 透传给引擎。"""
-        def _fake_gen(task, usage_holder=None):
+        def _fake_gen(task, usage_holder=None, credentials=None):
             task.status = 'completed'
             task.final_test_cases = 'x'
             task.save()
@@ -345,12 +434,12 @@ class Phase2ApiScanTests(TestCase):
             'submit_sel': 'button.login-btn',
         })
 
-    @patch('apps.api_testing.services.analyze_api_requests')
+    @patch('apps.api_testing.services.analyze_api_requests', return_value=ANALYZE_OK)
     @patch('apps.ui_automation.site_explorer.explore_site_sync')
     @patch('apps.pipeline.services._run_generation')
     def test_page_snapshots_saved_to_artifacts(self, mock_gen, mock_explore, mock_analyze):
         """探索产出的 page_snapshots 应存入 artifacts（供第二批 UI 用例生成）。"""
-        def _fake_gen(task, usage_holder=None):
+        def _fake_gen(task, usage_holder=None, credentials=None):
             task.status = 'completed'
             task.final_test_cases = 'x'
             task.save()
@@ -366,12 +455,12 @@ class Phase2ApiScanTests(TestCase):
         self.assertEqual(len(result.artifacts.get('page_snapshots', [])), 2)
         self.assertEqual(result.artifacts.get('page_snapshot_count'), 2)
 
-    @patch('apps.api_testing.services.analyze_api_requests')
+    @patch('apps.api_testing.services.analyze_api_requests', return_value=ANALYZE_OK)
     @patch('apps.ui_automation.site_explorer.explore_site_sync')
     @patch('apps.pipeline.services._run_generation')
     def test_review_runs_after_api_analysis(self, mock_gen, mock_explore, mock_analyze):
         """新编排：自动评审在浏览器探索 + 接口分析之后执行（stage_logs 顺序佐证）。"""
-        def _fake_gen(task, usage_holder=None):
+        def _fake_gen(task, usage_holder=None, credentials=None):
             task.status = 'completed'
             task.final_test_cases = '场景：登录'
             task.save()
@@ -398,6 +487,33 @@ class Phase2ApiScanTests(TestCase):
         # 评审产物与接口产物都存在
         self.assertIsNotNone(result.artifacts.get('review_id'))
         self.assertIsNotNone(result.artifacts.get('api_collection_id'))
+
+
+    @patch('apps.pipeline.services._run_generation')
+    def test_analyze_unexpected_exception_fails_run(self, mock_gen):
+        """analyze_api_requests 意外抛异常时同样 fail-hard，不能停在 api_analyzing。"""
+        def _fake_gen(task, usage_holder=None, credentials=None):
+            task.status = 'completed'
+            task.final_test_cases = 'x'
+            task.save()
+        mock_gen.side_effect = _fake_gen
+
+        run = self._make_run()
+        run.artifacts['ui_case_ids'] = [999999]  # 隔离 Stage 3.5
+        run.save()
+
+        from apps.pipeline.services import run_phase1
+        with patch('apps.api_testing.services.analyze_api_requests',
+                   side_effect=RuntimeError('boom')), \
+                patch('apps.ui_automation.site_explorer.explore_site_sync',
+                      return_value=self._fake_har()):
+            with self.assertRaises(RuntimeError):
+                run_phase1(str(run.id))
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertEqual(run.artifacts.get('failed_stage'), 'api_analyzing')
+        self.assertIn('boom', run.error_message or '')
 
 
 @override_settings(IS_TESTING=True)
@@ -515,3 +631,245 @@ class PipelineApiScanValidationTests(TestCase):
         resp = self.client.post('/api/pipeline/runs/', bad_elem, format='json')
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
+
+
+@override_settings(IS_TESTING=True)
+class Phase1WithoutApiScanTests(TestCase):
+    """回归：api_scan 未启用时 Stage 3/3.5/4 整段跳过，收尾不能踩 NameError。
+
+    2026-11-18 发现：ui_case_ids 只在 api_scan 分支内赋值，收尾日志
+    （f"，UI用例 {len(ui_case_ids)} 条"）在分支外引用 → api_scan 关闭的流水线
+    必然 NameError，且该路径此前没有任何测试覆盖。
+    """
+
+    def setUp(self):
+        from apps.projects.models import Project
+        from apps.requirement_analysis.models import AIModelConfig, PromptConfig
+
+        self.user = User.objects.create_user(username='pl_no_scan', password='pw')
+        self.project = Project.objects.create(name='无扫描项目', owner=self.user)
+        AIModelConfig.objects.create(
+            name='W', model_type='deepseek', role='writer', base_url='https://x',
+            model_name='m', is_active=True, created_by=self.user)
+        PromptConfig.objects.create(
+            name='W Prompt', prompt_type='writer', content='你是用例专家',
+            is_active=True, created_by=self.user)
+
+    @patch('apps.pipeline.services._run_generation')
+    def test_completes_without_api_scan(self, mock_gen):
+        def _fake_gen(task, usage_holder=None, credentials=None):
+            task.status = 'completed'
+            task.final_test_cases = (
+                '测试用例: 登录功能\n'
+                '前置条件: 已注册用户\n'
+                '测试步骤: 1. 输入账号 admin\n'
+                '预期结果: 登录成功\n'
+                '优先级: 高\n'
+            )
+            task.save()
+        mock_gen.side_effect = _fake_gen
+
+        from apps.pipeline.models import PipelineRun
+        from apps.pipeline.services import run_phase1
+        run = PipelineRun.objects.create(
+            name='无接口扫描运行', project=self.project, created_by=self.user,
+            source='text',
+            input_config={'source': 'text', 'requirement_text': '登录功能'},
+            options={'auto_review': False}, status='created', progress=0,
+        )
+        result = run_phase1(str(run.id))
+
+        result.refresh_from_db()
+        self.assertEqual(result.status, 'completed')
+        self.assertTrue(result.artifacts.get('testcase_ids'))
+        # 无 token 段时也要给出可读结构（前端据此隐藏用量卡片）
+        self.assertIn('token_usage', result.artifacts)
+
+
+@override_settings(IS_TESTING=True)
+class ExploreYieldAssertTests(TestCase):
+    """_assert_explore_yielded：接口站点 0 请求不得被页面快照豁免（P1-2）。"""
+
+    def setUp(self):
+        from apps.projects.models import Project
+        self.user = User.objects.create_user(username='pl_yield', password='pw')
+        self.project = Project.objects.create(name='产出校验', owner=self.user)
+
+    def _make_run(self):
+        from apps.pipeline.models import PipelineRun
+        return PipelineRun.objects.create(
+            name='产出校验运行', project=self.project, created_by=self.user,
+            source='text', input_config={'source': 'text', 'requirement_text': 'x'},
+            options={}, status='browser_exploring', progress=55,
+        )
+
+    def test_api_site_zero_requests_with_snapshots_fails(self):
+        from apps.pipeline.services import _assert_explore_yielded
+        run = self._make_run()
+        with self.assertRaises(RuntimeError):
+            _assert_explore_yielded(
+                run, 'manual', request_count=8, page_snapshot_count=5,
+                site_reports=[{'url': 'https://api.test.com', 'role': 'api',
+                               'request_count': 0}],
+                api_request_count=0,
+            )
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertEqual(run.artifacts.get('failed_stage'), 'browser_exploring')
+
+    def test_page_site_only_snapshots_passes(self):
+        from apps.pipeline.services import _assert_explore_yielded
+        run = self._make_run()
+        # 无接口站点、只有页面快照 → 告警放行，run 状态不变
+        _assert_explore_yielded(
+            run, 'manual', request_count=0, page_snapshot_count=5,
+            site_reports=[], api_request_count=None,
+        )
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'browser_exploring')
+        self.assertIsNone(run.artifacts.get('failed_stage'))
+
+    def test_nothing_collected_fails(self):
+        from apps.pipeline.services import _assert_explore_yielded
+        run = self._make_run()
+        with self.assertRaises(RuntimeError):
+            _assert_explore_yielded(
+                run, 'ai_explore', request_count=0, page_snapshot_count=0,
+                site_reports=[], api_request_count=None,
+            )
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+
+
+@override_settings(IS_TESTING=True)
+class Stage0ApiAnalysisPreflightTests(TestCase):
+    """Stage 0 必须拦住「接口分析无可用模型配置」。
+
+    回归背景（2026-11-19）：配置缺失此前要跑到 Stage 4 才暴露，实测让一条流水线
+    白跑 48 分钟（需求分析 + 浏览器探索 + UI 用例生成全部做完后才失败）。
+    """
+
+    def setUp(self):
+        from apps.projects.models import Project
+        from apps.requirement_analysis.models import AIModelConfig, PromptConfig
+
+        self.user = User.objects.create_user(username='pl_preflight', password='pass')
+        self.project = Project.objects.create(name='前置检查', owner=self.user)
+        # writer 存在但 api_key 为空：write 阶段不校验 key，接口分析阶段视为不可用
+        AIModelConfig.objects.create(
+            name='W', model_type='deepseek', role='writer', base_url='https://x',
+            model_name='m', is_active=True, api_key='', created_by=self.user)
+        PromptConfig.objects.create(
+            name='WP', prompt_type='writer', content='p', is_active=True,
+            created_by=self.user)
+
+    def _make_run(self, api_scan_enabled=True):
+        from apps.pipeline.models import PipelineRun
+        api_scan = {'enabled': True, 'api_project_id': 9999} if api_scan_enabled else {'enabled': False}
+        return PipelineRun.objects.create(
+            name='前置检查运行', project=self.project, created_by=self.user,
+            source='text',
+            input_config={'source': 'text', 'requirement_text': 'x', 'api_scan': api_scan},
+            options={}, status='created', progress=0,
+        )
+
+    def test_missing_api_analysis_config_fails_at_start(self):
+        from apps.pipeline.services import run_phase1
+        run = self._make_run()
+        with self.assertRaises(RuntimeError):
+            run_phase1(str(run.id))
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertIn('接口分析模型配置', run.error_message)
+        self.assertEqual(run.artifacts.get('failed_stage'), 'analyzing')
+        # 关键：前几个阶段一个都没跑，不能留下需求/用例产物
+        self.assertFalse(run.artifacts.get('requirement_task_id'))
+        self.assertFalse(run.artifacts.get('testcase_ids'))
+
+    @patch('apps.pipeline.services._run_generation')
+    def test_api_scan_disabled_does_not_require_analysis_config(self, mock_gen):
+        """api_scan 关闭时 Stage 4 不执行，不该因为没分析配置而拦下流水线。"""
+        def _fake_gen(task, usage_holder=None, credentials=None):
+            task.status = 'completed'
+            task.final_test_cases = (
+                '测试用例: 登录功能\n'
+                '前置条件: 已注册用户\n'
+                '测试步骤: 1. 输入账号 admin\n'
+                '预期结果: 登录成功\n'
+                '优先级: 高\n'
+            )
+            task.save()
+        mock_gen.side_effect = _fake_gen
+
+        from apps.pipeline.services import run_phase1
+        run = self._make_run(api_scan_enabled=False)
+        result = run_phase1(str(run.id))
+
+        result.refresh_from_db()
+        self.assertEqual(result.status, 'completed')
+
+
+@override_settings(IS_TESTING=True)
+class ExploreFailureAttributionTests(TestCase):
+    """0 产出归因：全部站点都因 LLM 侧失败时，头号原因必须是网关。
+
+    2026-11-19 事故：网关饱和 3.5 分钟，两条站点全部挂在 LLM 预检上，但流水线
+    报的是「采集链路异常 / 登录态失效 / 目标站点不可达」——把用户引去查站点和
+    账号（PITFALLS #36：报错归因错比不报错更难查）。
+    """
+
+    def setUp(self):
+        from apps.projects.models import Project
+        self.user = User.objects.create_user(username='pl_attr', password='pw')
+        self.project = Project.objects.create(name='归因', owner=self.user)
+
+    def _make_run(self):
+        from apps.pipeline.models import PipelineRun
+        return PipelineRun.objects.create(
+            name='归因运行', project=self.project, created_by=self.user,
+            source='text', input_config={'source': 'text', 'requirement_text': 'x'},
+            options={}, status='browser_exploring', progress=55,
+        )
+
+    def test_all_sites_llm_failure_blames_gateway(self):
+        from apps.pipeline.services import _assert_explore_yielded
+        run = self._make_run()
+        llm_err = ('AI 探索所依赖的 LLM 网关不可用（持续）：http://192.168.2.10:3000/v1'
+                   '（model=Qwen3）')
+        with self.assertRaises(RuntimeError):
+            _assert_explore_yielded(
+                run, 'ai_explore', request_count=0, page_snapshot_count=0,
+                site_reports=[
+                    {'url': 'http://a/1', 'role': 'page', 'request_count': 0,
+                     'snapshot_count': 0, 'error': llm_err},
+                    {'url': 'http://b/2', 'role': 'page', 'request_count': 0,
+                     'snapshot_count': 0, 'error': llm_err},
+                ],
+                api_request_count=None,
+            )
+        run.refresh_from_db()
+        msg = run.error_message or ''
+        self.assertIn('LLM', msg)
+        self.assertIn('与目标站点/登录配置无关', msg,
+                      '必须明确排除站点/登录，否则用户会去查错方向')
+        self.assertNotIn('登录态失效只采到登录页', msg)
+
+    def test_mixed_failure_keeps_generic_message(self):
+        """一站 LLM 失败、一站登录失效 → 不能一口咬定是网关。"""
+        from apps.pipeline.services import _assert_explore_yielded
+        run = self._make_run()
+        with self.assertRaises(RuntimeError):
+            _assert_explore_yielded(
+                run, 'ai_explore', request_count=0, page_snapshot_count=0,
+                site_reports=[
+                    {'url': 'http://a/1', 'role': 'page', 'request_count': 0,
+                     'snapshot_count': 0,
+                     'error': 'AI 探索所依赖的 LLM 网关不可用：x'},
+                    {'url': 'http://b/2', 'role': 'api', 'request_count': 0,
+                     'snapshot_count': 0, 'error': '登录失败：用户名或密码错误'},
+                ],
+                api_request_count=None,
+            )
+        run.refresh_from_db()
+        self.assertNotIn('与目标站点/登录配置无关', run.error_message or '')

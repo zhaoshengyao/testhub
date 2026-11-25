@@ -12,6 +12,10 @@ from django.test import TestCase, override_settings
 from apps.pipeline.services import run_phase1
 from apps.ui_automation.browser_explore import BrowserUseUnavailable
 
+# run_phase1 现在把 analyze_api_requests 的返回值当契约读（failed/skipped 即整条失败），
+# mock 必须返回真实结构的 dict，否则裸 MagicMock 会被误判成「分析失败」。
+ANALYZE_OK = {'analyzed': 0, 'failed': False, 'skipped': False, 'reason': '', 'usage': None}
+
 
 @override_settings(IS_TESTING=True)
 class BrowserExplorePipelineTests(TestCase):
@@ -26,9 +30,11 @@ class BrowserExplorePipelineTests(TestCase):
         self.project = Project.objects.create(name='PL-BU', owner=self.user)
         self.api_project = Project.objects.create(category='api',
             name='目标接口项目', project_type='HTTP', status='active', owner=self.user)
+        # api_key 必填：Stage 0 前置检查用 _resolve_api_analysis_config() 校验接口分析
+        # 阶段是否有可用模型（无 key 视为不可用 → 启动即失败）
         AIModelConfig.objects.create(name='W', model_type='deepseek', role='writer',
                                       base_url='https://x', model_name='m', is_active=True,
-                                      created_by=self.user)
+                                      api_key='test-key', created_by=self.user)
         PromptConfig.objects.create(name='WP', prompt_type='writer', content='p',
                                      is_active=True, created_by=self.user)
         tc1 = TestCase.objects.create(project=self.project, author=self.user,
@@ -70,7 +76,7 @@ class BrowserExplorePipelineTests(TestCase):
             'page_snapshots': [], 'error': None,
         }
 
-    def _fake_gen(self, task, usage_holder=None):
+    def _fake_gen(self, task, usage_holder=None, credentials=None):
         task.status = 'completed'
         task.final_test_cases = '场景：登录'
         task.save()
@@ -83,7 +89,8 @@ class BrowserExplorePipelineTests(TestCase):
             captured['config'] = config
             return self._fake_result()
 
-        with patch('apps.api_testing.services.analyze_api_requests'), \
+        with patch('apps.api_testing.services.analyze_api_requests',
+                   return_value=ANALYZE_OK), \
                 patch('apps.ui_automation.site_explorer.explore_site_sync',
                       side_effect=_explore), \
                 patch('apps.pipeline.services._run_generation') as mock_gen:
@@ -96,7 +103,8 @@ class BrowserExplorePipelineTests(TestCase):
         self.assertEqual(captured['config'].get('goal'), '探索目标站')
 
     def test_manual_routes_to_unified_engine(self):
-        with patch('apps.api_testing.services.analyze_api_requests') as mock_analyze, \
+        with patch('apps.api_testing.services.analyze_api_requests',
+                   return_value=ANALYZE_OK) as mock_analyze, \
                 patch('apps.ui_automation.site_explorer.explore_site_sync') as mock_explore, \
                 patch('apps.pipeline.services._run_generation') as mock_gen:
             mock_gen.side_effect = self._fake_gen
@@ -108,7 +116,8 @@ class BrowserExplorePipelineTests(TestCase):
 
     def test_engine_failure_fails_run_no_degradation(self):
         """browser-use 不可用（引擎抛错）时流水线直接失败，不降级、不分析、不评审。"""
-        with patch('apps.api_testing.services.analyze_api_requests') as mock_analyze, \
+        with patch('apps.api_testing.services.analyze_api_requests',
+                   return_value=ANALYZE_OK) as mock_analyze, \
                 patch('apps.ui_automation.site_explorer.explore_site_sync',
                       side_effect=BrowserUseUnavailable('browser-use 未安装')), \
                 patch('apps.pipeline.services._run_generation') as mock_gen:
@@ -129,7 +138,8 @@ class BrowserExplorePipelineTests(TestCase):
         from apps.pipeline.services import _decrypt_storage_state
 
         fake_ss = {'cookies': [{'name': 'sid', 'value': 'x'}]}
-        with patch('apps.api_testing.services.analyze_api_requests') as mock_analyze, \
+        with patch('apps.api_testing.services.analyze_api_requests',
+                   return_value=ANALYZE_OK) as mock_analyze, \
                 patch('apps.ui_automation.site_explorer.explore_site_sync') as mock_explore, \
                 patch('apps.pipeline.services._run_generation') as mock_gen:
             mock_gen.side_effect = self._fake_gen
@@ -171,7 +181,8 @@ class BrowserExplorePipelineTests(TestCase):
             captured['storage_state'] = storage_state
             return self._fake_result()
 
-        with patch('apps.api_testing.services.analyze_api_requests'), \
+        with patch('apps.api_testing.services.analyze_api_requests',
+                   return_value=ANALYZE_OK), \
                 patch('apps.ui_automation.site_explorer.explore_site_sync',
                       side_effect=_explore), \
                 patch('apps.pipeline.services._run_generation') as mock_gen:

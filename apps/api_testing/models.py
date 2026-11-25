@@ -1,6 +1,7 @@
 from django.db import models
 from django.contrib.auth import get_user_model
 from django.utils import timezone
+from apps.core.crypto_fields import EncryptedCharField
 import json
 import logging
 
@@ -94,6 +95,9 @@ class Environment(models.Model):
     scope = models.CharField(max_length=10, choices=SCOPE_CHOICES, verbose_name='作用域')
     variables = models.JSONField(default=dict, verbose_name='环境变量')
     is_active = models.BooleanField(default=False, verbose_name='是否激活')
+    # TLS 证书校验开关：默认 True 保持安全。自签名/IP 证书环境需显式关闭，
+    # 由 render_request 读取并传给 requests，杜绝「遇错自动降级」（MITM 风险）。
+    verify_ssl = models.BooleanField(default=True, verbose_name='校验 TLS 证书')
     health_check_url = models.URLField(blank=True, verbose_name='健康检查 URL')
     is_healthy = models.BooleanField(null=True, blank=True, default=None, verbose_name='是否健康')
     last_health_check = models.DateTimeField(null=True, blank=True, verbose_name='最后检查时间')
@@ -605,7 +609,8 @@ class AIServiceConfig(models.Model):
     name = models.CharField(max_length=200, verbose_name='配置名称')
     service_type = models.CharField(max_length=20, choices=SERVICE_TYPE_CHOICES, verbose_name='服务类型')
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, verbose_name='角色类型')
-    api_key = models.CharField(max_length=500, verbose_name='API Key')
+    # 与 AIModelConfig.api_key 对齐：密钥密文存储（批次2 · 安全修复）
+    api_key = EncryptedCharField(max_length=500, verbose_name='API Key')
     base_url = models.CharField(max_length=500, verbose_name='API Base URL')
     model_name = models.CharField(max_length=200, verbose_name='模型名称')
     max_tokens = models.IntegerField(default=4096, verbose_name='最大Token数')

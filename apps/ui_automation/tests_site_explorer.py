@@ -216,7 +216,7 @@ class SiteExplorerTraversalTests(SimpleTestCase):
         async def _fake_snapshot(page):
             return {'url': page.url, 'title': '', 'elements': []}
 
-        async def _fake_interact(page, max_interactions=3):
+        async def _fake_interact(page, max_interactions=3, **kwargs):
             return 0
 
         with patch('playwright.async_api.async_playwright', MagicMock(return_value=fake_cm)), \
@@ -284,7 +284,7 @@ class SiteExplorerTraversalTests(SimpleTestCase):
         fake_cm.__aenter__ = AsyncMock(return_value=fake_pw)
         fake_cm.__aexit__ = AsyncMock(return_value=None)
 
-        async def _fake_interact(p, max_interactions=3):
+        async def _fake_interact(p, max_interactions=3, **kwargs):
             p.url = 'https://x.com/dashboard/overview'
             return 1
 
@@ -1000,3 +1000,134 @@ class CapturePageSnapshotJsTests(SimpleTestCase):
             [{'tag': 'button', 'text': f'b{i}', 'id': ''} for i in range(500)])
         snap = asyncio.run(capture_page_snapshot_js(page, max_elements=10))
         self.assertEqual(len(snap['elements']), 10)
+
+    def test_snapshot_has_business_extension_fields(self):
+        """回归 2026-11-23 事故：AI 探索快照此前缺 page_id/form_fields/outbound_links，
+        导致页面图 0 边。两条链路（manual / AI）快照字段必须同构。"""
+        from apps.ui_automation.site_explorer import capture_page_snapshot_js
+
+        page = _FakeEvaluatePage([
+            {'tag': 'link', 'text': '项目资金台账', 'href': '/finance/ledger', 'id': ''},
+            {'tag': 'input', 'type': 'text', 'placeholder': '请输入单号',
+             'name': 'billNo', 'id': ''},
+        ], url='https://x.com/finance/dashboard?status=pending', title='资金驾驶舱')
+        snap = asyncio.run(capture_page_snapshot_js(page))
+
+        # page_id 保留业务 query（状态是流转证据）
+        self.assertEqual(snap['page_id'], '/finance/dashboard?status=pending')
+        # form_fields 只留业务属性
+        self.assertEqual(len(snap['form_fields']), 1)
+        self.assertEqual(snap['form_fields'][0]['name'], 'billNo')
+        # 静态出边：从 href 派生，目标规范化
+        self.assertEqual(len(snap['outbound_links']), 1)
+        edge = snap['outbound_links'][0]
+        self.assertEqual(edge['from'], '/finance/dashboard?status=pending')
+        self.assertEqual(edge['to'], '/finance/ledger')
+        self.assertIn('项目资金台账', edge['trigger'])
+        self.assertFalse(edge['observed_url_change'])
+
+    def test_static_outbound_skips_self_and_non_navigation(self):
+        from apps.ui_automation.site_explorer import _static_outbound_links
+
+        edges = _static_outbound_links('https://x.com/finance/ledger', [
+            {'tag': 'link', 'text': '当前页', 'href': '/finance/ledger', 'index': 1},
+            {'tag': 'link', 'text': '锚点', 'href': '#top', 'index': 2},
+            {'tag': 'link', 'text': '脚本', 'href': 'javascript:void(0)', 'index': 3},
+            {'tag': 'button', 'text': '详情', 'index': 4},
+        ])
+        self.assertEqual(edges, [], '自环/锚点/JS/按钮都不应产出边')
+
+
+class PageIdNormalizationTests(SimpleTestCase):
+    """page_id 规范化回归（2026-11-23）：业务 query 必须保留，纯数字 ID 脱敏。"""
+
+    def test_business_query_preserved(self):
+        from apps.ui_automation.site_explorer import _normalize_page_id
+
+        out = _normalize_page_id('https://x.com/finance/ledger?status=pending&tab=detail')
+        self.assertEqual(out, '/finance/ledger?status=pending&tab=detail')
+
+    def test_numeric_path_and_tracking_query_scrubbed(self):
+        from apps.ui_automation.site_explorer import _normalize_page_id
+
+        out = _normalize_page_id('https://x.com/finance/ledger/12345?status=pending&t=99999')
+        self.assertEqual(out, '/finance/ledger/{id}?status=pending')
+
+    def test_plain_path_unchanged(self):
+        from apps.ui_automation.site_explorer import _normalize_page_id
+
+        self.assertEqual(_normalize_page_id('https://x.com/index'), '/index')
+
+
+class SnapshotEnrichedFieldsTests(SimpleTestCase):
+    """快照新增 page_id / form_fields / outbound_links，且旧字段不变。"""
+
+    def test_capture_snapshot_includes_enriched_fields(self):
+        from apps.ui_automation.site_explorer import _capture_page_snapshot
+
+        class _El:
+            def __init__(self, tag, attrs, text=''):
+                self.tag, self.attrs, self._text = tag, attrs, text
+
+            async def is_visible(self):
+                return True
+
+            async def text_content(self):
+                return self._text
+
+            async def get_attribute(self, name):
+                return self.attrs.get(name)
+
+        class _Page:
+            url = 'https://x.com/finance/ledger?status=pending'
+
+            async def title(self):
+                return '台账'
+
+            async def query_selector_all(self, sel):
+                if sel == 'button':
+                    return [_El('button', {'id': 'btn-add'}, '新增')]
+                if sel == 'input:not([type=hidden])':
+                    return [_El('input', {'name': 'amount', 'placeholder': '金额'})]
+                return []
+
+        snap = asyncio.run(_capture_page_snapshot(_Page()))
+        self.assertEqual(snap['page_id'], '/finance/ledger?status=pending')
+        self.assertEqual(snap['title'], '台账')
+        self.assertEqual(len(snap['elements']), 2)
+        self.assertEqual(snap['outbound_links'], [])
+        self.assertEqual(len(snap['form_fields']), 1)
+        self.assertEqual(snap['form_fields'][0]['name'], 'amount')
+
+
+class InteractionOutboundTests(SimpleTestCase):
+    """按钮点击前后 URL 变化必须被记为出边（JS 跳转无 href 时的唯一证据）。"""
+
+    def test_url_change_records_outbound(self):
+        from apps.ui_automation.site_explorer import _interact_page
+
+        class _El:
+            async def text_content(self):
+                return '查看'
+
+            async def click(self, timeout=0):
+                page.url = 'https://x.com/finance/ledger/detail?id=88231'
+
+        class _Page:
+            url = 'https://x.com/finance/ledger?status=pending'
+
+            async def query_selector_all(self, sel):
+                return [_El()] if sel == 'button:not([disabled])' else []
+
+            async def wait_for_timeout(self, ms):
+                pass
+
+        page = _Page()
+        links = []
+        clicked = asyncio.run(_interact_page(page, max_interactions=1, outbound_links=links))
+        self.assertEqual(clicked, 1)
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]['from'], '/finance/ledger?status=pending')
+        self.assertEqual(links[0]['to'], '/finance/ledger/detail?id={id}')
+        self.assertIn('查看', links[0]['trigger'])
+        self.assertTrue(links[0]['observed_url_change'])

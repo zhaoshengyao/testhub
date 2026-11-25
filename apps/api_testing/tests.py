@@ -880,6 +880,30 @@ class ExecutionContextFromEnvironmentTestCase(TestCase):
 
         ctx = ExecutionContext.from_environment(None)
         self.assertIsNone(ctx.resolve_reference('base_url'))
+        self.assertTrue(ctx.verify_ssl, '无环境时默认必须校验 TLS')
+
+    def test_from_environment_reads_verify_ssl(self):
+        """环境级 verify_ssl 开关必须传到 context（自签名环境可关闭校验）。"""
+        from apps.api_testing.execution_engine import ExecutionContext
+
+        env = Environment.objects.create(
+            name='Self Signed Env', scope='LOCAL', project=self.project,
+            created_by=self.user, verify_ssl=False,
+        )
+        ctx = ExecutionContext.from_environment(env)
+        self.assertFalse(ctx.verify_ssl)
+
+    def test_from_environment_verify_ssl_defaults_true(self):
+        """Environment 默认 verify_ssl=True（安全默认）。"""
+        from apps.api_testing.execution_engine import ExecutionContext
+
+        env = Environment.objects.create(
+            name='Default Env', scope='LOCAL', project=self.project,
+            created_by=self.user,
+        )
+        ctx = ExecutionContext.from_environment(env)
+        self.assertTrue(ctx.verify_ssl)
+        self.assertTrue(env.verify_ssl)
 
 
 class RelativeUrlResolutionTestCase(TestCase):
@@ -981,6 +1005,58 @@ class RelativeUrlResolutionTestCase(TestCase):
             env_variables={'base_url': 'https://other.example.com'},
         )
         self.assertEqual(url, 'https://api.example.com/api/users')
+
+
+class VerifySslPropagationTestCase(TestCase):
+    """环境 verify_ssl 开关必须从 Environment → Context → request_kwargs 贯通。
+
+    2026-11-20：render_request 曾硬编码 verify=True，导致自签名/IP 证书环境
+    （如 https://192.168.2.68:6088）必然 CERTIFICATE_VERIFY_FAILED。
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='ssl_tester', password='secret123')
+        self.project = Project.objects.create(
+            category='api', name='SSL Project', project_type='HTTP',
+            status='active', owner=self.user,
+        )
+        self.collection = ApiCollection.objects.create(
+            name='SSL Collection', project=self.project,
+        )
+        self.request = ApiRequest.objects.create(
+            collection=self.collection, name='SSL Test', method='GET',
+            url='https://192.168.2.68:6088/prod-api/auth/code', created_by=self.user,
+        )
+
+    def _render_verify(self, env_verify_ssl):
+        from apps.api_testing.execution_engine import ApiExecutionEngine, ExecutionContext
+
+        env = Environment.objects.create(
+            name='SSL Env', scope='LOCAL', project=self.project,
+            created_by=self.user, verify_ssl=env_verify_ssl,
+        )
+        ctx = ExecutionContext.from_environment(env)
+        rendered = ApiExecutionEngine().render_request(self.request, ctx)
+        return rendered['request_kwargs']['verify']
+
+    def test_verify_true_by_default(self):
+        self.assertIs(self._render_verify(True), True,
+                      '默认环境必须校验 TLS 证书')
+
+    def test_verify_false_propagates_to_request_kwargs(self):
+        self.assertIs(self._render_verify(False), False,
+                      '关闭校验的环境必须把 verify=False 传到 requests')
+
+    def test_serializer_exposes_verify_ssl(self):
+        from apps.api_testing.serializers import EnvironmentSerializer
+
+        env = Environment.objects.create(
+            name='SSL Serializer Env', scope='LOCAL', project=self.project,
+            created_by=self.user, verify_ssl=False,
+        )
+        data = EnvironmentSerializer(env).data
+        self.assertIn('verify_ssl', data)
+        self.assertIs(data['verify_ssl'], False)
 
 
 class EnvironmentFilterTestCase(TestCase):

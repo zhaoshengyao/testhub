@@ -170,3 +170,67 @@ class ReviewCommentTest(TestCase):
         """测试意见列表"""
         response = self.client.get('/api/reviews/review-comments/')
         self.assertEqual(response.status_code, 200)
+
+
+class BuiltinReviewTemplateTest(TestCase):
+    """系统内置评审模板"""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(
+            username='builtinuser', email='b@e.com', password='B123!')
+        self.project = Project.objects.create(name='Builtin Proj', owner=self.user)
+        refresh = RefreshToken.for_user(self.user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def test_migration_seeds_five_builtin_templates(self):
+        """迁移预置 5 套模板，均无归属用户且带检查清单"""
+        builtins = ReviewTemplate.objects.filter(is_builtin=True)
+        self.assertEqual(builtins.count(), 5)
+        self.assertTrue(all(t.creator_id is None for t in builtins))
+        self.assertTrue(all(t.checklist for t in builtins))
+        self.assertTrue(all(t.is_active for t in builtins))
+
+    def test_builtin_visible_with_project_filter(self):
+        """内置模板按项目筛选时依然可见，且空创建人序列化不报错"""
+        response = self.client.get('/api/reviews/review-templates/', {
+            'project': self.project.id,
+        })
+        self.assertEqual(response.status_code, 200)
+        rows = response.data.get('results', response.data)
+        builtins = [row for row in rows if row.get('is_builtin')]
+        self.assertEqual(len(builtins), 5)
+        self.assertTrue(all(row.get('creator') is None for row in builtins))
+        self.assertTrue(all(row.get('project') == [] for row in builtins))
+
+    def test_cannot_update_builtin_template(self):
+        """内置模板不允许通过接口修改"""
+        template = ReviewTemplate.objects.filter(is_builtin=True).first()
+        response = self.client.patch(
+            f'/api/reviews/review-templates/{template.id}/',
+            {'name': 'Modified Builtin'}, format='json')
+        self.assertEqual(response.status_code, 403)
+        template.refresh_from_db()
+        self.assertNotEqual(template.name, 'Modified Builtin')
+
+    def test_cannot_delete_builtin_template(self):
+        """内置模板不允许通过接口删除"""
+        template = ReviewTemplate.objects.filter(is_builtin=True).first()
+        response = self.client.delete(f'/api/reviews/review-templates/{template.id}/')
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(ReviewTemplate.objects.filter(id=template.id).exists())
+
+    def test_user_template_remains_editable(self):
+        """用户自建模板不受内置模板写保护影响"""
+        response = self.client.post('/api/reviews/review-templates/', {
+            'name': 'Custom Template',
+            'project': [self.project.id],
+            'checklist': ['步骤清晰?'],
+            'default_reviewers': [self.user.id],
+        }, format='json')
+        self.assertEqual(response.status_code, 201)
+        template_id = ReviewTemplate.objects.get(name='Custom Template').id
+        response = self.client.patch(
+            f'/api/reviews/review-templates/{template_id}/',
+            {'description': 'updated'}, format='json')
+        self.assertEqual(response.status_code, 200)

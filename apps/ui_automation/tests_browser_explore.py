@@ -638,10 +638,36 @@ class BrowserExploreUnitTests(TestCase):
         with patch('browser_use.llm.ChatOpenAI') as mock_chat, \
                 patch('apps.api_testing.models.AIServiceConfig.objects.filter') as f:
             f.return_value.order_by.return_value.first.return_value = cfg
-            llm = asyncio.run(_build_agent_llm())
+            # 预检路径要的是原生客户端（resilient=False），构造参数必须原样透传
+            llm = asyncio.run(_build_agent_llm(resilient=False))
         self.assertIs(llm, mock_chat.return_value)
         mock_chat.assert_called_once_with(
             model='m', api_key='k', base_url='http://llm', temperature=0.2)
+
+    def test_build_agent_llm_default_is_resilient(self):
+        """Agent 用的客户端必须是「带长退避重试」的子类（2026-11-19 网关饱和回归）。
+
+        只在建 Agent 前预检一次是不够的：预检过了，第 3 步照样会被饱和打断，
+        agent 连败 max_failures 次后放弃，上层只看到「0 请求」。
+        """
+        import browser_use.llm as bu_llm
+
+        class _FakeChatOpenAI:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        cfg = MagicMock()
+        cfg.api_key = 'k'
+        cfg.model_name = 'm'
+        cfg.base_url = 'http://llm'
+        with patch.object(bu_llm, 'ChatOpenAI', _FakeChatOpenAI), \
+                patch('apps.api_testing.models.AIServiceConfig.objects.filter') as f:
+            f.return_value.order_by.return_value.first.return_value = cfg
+            llm = asyncio.run(_build_agent_llm())
+        self.assertIsInstance(llm, _FakeChatOpenAI)
+        self.assertIsNot(type(llm), _FakeChatOpenAI,
+                         '默认必须返回重试子类，而不是原生 ChatOpenAI')
+        self.assertEqual(llm.kwargs['model'], 'm')
 
     def test_build_agent_llm_missing_config(self):
         with patch('apps.api_testing.models.AIServiceConfig.objects.filter') as f:
@@ -743,3 +769,96 @@ class LlmPreflightTests(SimpleTestCase):
     def test_agent_llm_failure_hint_tolerates_missing_history(self):
         self.assertEqual(_agent_llm_failure_hint(None), '')
         self.assertEqual(_agent_llm_failure_hint(MagicMock()), '')
+
+
+class LlmSaturationResilienceTests(SimpleTestCase):
+    """网关饱和/限流的分类与"必须扛住"的回归（2026-11-19 事故）。
+
+    实测：17:41:55→17:45:28 连续 16 次全 403，饱和窗口 3.5 分钟；旧实现总等待
+    仅约 95s，两条站点全部在预检阶段失败。另有 16 次里 15 次被 browser-use 包成
+    `ModelProviderError: Connection error.`，把真实 403 吞掉。
+    """
+
+    def test_error_classification(self):
+        from browser_use.llm.exceptions import ModelProviderError, ModelRateLimitError
+        f = browser_explore._is_retryable_llm_error
+        self.assertTrue(f(ModelRateLimitError('Error code: 429')), '限流必须重试')
+        self.assertTrue(f(ModelProviderError('Error code: 403', status_code=403)),
+                        '上游饱和 403 必须重试')
+        self.assertTrue(f(ModelProviderError('Error code: 503', status_code=503)))
+        self.assertTrue(f(RuntimeError('Connection error.')),
+                        '连接被中断（饱和期典型表现）必须重试')
+        self.assertFalse(f(ModelProviderError('Error code: 401', status_code=401)),
+                         '密钥无效重试无意义')
+        self.assertFalse(f(ModelProviderError('Error code: 404', status_code=404)),
+                         '模型名/base_url 错重试无意义')
+        self.assertFalse(f(RuntimeError('Failed to parse structured output from model response')))
+
+    def test_describe_surfaces_real_status(self):
+        from browser_use.llm.exceptions import ModelProviderError
+        self.assertIn('403', browser_explore._describe_llm_error(
+            ModelProviderError('x', status_code=403)))
+        self.assertIn('饱和', browser_explore._describe_llm_error(
+            ModelProviderError('x', status_code=403)))
+        # 包装层丢掉状态码时，仍要从 message 里抠出 403
+        self.assertIn('403', browser_explore._describe_llm_error(
+            RuntimeError('HTTP 403 Forbidden')))
+
+    def test_preflight_fails_fast_on_invalid_key(self):
+        """401/404 这类配置错必须一次就报，不能耗满 6 分钟退避。"""
+        from browser_use.llm.exceptions import ModelProviderError
+        llm = _fake_llm(ainvoke=AsyncMock(
+            side_effect=ModelProviderError('Error code: 401', status_code=401)))
+        with patch('asyncio.sleep', new_callable=AsyncMock) as mock_sleep:
+            with self.assertRaises(BrowserUseUnavailable) as ctx:
+                asyncio.run(_preflight_llm(llm))
+        self.assertEqual(llm.ainvoke.call_count, 1)
+        mock_sleep.assert_not_awaited()
+        self.assertIn('401', str(ctx.exception))
+        self.assertIn('配置', str(ctx.exception))
+
+    def test_resilient_llm_retries_rate_limit_then_succeeds(self):
+        import browser_use.llm as bu_llm
+        from browser_use.llm.exceptions import ModelRateLimitError
+
+        calls = {'n': 0}
+
+        class _FakeBase:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+            async def ainvoke(self, messages, output_format=None, **kwargs):
+                calls['n'] += 1
+                if calls['n'] == 1:
+                    raise ModelRateLimitError('Error code: 429')
+                return 'ok'
+
+        with patch.object(bu_llm, 'ChatOpenAI', _FakeBase):
+            cls = browser_explore._resilient_chat_openai_cls()
+        llm = cls(model='m')
+        with patch('asyncio.sleep', new_callable=AsyncMock) as mock_sleep:
+            out = asyncio.run(llm.ainvoke([]))
+        self.assertEqual(out, 'ok')
+        self.assertEqual(calls['n'], 2)
+        mock_sleep.assert_awaited_once_with(browser_explore._LLM_CALL_BACKOFF[0])
+
+    def test_resilient_llm_does_not_retry_config_error(self):
+        import browser_use.llm as bu_llm
+        from browser_use.llm.exceptions import ModelProviderError
+
+        calls = {'n': 0}
+
+        class _FakeBase:
+            def __init__(self, **kwargs):
+                pass
+
+            async def ainvoke(self, messages, output_format=None, **kwargs):
+                calls['n'] += 1
+                raise ModelProviderError('Error code: 400', status_code=400)
+
+        with patch.object(bu_llm, 'ChatOpenAI', _FakeBase):
+            cls = browser_explore._resilient_chat_openai_cls()
+        llm = cls(model='m')
+        with self.assertRaises(ModelProviderError):
+            asyncio.run(llm.ainvoke([]))
+        self.assertEqual(calls['n'], 1)

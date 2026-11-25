@@ -10,6 +10,7 @@
 """
 
 import uuid
+from datetime import timedelta
 from unittest.mock import patch
 from django.test import TestCase, override_settings
 from django.contrib.auth import get_user_model
@@ -48,11 +49,12 @@ class PipelineRunModelTests(TestCase):
     def test_status_choices(self):
         from apps.pipeline.models import PipelineRun
         valid_statuses = [
-            'created', 'analyzing', 'writing_cases', 'browser_exploring',
-            'api_analyzing', 'reviewing',
+            'created', 'queued', 'analyzing', 'writing_cases', 'browser_exploring',
+            # generating_ui_cases 是 Stage 3.5 的在用状态，不是弃用状态
+            'generating_ui_cases', 'api_analyzing', 'reviewing',
             'completed', 'failed',
             # 旧状态已弃用，保留供历史记录展示
-            'generating_ui_cases', 'api_scanning', 'api_importing',
+            'api_scanning', 'api_importing',
         ]
         self.assertEqual(
             [c[0] for c in PipelineRun.STATUS_CHOICES],
@@ -243,7 +245,7 @@ class PipelineRunViewSetTests(TestCase):
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_retry_failed_pipeline_run(self):
-        """重新运行失败流水线：状态重置为 created、清空错误与进度、重新派发"""
+        """重新运行失败流水线：状态原子占位为 queued、清空错误与进度、重新派发"""
         from apps.pipeline.models import PipelineRun
         run = PipelineRun.objects.create(
             name='失败流水线',
@@ -258,10 +260,38 @@ class PipelineRunViewSetTests(TestCase):
         )
         resp = self.client.post(f'/api/pipeline/runs/{run.id}/retry/')
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(resp.data['status'], 'created')
+        self.assertEqual(resp.data['status'], 'queued')
         self.assertEqual(resp.data['progress'], 0)
         self.assertEqual(resp.data['error_message'], '')
         self.assertEqual(resp.data['current_stage'], '')
+
+    def test_retry_sets_heartbeat_so_pending_is_not_misjudged(self):
+        """retry 必须刷心跳。
+
+        僵尸判定的 pending 判据对流水线用的是 last_heartbeat 而不是 created_at：
+        重跑一条三天前创建的 run 时 created_at 仍是三天前，若判据看它，
+        刚入队（queued）的 run 会在下一轮巡检里被立刻误判成"未被领取"。
+        """
+        from apps.pipeline.models import PipelineRun
+        run = PipelineRun.objects.create(
+            name='老流水线',
+            project=self.project,
+            created_by=self.user,
+            source='text',
+            input_config={'requirement_text': '登录功能'},
+            status='failed',
+        )
+        PipelineRun.objects.filter(id=run.id).update(
+            created_at=timezone.now() - timedelta(days=3), last_heartbeat=None,
+        )
+
+        resp = self.client.post(f'/api/pipeline/runs/{run.id}/retry/')
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'queued')
+        self.assertIsNotNone(run.last_heartbeat)
+        self.assertLess((timezone.now() - run.last_heartbeat).total_seconds(), 60)
 
     def test_retry_clears_stage_logs(self):
         """重跑应清空上一次的运行时间线与开始时间（保留 artifacts 做幂等续跑）"""
@@ -433,7 +463,7 @@ class PipelineRunViewSetTests(TestCase):
             resp = self.client.post(f'/api/pipeline/runs/{run.id}/retry/')
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(resp.data['status'], 'created')
+        self.assertEqual(resp.data['status'], 'queued')
         self.assertEqual(resp.data['progress'], 0)
         self.assertEqual(resp.data['artifacts'], {})
 
@@ -465,6 +495,47 @@ class PipelineRunViewSetTests(TestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data['artifacts'], {})
         m_delay.assert_called_once()
+
+    def test_retry_atomic_placeholder_rejects_second_call(self):
+        """P0-4 回归：同一 run 重跑只能领取一次，第二次调用被拒（原子占位）。"""
+        from apps.pipeline.models import PipelineRun
+        from unittest import mock
+
+        run = PipelineRun.objects.create(
+            name='并发重跑', project=self.project, created_by=self.user,
+            source='text', input_config={'requirement_text': '测试'},
+            status='failed', error_message='boom',
+        )
+        with mock.patch('apps.pipeline.views.run_pipeline_phase1.delay') as m_delay:
+            r1 = self.client.post(f'/api/pipeline/runs/{run.id}/retry/')
+            self.assertEqual(r1.status_code, status.HTTP_200_OK)
+            self.assertEqual(r1.data['status'], 'queued')
+            # 第一次已占位为 queued，第二次应被拒
+            r2 = self.client.post(f'/api/pipeline/runs/{run.id}/retry/')
+            self.assertEqual(r2.status_code, status.HTTP_400_BAD_REQUEST)
+        m_delay.assert_called_once()
+
+    def test_cancel_running_run_sets_flag(self):
+        """P0-5 回归：强制终止写入 cancel_requested 标志且仅运行中可终止。"""
+        from apps.pipeline.models import PipelineRun
+
+        run = PipelineRun.objects.create(
+            name='运行中任务', project=self.project, created_by=self.user,
+            source='text', input_config={'requirement_text': '测试'},
+            status='browser_exploring', progress=45,
+        )
+        resp = self.client.post(f'/api/pipeline/runs/{run.id}/cancel/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        run.refresh_from_db()
+        self.assertTrue((run.artifacts or {}).get('cancel_requested'))
+        # 终态不可再终止
+        done = PipelineRun.objects.create(
+            name='已完成', project=self.project, created_by=self.user,
+            source='text', input_config={'requirement_text': 'x'}, status='completed',
+        )
+        resp2 = self.client.post(f'/api/pipeline/runs/{done.id}/cancel/')
+        self.assertEqual(resp2.status_code, status.HTTP_400_BAD_REQUEST)
+
 
 
 # ──────────────────────────────────────────────
@@ -543,112 +614,80 @@ class Phase1ServiceTests(TestCase):
         assignments = ReviewAssignment.objects.filter(review=review)
         self.assertTrue(all(a.status == 'approved' for a in assignments))
 
-    def test_adopt_to_ui_cases(self):
-        """方案A：功能用例轻量映射为 UI 自动化草稿用例（单用例→单 UI 用例，含启发式 action_type）"""
+    def test_adopt_to_testcases_with_steps(self):
+        """活代码回归：功能用例采纳写 TestCase + 结构化 TestCaseStep。"""
         from apps.requirement_analysis.models import TestCaseGenerationTask
-        from apps.ui_automation.models import TestCase as UiTestCase, TestCaseStep as UiTestCaseStep
-        from apps.pipeline.services import _adopt_to_ui_cases
+        from apps.testcases.models import TestCase, TestCaseStep
+        from apps.pipeline.services import _adopt_to_testcases_with_steps
 
         task = TestCaseGenerationTask.objects.create(
-            task_id='ui-task-001',
+            task_id='adopt-task-001',
             project=self.project,
-            title='UI 映射任务',
             created_by=self.user,
             status='completed',
             final_test_cases=(
                 "测试用例: 登录功能\n"
                 "前置条件: 已注册用户\n"
-                "测试步骤: 1. 输入账号 admin 然后点击登录按钮\n"
+                "测试步骤: 1. 输入账号 admin\n"
                 "预期结果: 登录成功\n"
                 "优先级: 高\n"
             ),
         )
-        ui_ids = _adopt_to_ui_cases(task, self.project, self.user)
-        self.assertEqual(len(ui_ids), 1)
+        tc_ids = _adopt_to_testcases_with_steps(task, self.project, self.user)
+        self.assertEqual(len(tc_ids), 1)
 
-        ui_tc = UiTestCase.objects.get(id=ui_ids[0])
-        self.assertEqual(ui_tc.name, '登录功能')
-        self.assertEqual(ui_tc.project_id, self.project.id)
-        self.assertEqual(ui_tc.status, 'draft')
-        self.assertEqual(ui_tc.priority, 'high')
+        tc = TestCase.objects.get(id=tc_ids[0])
+        self.assertEqual(tc.title, '登录功能')
+        self.assertEqual(tc.project_id, self.project.id)
+        self.assertEqual(tc.status, 'draft')
+        self.assertEqual(tc.priority, 'high')
 
-        # 解析器对单用例单步骤行的真实行为：整段步骤作为 1 个步骤
-        steps = UiTestCaseStep.objects.filter(test_case=ui_tc).order_by('step_number')
+        steps = TestCaseStep.objects.filter(testcase=tc).order_by('step_number')
         self.assertEqual(steps.count(), 1)
-        # 启发式：包含「输入」→ fill
-        self.assertEqual(steps[0].action_type, 'fill')
-        self.assertEqual(steps[0].description, '输入账号 admin 然后点击登录按钮')
+        self.assertEqual(steps[0].action, '输入账号 admin')
 
-    def test_adopt_to_ui_cases_action_type_heuristics(self):
-        """不同动作关键词应映射到不同 action_type（断言/点击/等待/悬停等）"""
+    def test_adopt_to_testcases_priority_mapping(self):
+        """优先级映射：高→high、中→medium、P0→critical。"""
         from apps.requirement_analysis.models import TestCaseGenerationTask
-        from apps.ui_automation.models import TestCaseStep as UiTestCaseStep
-        from apps.pipeline.services import _adopt_to_ui_cases
+        from apps.testcases.models import TestCase
+        from apps.pipeline.services import _adopt_to_testcases_with_steps
 
-        cases = [
-            ("验证登录成功", "assert"),
-            ("点击提交按钮", "click"),
-            ("等待加载完成", "wait"),
-            ("悬停用户菜单", "hover"),
-        ]
-        for idx, (step_text, expected_type) in enumerate(cases):
+        cases = [('高', 'high'), ('中', 'medium'), ('P0', 'critical')]
+        for idx, (priority_text, expected) in enumerate(cases):
             task = TestCaseGenerationTask.objects.create(
-                task_id=f'ui-heur-{idx}',
+                task_id=f'adopt-prio-{idx}',
                 project=self.project,
                 title=f'用例{idx}',
                 created_by=self.user,
                 status='completed',
                 final_test_cases=(
                     f"测试用例: 用例{idx}\n"
-                    f"测试步骤: 1. {step_text}\n"
-                    f"优先级: 中\n"
+                    f"测试步骤: 1. 执行操作{idx}\n"
+                    f"优先级: {priority_text}\n"
                 ),
             )
-            ui_ids = _adopt_to_ui_cases(task, self.project, self.user)
-            self.assertEqual(len(ui_ids), 1, msg=f'case {idx}')
-            step = UiTestCaseStep.objects.get(test_case_id=ui_ids[0])
-            self.assertEqual(step.action_type, expected_type, msg=f'case {idx}: {step_text}')
+            tc_ids = _adopt_to_testcases_with_steps(task, self.project, self.user)
+            self.assertEqual(len(tc_ids), 1, msg=f'case {idx}')
+            tc = TestCase.objects.get(id=tc_ids[0])
+            self.assertEqual(tc.priority, expected, msg=f'case {idx}: {priority_text}')
 
-    def test_adopt_to_ui_cases_critical_collapses_to_high(self):
-        """critical 优先级收敛为 high（UI 模型无 critical）"""
+    def test_adopt_to_testcases_empty(self):
+        """无用例时返回空列表，不落库。"""
         from apps.requirement_analysis.models import TestCaseGenerationTask
-        from apps.ui_automation.models import TestCase as UiTestCase
-        from apps.pipeline.services import _adopt_to_ui_cases
+        from apps.testcases.models import TestCase
+        from apps.pipeline.services import _adopt_to_testcases_with_steps
 
         task = TestCaseGenerationTask.objects.create(
-            task_id='ui-task-crit',
-            project=self.project,
-            title='critical 用例',
-            created_by=self.user,
-            status='completed',
-            final_test_cases=(
-                "测试用例: 核心交易\n"
-                "测试步骤: 1. 点击下单按钮\n"
-                "预期结果: 下单成功\n"
-                "优先级: P0\n"
-            ),
-        )
-        ui_ids = _adopt_to_ui_cases(task, self.project, self.user)
-        ui_tc = UiTestCase.objects.get(id=ui_ids[0])
-        self.assertEqual(ui_tc.priority, 'high')
-
-    def test_adopt_to_ui_cases_empty(self):
-        """无用例时返回空列表，不建草稿"""
-        from apps.requirement_analysis.models import TestCaseGenerationTask
-        from apps.ui_automation.models import TestCase as UiTestCase
-        from apps.pipeline.services import _adopt_to_ui_cases
-
-        task = TestCaseGenerationTask.objects.create(
-            task_id='ui-task-empty',
+            task_id='adopt-task-empty',
             project=self.project,
             title='空用例',
             created_by=self.user,
             status='completed',
             final_test_cases='',
         )
-        ui_ids = _adopt_to_ui_cases(task, self.project, self.user)
-        self.assertEqual(ui_ids, [])
-        self.assertEqual(UiTestCase.objects.filter(name='空用例').count(), 0)
+        tc_ids = _adopt_to_testcases_with_steps(task, self.project, self.user)
+        self.assertEqual(tc_ids, [])
+        self.assertEqual(TestCase.objects.filter(title='空用例').count(), 0)
 
 
 # ──────────────────────────────────────────────
@@ -876,3 +915,69 @@ class AutoApproveTests(TestCase):
         """不存在的评审 → 404"""
         resp = self.client.post(f'/api/reviews/reviews/{999}/auto-approve/')
         self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+
+
+# ──────────────────────────────────────────────
+# 心跳（R15 僵尸判定依据）
+# ──────────────────────────────────────────────
+
+class PipelineHeartbeatTests(TestCase):
+    """`_check_cancelled` 在阶段边界刷 last_heartbeat，mark_zombie_runs 据此判活。
+
+    没有心跳时，worker 崩溃/机器重启后 run 会永久停在运行态：
+    既不能重跑（状态非法），前端也一直显示"执行中"。
+    """
+
+    def setUp(self):
+        from apps.projects.models import Project
+        self.user = User.objects.create_user(username='pl_hb', password='x')
+        self.project = Project.objects.create(name='心跳项目', owner=self.user)
+
+    def _make_run(self, status='analyzing'):
+        from apps.pipeline.models import PipelineRun
+        return PipelineRun.objects.create(
+            name='心跳运行', project=self.project, created_by=self.user,
+            source='text',
+            input_config={'source': 'text', 'requirement_text': 'x'},
+            status=status,
+        )
+
+    def test_check_cancelled_bumps_heartbeat(self):
+        from apps.pipeline.models import PipelineRun
+        from apps.pipeline.services import _check_cancelled
+
+        run = self._make_run()
+        PipelineRun.objects.filter(id=run.id).update(last_heartbeat=None)
+
+        _check_cancelled(run)
+
+        run.refresh_from_db()
+        self.assertIsNotNone(run.last_heartbeat)
+        self.assertLess((timezone.now() - run.last_heartbeat).total_seconds(), 60)
+
+    def test_check_cancelled_bumps_heartbeat_before_raising(self):
+        """命中取消标志时也要先刷心跳，避免被僵尸判定二次改判。"""
+        from apps.pipeline.models import PipelineRun
+        from apps.pipeline.services import PipelineCancelled, _check_cancelled
+
+        run = self._make_run()
+        arts = dict(run.artifacts or {})
+        arts['cancel_requested'] = True
+        PipelineRun.objects.filter(id=run.id).update(artifacts=arts, last_heartbeat=None)
+
+        with self.assertRaises(PipelineCancelled):
+            _check_cancelled(run)
+
+        run.refresh_from_db()
+        self.assertIsNotNone(run.last_heartbeat)
+
+    def test_status_running_constant_matches_choices(self):
+        """STATUS_RUNNING 必须都是合法的 status 取值，否则僵尸判定会静默漏判。"""
+        from apps.pipeline.models import PipelineRun
+        valid = {k for k, _ in PipelineRun.STATUS_CHOICES}
+        self.assertTrue(set(PipelineRun.STATUS_RUNNING) <= valid)
+        self.assertIn(PipelineRun.STATUS_PENDING, valid)
+        self.assertIn(PipelineRun.STATUS_FAILED, valid)
+        # 终态不得混进 running 集合，否则会把已完成的 run 判死
+        self.assertNotIn('completed', PipelineRun.STATUS_RUNNING)
+        self.assertNotIn('failed', PipelineRun.STATUS_RUNNING)

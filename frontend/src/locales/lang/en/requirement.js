@@ -166,8 +166,10 @@ export default {
     statusPending: 'Analyzing',
     statusGenerating: 'Writing',
     statusReviewing: 'Reviewing',
+    statusRevising: 'Revising',
     statusCompleted: 'Completed',
     statusFailed: 'Failed',
+    statusCancelled: 'Cancelled',
     statusDraft: 'Draft',
     statusActive: 'Active',
 
@@ -514,8 +516,10 @@ export default {
     statusPending: 'Analyzing Requirement',
     statusGenerating: 'Writing Test Cases',
     statusReviewing: 'Reviewing Test Cases',
+    statusRevising: 'Revising Test Cases',
     statusCompleted: 'Completed',
     statusFailed: 'Failed',
+    statusCancelled: 'Cancelled',
 
     // Batch Operations
     selectAll: 'Select All',

@@ -3,6 +3,7 @@
 from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from django.utils import timezone
 from .models import PipelineRun
 from .serializers import (
     PipelineRunSerializer, PipelineRunCreateSerializer, PipelineRunListSerializer,
@@ -14,6 +15,12 @@ from backend.celery import app as celery_app
 # 允许重新运行（重跑）的终态：失败 / 卡住未启动 / 已完成
 # （已完成走选项 C：清空上一轮真实产物后从零重跑）
 RERUNNABLE_STATUS = ('failed', 'created', 'completed')
+
+# 允许强制终止的运行中状态（queued 是 retry 原子占位后的等待领取态）
+RUNNING_STATUS = (
+    'queued', 'created', 'analyzing', 'writing_cases', 'browser_exploring',
+    'generating_ui_cases', 'api_analyzing', 'reviewing',
+)
 
 
 class PipelineRunViewSet(viewsets.ModelViewSet):
@@ -72,48 +79,89 @@ class PipelineRunViewSet(viewsets.ModelViewSet):
     def retry(self, request, pk=None):
         """重新运行（重跑）流水线。
 
-        允许重跑的状态：
-        - failed / created：保留 artifacts，交给 services.run_phase1 的幂等守卫从失败处续跑，
-          已生成的用例 / 评审不会被重复创建。
-        - completed（选项 C）：先清空上一轮真实产物（功能用例 / UI 用例 / 自动评审 /
-          接口集合 / 需求生成任务），再从头重新生成，避免新旧产物叠加。
-        - 运行中不允许重跑。
+        原子占位（P0-4）：读状态→改状态→投任务三步合一——用条件 UPDATE 把
+        RERUNNABLE_STATUS 的记录一次性翻到 queued，rows==1 才是领取成功；
+        并发双击/双标签页只有一个请求能翻转并投递，杜绝同一 run 跑两遍。
 
-        清空逻辑只按 run.artifacts 记录的 ID 精准删除本运行创造的记录，
-        绝不全量删除；每个删除独立容错（缺字段 / 记录已不存在均跳过）。
+        - failed / created：保留 artifacts，worker 按阶段幂等续跑；
+        - completed：先在事务内清空上一轮产物，再从头生成；
+        - 运行中（含 queued）不允许重跑。
         """
+        from django.db import transaction
         from .services import clear_pipeline_artifacts
 
         run = self.get_object()
-        if run.status not in RERUNNABLE_STATUS:
-            return Response(
-                {'detail': f'当前状态「{run.status}」不允许重新运行，仅失败 / 卡住 / 已完成可重跑'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
 
-        old_artifacts = dict(run.artifacts or {})
+        # 先在事务外读一次旧状态（仅用于判断是否清空产物），领取权由下面的
+        # 条件 UPDATE 裁决——SQLite 无行锁，条件 UPDATE 是跨后端可靠的原子占位。
         was_completed = (run.status == 'completed')
+        old_artifacts = dict(run.artifacts or {})
 
-        run.status = 'created'
-        run.current_stage = ''
-        run.error_message = ''
-        run.progress = 0
-        # 清空运行时间线与开始时间
-        run.stage_logs = []
-        run.started_at = None
+        with transaction.atomic():
+            # 只有当前处于可重跑状态才能翻到 queued；rows==0 说明被并发请求
+            # 抢先领取或状态已变，本次拒绝。UPDATE ... WHERE 跨 SQLite/MySQL 原子。
+            updated = PipelineRun.objects.filter(
+                pk=run.pk, status__in=RERUNNABLE_STATUS,
+            ).update(
+                status='queued', current_stage='', error_message='', progress=0,
+                stage_logs=[], started_at=None,
+                # 入队即刷心跳：僵尸判定的 pending 判据以它为基准。
+                # 不刷的话 created_at 还是很久以前的老值，刚入队的 run 会被立刻误判。
+                last_heartbeat=timezone.now(),
+            )
+            if updated == 0:
+                current = PipelineRun.objects.filter(pk=run.pk).values_list('status', flat=True).first()
+                return Response(
+                    {'detail': f'当前状态「{current}」不允许重新运行（可能已在执行中）'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-        if was_completed:
-            # 选项 C：已完成重跑 → 清空上一轮真实产物，从零重跑
-            clear_pipeline_artifacts(old_artifacts)
-            run.artifacts = {}
-
-        run.save(update_fields=[
-            'status', 'current_stage', 'error_message', 'progress',
-            'stage_logs', 'started_at', 'artifacts',
-        ])
+            run = PipelineRun.objects.get(pk=run.pk)
+            if was_completed:
+                # 选项 C：已完成重跑 → 同一事务内清空产物，清理失败整体回滚，
+                # 不会出现"状态已重置但产物残缺"。
+                clear_pipeline_artifacts(old_artifacts)
+                run.artifacts = {}
+            else:
+                arts = run.artifacts or {}
+                arts.pop('failed_stage', None)
+                run.artifacts = arts
+            run.save(update_fields=['artifacts'])
 
         # 仅透传 run.id；凭据由 worker 从加密 input_config 解密
         run_pipeline_phase1.delay(str(run.id))
+
+        return Response(PipelineRunSerializer(run).data)
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        """强制终止运行中的流水线（P0-5 分两步第一步）。
+
+        写 artifacts.cancel_requested=True 标志，worker 在下一个阶段边界检查后停止
+        后续阶段。不 terminate worker 进程（避免DB半写），阶段内长 LLM 调用会自然
+        结束——这是「强制终止」而非瞬时中断，心跳+僵尸巡检作为后续增强。
+
+        仅运行中状态可终止；终态返回 400。条件 UPDATE 保证幂等。
+        """
+        from django.db import transaction
+        from django.utils import timezone
+
+        with transaction.atomic():
+            run = self.get_object()
+            if run.status not in RUNNING_STATUS:
+                return Response(
+                    {'detail': f'当前状态「{run.status}」不可终止（已结束）'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            arts = run.artifacts or {}
+            arts['cancel_requested'] = True
+            arts['cancelled_at'] = timezone.now().isoformat()
+            run.artifacts = arts
+            run.current_stage = '已终止（等待worker停止）'
+            # 追加一条取消日志（append_stage_log 只改内存，这里显式 save）
+            from .services import append_stage_log
+            append_stage_log(run, '用户请求强制终止流水线，worker 将在下一阶段边界停止', 'warning')
+            run.save(update_fields=['artifacts', 'current_stage', 'stage_logs'])
 
         return Response(PipelineRunSerializer(run).data)
 

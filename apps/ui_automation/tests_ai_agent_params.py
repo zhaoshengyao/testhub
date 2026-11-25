@@ -628,6 +628,153 @@ class LlmTimeoutBudgetTests(SimpleTestCase):
                       '空 content 必须有重试上限常量')
 
 
+class StructuredPageContentTests(SimpleTestCase):
+    """结构化页面内容回传回归（2026-11-23 业务深度优化 P0-1）。
+
+    锁死：主路径抽 extracted_content（页面文本），兜底才是 str(history) 动作日志；
+    且 run_full_process_sync 必须支持 return_structured 开关而不破坏旧调用方。
+    """
+
+    def test_extract_prefers_extracted_content(self):
+        from apps.ui_automation.ai_agent import extract_structured_page_content
+
+        history = SimpleNamespace(
+            extracted_content=['单据编号：FK-001', '状态：待审批', ''],
+            model_thoughts=[SimpleNamespace(memory='不该被用', next_goal='也不该被用')],
+            final_result='状态：待审批',
+        )
+        out = extract_structured_page_content(history)
+        self.assertIn('单据编号：FK-001', out['page_content'])
+        self.assertIn('状态：待审批', out['page_content'])
+        self.assertNotIn('不该被用', out['page_content'])
+        self.assertEqual(out['extracted_count'], 3)
+        self.assertEqual(out['summary'], '状态：待审批')
+
+    def test_extract_falls_back_to_model_thoughts(self):
+        from apps.ui_automation.ai_agent import extract_structured_page_content
+
+        history = SimpleNamespace(
+            extracted_content=[],
+            model_thoughts=[SimpleNamespace(memory='当前页面是审批列表', next_goal='查看待审单据')],
+            final_result=None,
+        )
+        out = extract_structured_page_content(history)
+        self.assertIn('memory: 当前页面是审批列表', out['page_content'])
+        self.assertIn('next_goal: 查看待审单据', out['page_content'])
+        self.assertEqual(out['thought_count'], 1)
+
+    def test_extract_tolerates_missing_fields_and_none(self):
+        from apps.ui_automation.ai_agent import extract_structured_page_content
+
+        self.assertEqual(extract_structured_page_content(None)['page_content'], '')
+        out = extract_structured_page_content(SimpleNamespace())
+        self.assertEqual(out['page_content'], '')
+
+    def test_extract_supports_method_style_fields(self):
+        """回归 2026-11-23 事故：真实 browser-use AgentHistoryList 的
+        extracted_content/final_result/model_thoughts 是**方法**不是属性。
+        此前实现直接 list(history.extracted_content) 抛
+        'method' object is not iterable → 静默降级到动作日志，
+        导致业务模型提取拿到的是导航日志。这里锁死方法形态可用。
+        """
+        from apps.ui_automation.ai_agent import extract_structured_page_content
+
+        class _MethodStyleHistory:
+            def extracted_content(self):
+                return ['单据编号：FK-001', '状态：待审批']
+
+            def model_thoughts(self):
+                return []
+
+            def final_result(self):
+                return '状态：待审批'
+
+        out = extract_structured_page_content(_MethodStyleHistory())
+        self.assertIn('单据编号：FK-001', out['page_content'])
+        self.assertIn('状态：待审批', out['page_content'])
+        self.assertEqual(out['extracted_count'], 2)
+        self.assertEqual(out['summary'], '状态：待审批')
+
+    def test_real_browser_use_history_fields_are_methods(self):
+        """钉死 browser-use 版本契约：字段确为方法（若升级为属性，本测试提示需复核 helper）。"""
+        from browser_use.agent.views import AgentHistoryList
+
+        h = AgentHistoryList(history=[], usage=None)
+        for name in ('extracted_content', 'final_result', 'model_thoughts'):
+            self.assertTrue(callable(getattr(h, name, None)),
+                            f'{name} 应可调用；若版本变更请复核 _history_field')
+
+    def test_run_full_process_sync_wires_return_structured(self):
+        import inspect
+
+        from apps.ui_automation import ai_agent
+
+        src = inspect.getsource(ai_agent.run_full_process_sync)
+        self.assertIn('return_structured=False', src, '必须保持向后兼容（默认不结构化）')
+        self.assertIn('extract_structured_page_content(history)', src)
+        self.assertIn("structured['history'] = history", src, '必须保留原始 history 供兜底')
+
+    def test_access_page_uses_structured_and_configurable_limit(self):
+        import inspect
+
+        from apps.requirement_analysis import services as ra_services
+
+        src = inspect.getsource(ra_services.AIService.access_and_analyze_page)
+        self.assertIn('return_structured=True', src)
+        self.assertIn("AI_PAGE_CONTENT_LIMIT", src)
+        self.assertNotIn("result_str[:1000]", src, '不得再写死 1000 字动作日志截断')
+
+
+class AccessPageCredentialInjectionTests(SimpleTestCase):
+    """2026-11-23：页面识别模式下的登录凭据必须注入 agent 任务描述。
+
+    现场问题：财务系统流水线 source=ai_recognition、requirement_text 为空，
+    目标 URL 一打开就跳 /login；凭据只配在 api_scan.credentials_enc（Stage2 用），
+    Stage1 的 browser agent 没拿到 → 只分析登录表单 → 29 条用例全是表层校验。
+    这里锁死：有凭据时注入登录指令，无凭据时保持原任务描述，且账密不落产物。
+    """
+
+    def _run_access(self, credentials=None):
+        """调用 access_and_analyze_page，捕获传给 run_full_process_sync 的任务描述。"""
+        import asyncio
+
+        from apps.requirement_analysis.services import AIService
+
+        captured = {}
+
+        def fake_sync(task_description, **kwargs):
+            captured['task_description'] = task_description
+            return {'page_content': '登录后读到的业务页面', 'summary': 'ok', 'extracted_count': 1}
+
+        with patch('apps.ui_automation.ai_agent.run_full_process_sync', side_effect=fake_sync):
+            result = asyncio.run(AIService.access_and_analyze_page(
+                'https://example.test/', '请根据页面生成用例', credentials=credentials,
+            ))
+        return captured['task_description'], result
+
+    def test_credentials_injected_into_task_description(self):
+        desc, result = self._run_access({'account': 'fin_user', 'password': 'S3cr3t!'})
+        self.assertIn('https://example.test/', desc)
+        self.assertIn('fin_user', desc)
+        self.assertIn('S3cr3t!', desc)
+        self.assertIn('站点登录凭据', desc)
+        self.assertIn('登录成功后继续访问', desc)
+
+    def test_no_credentials_keeps_original_description(self):
+        desc, _ = self._run_access(None)
+        self.assertIn('https://example.test/', desc)
+        self.assertNotIn('站点登录凭据', desc)
+        self.assertNotIn('登录密码', desc)
+
+    def test_credentials_not_leaked_into_result(self):
+        """产物里只能回 instruction 原值，不得回含账密的 task_description。"""
+        _, result = self._run_access({'account': 'fin_user', 'password': 'S3cr3t!'})
+        blob = str(result)
+        self.assertNotIn('S3cr3t!', blob)
+        self.assertNotIn('站点登录凭据', blob)
+        self.assertEqual(result['instruction'], '请根据页面生成用例')
+
+
 class _NativeLikeLlm:
     """伪装成 browser_use.llm.OpenAIChat 的桩：__module__ 决定原生判定。"""
 
@@ -699,6 +846,25 @@ class NativeBrowserUseLlmCompatTests(SimpleTestCase):
         self.assertTrue(_is_native_browser_use_llm(_NativeLikeLlm()))
         self.assertFalse(_is_native_browser_use_llm(_LangchainLikeLlm()))
 
+    def test_native_detection_covers_project_local_subclass(self):
+        """_ResilientChatOpenAI 定义在 apps.* 模块，基类却是 browser-use 原生。
+
+        2026-11-20：只看 type(llm).__module__ 会把它误判成 langchain →
+        register_llm 注入 langchain SystemMessage → ai_explore 六步全败。
+        """
+        from apps.ui_automation.ai_base import _is_native_browser_use_llm
+
+        class _BrowserUseBaseStub:
+            __module__ = 'browser_use.llm.openai.chat'
+
+        class _ResilientStub(_BrowserUseBaseStub):
+            pass
+
+        self.assertTrue(_is_native_browser_use_llm(_ResilientStub()),
+                        '项目模块内的 browser-use 子类必须判为原生')
+        self.assertFalse(_is_native_browser_use_llm(_LangchainLikeLlm()),
+                         'MRO 回溯不得把 langchain 桩误判为原生')
+
     def test_extract_content_handles_both_response_shapes(self):
         from apps.ui_automation.ai_base import _extract_llm_content
         # langchain：内容在 .content
@@ -751,6 +917,34 @@ class NativeBrowserUseLlmCompatTests(SimpleTestCase):
         result = asyncio.run(llm.ainvoke([], output_format=None))
         self.assertEqual(result.completion, 'ok',
                          'add_usage 抛错时必须被吞掉，调用照常返回')
+
+    def test_usage_normalized_before_add_usage(self):
+        """P0-6：网关返回的 usage 缺 3 个可选字段时，归一化后仍成功统计。"""
+        import asyncio
+        from apps.ui_automation import ai_base
+        from browser_use.llm.views import ChatInvokeUsage
+
+        async def ainvoke(messages, output_format=None, **kwargs):
+            # 自建网关典型返回：只有 prompt/completion/total，缺 cached 三字段
+            return SimpleNamespace(completion='ok', usage={
+                'prompt_tokens': 10, 'completion_tokens': 20, 'total_tokens': 30,
+            })
+
+        llm = _NativeLikeLlm(ainvoke=ainvoke)
+        captured = {}
+
+        def _capture(model, usage):
+            captured['model'] = model
+            captured['usage'] = usage
+
+        token_cost = SimpleNamespace(registered_llms={}, add_usage=_capture)
+        ai_base._patched_register_llm(token_cost, llm)
+        result = asyncio.run(llm.ainvoke([], output_format=None))
+        self.assertEqual(result.completion, 'ok')
+        self.assertIn('usage', captured, '归一化后 add_usage 必须被调用')
+        self.assertIsInstance(captured['usage'], ChatInvokeUsage)
+        self.assertEqual(captured['usage'].total_tokens, 30)
+        self.assertEqual(captured['usage'].prompt_cached_tokens, 0)
 
     def test_register_llm_langchain_path_still_converts(self):
         """langchain 模型：适配层必须仍在（不能把原生修复做成一刀切绕过）。"""

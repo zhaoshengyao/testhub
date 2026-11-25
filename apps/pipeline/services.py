@@ -100,7 +100,7 @@ def _resolve_writer_configs():
     return writer_model, writer_prompt
 
 
-def _run_generation(task, usage_holder=None):
+def _run_generation(task, usage_holder=None, credentials=None):
     """同步触发异步生成，阻塞直到完成。
 
     按 task_type 分流：
@@ -109,6 +109,8 @@ def _run_generation(task, usage_holder=None):
 
     生成完成后手动持久化（模型方法只 return 文本，不落库）。
     usage_holder: 可选可变字典，用于累积本次 writer 模型生成的 token 用量。
+    credentials: 可选登录凭据 {'account', 'password'}，仅 ai_recognition 分支使用；
+        由 run_phase1 从加密落库的 api_scan.credentials_enc 解密后传入（内存中，不落库/不打日志）。
     """
     from apps.requirement_analysis.services import AIService, BROWSER_EXPLORATION_TIME_BUDGET_SECONDS
     from apps.requirement_analysis.models import AIModelService
@@ -128,10 +130,24 @@ def _run_generation(task, usage_holder=None):
                     AIService.access_and_analyze_page(
                         task.target_url,
                         task.ai_instruction or '',
+                        credentials=credentials,
                     ),
                     timeout=BROWSER_EXPLORATION_TIME_BUDGET_SECONDS + 60,
                 )
             )
+            # 2026-11-23：结构化页面内容暂存到 generation_log（带标记），
+            # 供 Stage 1 后 extract_business_model 使用——ai_recognition 模式
+            # requirement_text 恒为 0，这里是其唯一的业务文本输入来源。
+            # 只在头部插入一次，避免与原有日志内容混写。
+            page_text = ''
+            if isinstance(page_content, dict):
+                page_text = page_content.get('page_content') or ''
+            if page_text:
+                marker = '[STRUCTURED_PAGE_CONTENT]\n'
+                old_log = task.generation_log or ''
+                if marker not in old_log:
+                    task.generation_log = marker + page_text[:12000] + '\n\n' + old_log
+
             full_content = loop.run_until_complete(
                 AIModelService.generate_test_cases_from_page_content(
                     task,
@@ -148,6 +164,9 @@ def _run_generation(task, usage_holder=None):
                 )
             )
     finally:
+        # 先清空当前线程的 loop 引用再 close：否则线程后续 asyncio.get_event_loop()
+        # 会拿到已关闭的 loop 抛 "Event loop is closed"（Celery worker 复用线程）。
+        asyncio.set_event_loop(None)
         loop.close()
 
     # 持久化（模型方法不做这步，必须手动补）
@@ -159,6 +178,261 @@ def _run_generation(task, usage_holder=None):
     task.save()
 
     return task
+
+
+def _extract_and_store_business_model(run, task, extra_model=None):
+    """Stage 1.5：从需求/页面文本提取业务模型，写入 run.artifacts。
+
+    幂等键：已有 business_model 且 source_version 匹配则跳过。
+    失败只 warning，不 fail-hard——首批用例已能正常产出，补充阶段不得阻断主链路。
+    """
+    from apps.requirement_analysis.business_model import (
+        extract_business_model_from_text, merge_business_models,
+    )
+
+    existing = run.artifacts.get('business_model') or {}
+    if existing.get('source_version') and existing.get('_extracted_stage1'):
+        logger.info('业务模型已存在，跳过 Stage 1.5 提取（幂等）')
+        return existing
+
+    # 输入优先级：需求文档 > ai_recognition 暂存的结构化页面内容
+    source_label = '需求文档'
+    text = task.requirement_text or ''
+    if not text.strip():
+        log = task.generation_log or ''
+        marker = '[STRUCTURED_PAGE_CONTENT]\n'
+        if marker in log:
+            text = log.split(marker, 1)[1].split('\n\n', 1)[0]
+            source_label = 'AI 识别页面内容'
+
+    if not text.strip():
+        logger.info('无需求文本/页面内容可提取业务模型，跳过（ai_recognition 靠 Stage 3 页面图补充）')
+        return existing
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        model = loop.run_until_complete(
+            extract_business_model_from_text(text, task.writer_model_config, source_label)
+        )
+    except Exception as exc:
+        logger.warning('Stage 1.5 业务模型提取异常（跳过）: %s', exc)
+        model = {}
+    finally:
+        asyncio.set_event_loop(None)
+        loop.close()
+
+    merged = merge_business_models(existing, model, extra_model)
+    merged['_extracted_stage1'] = True
+    run.artifacts['business_model'] = merged
+    run.save(update_fields=['artifacts'])
+    append_stage_log(
+        run,
+        f"业务素材提取：规则 {len(merged.get('business_rules', []))} 条、"
+        f"状态机 {len(merged.get('state_machines', []))} 个",
+        'info',
+    )
+    return merged
+
+
+def _merge_page_graph_into_business_model(run, page_snapshots):
+    """Stage 3.2：把页面快照聚合成页面图，合并进业务模型。零 LLM 调用。"""
+    from apps.requirement_analysis.business_model import (
+        build_business_model_from_snapshots, merge_business_models,
+    )
+
+    page_model = build_business_model_from_snapshots(page_snapshots)
+    if not page_model['pages'] and not page_model['page_graph']:
+        logger.info('页面快照无可聚合信息（无页面图），跳过 Stage 3.2')
+        return
+
+    existing = run.artifacts.get('business_model') or {}
+    merged = merge_business_models(existing, page_model)
+    run.artifacts['business_model'] = merged
+    run.save(update_fields=['artifacts'])
+    append_stage_log(
+        run,
+        f"页面图聚合：{len(merged.get('pages', []))} 个页面、"
+        f"{len(merged.get('page_graph', []))} 条流转边",
+        'info',
+    )
+    return merged
+
+
+def _extract_business_model_from_snapshots_stage(run, task):
+    """Stage 3.25：快照产生后，从页面业务语义补提取实体/规则/状态机。
+
+    为何不在 Stage 1.5 一次做完：浏览器探索属于 Stage 3，Stage 1.5 时
+    ai_recognition 模式手上只有登录页初始内容，提不出真实业务规则（实测
+    财务系统 14 条全是登录校验）。本阶段用快照的 title/按钮/导航链接补提，
+    幂等键 `_snapshot_extracted`，失败只 warning 不阻断。
+    """
+    from apps.requirement_analysis.business_model import (
+        extract_business_model_from_snapshots, merge_business_models,
+        build_snapshot_business_material,
+    )
+
+    existing = run.artifacts.get('business_model') or {}
+    if existing.get('_snapshot_extracted'):
+        logger.info('快照业务语义已提取（幂等），跳过 Stage 3.25')
+        return existing
+
+    snaps = run.artifacts.get('page_snapshots') or []
+    if not snaps or not build_snapshot_business_material(snaps):
+        logger.info('无页面快照业务语义，跳过 Stage 3.25')
+        return existing
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        model = loop.run_until_complete(
+            extract_business_model_from_snapshots(
+                snaps, task.writer_model_config, '页面快照业务语义',
+            )
+        )
+    except Exception as exc:
+        logger.warning('Stage 3.25 快照业务语义提取异常（跳过）: %s', exc)
+        model = {}
+    finally:
+        asyncio.set_event_loop(None)
+        loop.close()
+
+    merged = merge_business_models(existing, model)
+    merged['_snapshot_extracted'] = True
+    run.artifacts['business_model'] = merged
+    run.save(update_fields=['artifacts'])
+    append_stage_log(
+        run,
+        f"快照业务语义提取：规则 {len(merged.get('business_rules', []))} 条、"
+        f"状态机 {len(merged.get('state_machines', []))} 个",
+        'info',
+    )
+    return merged
+
+
+def _generate_business_cases_from_model(run, task):
+    """Stage 2.5（2026-11-23）：基于 business_model 生成第二批业务深度用例。
+
+    与首批用例的关系：
+    - 首批在 Stage 2 已落库（testcase_ids），本函数只补充「首批未覆盖的业务规则/状态流转」
+    - 幂等键：run.artifacts['business_case_ids'] 已存在则跳过
+    - 失败不 fail-hard：只记 warning，不影响首批用例与后续评审
+    - tags 承载溯源：['business_deep', 'rule:BR-001', 'source:...']（零迁移）
+    """
+    from apps.requirement_analysis.business_model import (
+        format_business_model_for_prompt,
+    )
+    from apps.requirement_analysis.models import AIModelService
+    from apps.testcases.models import TestCase
+    from apps.requirement_analysis.case_parser import (
+        parse_test_cases_content, map_priority, split_steps_text,
+    )
+
+    model = run.artifacts.get('business_model') or {}
+    rules = model.get('business_rules') or []
+    state_machines = model.get('state_machines') or []
+    edges = model.get('page_graph') or []
+    if not rules and not state_machines and not edges:
+        logger.info('业务模型为空，跳过第二批业务用例生成')
+        return []
+
+    existing_ids = run.artifacts.get('business_case_ids') or []
+    if existing_ids:
+        logger.info('第二批业务用例已生成（幂等），跳过')
+        return existing_ids
+
+    # 首批已覆盖的 rule id（通过 tags 反查），避免重复生成
+    covered_rules = set()
+    first_ids = run.artifacts.get('testcase_ids') or []
+    for tc in TestCase.objects.filter(id__in=first_ids).only('tags'):
+        for tag in (tc.tags or []):
+            if isinstance(tag, str) and tag.startswith('rule:'):
+                covered_rules.add(tag[5:])
+
+    prompt_text = format_business_model_for_prompt(model, max_chars=12000)
+    user_message = (
+        "请基于下面的【业务模型】生成测试用例，只生成模型里明确给出的业务规则、状态流转、页面流转对应的用例。\n\n"
+        "【生成要求】\n"
+        "1. 每条 business_rule 至少 1 条正向用例 + 1 条逆向/边界用例；规则编号写在用例标题末尾，如 [BR-001]。\n"
+        "2. 每个 state_machine 的每条 transition 至少 1 条合法流转用例；illegal_transitions_hint 里每条至少 1 条非法流转用例。\n"
+        "3. page_graph 中每条流转边生成 1 条端到端用例（列表→详情→返回 等）。\n"
+        "4. 严禁编造业务模型里没有写出的规则、状态、字段。\n"
+        "5. 输出格式与常规测试用例一致：用例编号、标题、前置条件、测试步骤、预期结果、优先级。\n"
+        "6. 必须按编号连续顺序输出，一次性完整输出。管道符用 &#124; 代替。\n\n"
+        f"【已覆盖的规则编号（不要重复生成）】\n{', '.join(sorted(covered_rules)) or '无'}\n\n"
+        f"【业务模型】\n{prompt_text}"
+    )
+    messages = [
+        {'role': 'system', 'content': task.writer_prompt_config.content},
+        {'role': 'user', 'content': user_message},
+    ]
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        content = loop.run_until_complete(
+            AIModelService.call_openai_compatible_api(
+                task.writer_model_config, messages, max_tokens=16000,
+            )
+        )
+    except Exception as exc:
+        logger.warning('第二批业务用例生成失败（不影响首批）: %s', exc)
+        return []
+    finally:
+        asyncio.set_event_loop(None)
+        loop.close()
+
+    choices = content.get('choices') or []
+    raw = (choices[0].get('message') or {}).get('content') or '' if choices else ''
+    cases = parse_test_cases_content(raw)
+    if not cases:
+        logger.warning('第二批业务用例解析出 0 条，跳过')
+        return []
+
+    # 落库：tags 带 rule 映射 + 溯源；按 rule 查重（已有则跳过）
+    ids = []
+    for tc_data in cases:
+        title = tc_data.get('scenario', '业务深度用例')
+        matched_rules = sorted(set(re.findall(r'BR-\d+', title)))  # 标题里的 [BR-001]
+        # SQLite 不支持 JSONField 的 contains lookup，故用 Python 侧集合查重。
+        # covered_rules 来自首批用例 tags，语义也正是「首批未覆盖的才生成」。
+        if matched_rules and all(r in covered_rules for r in matched_rules):
+            logger.info('规则已在首批覆盖，跳过重复用例：%s', title)
+            continue
+
+        tags = ['business_deep'] + [f'rule:{r}' for r in matched_rules]
+        if edges:
+            tags.append('cross_page_candidate')
+        tc = TestCase.objects.create(
+            project=run.project,
+            author=run.created_by,
+            title=title,
+            description=tc_data.get('scenario', ''),
+            preconditions=tc_data.get('precondition', ''),
+            steps=tc_data.get('steps', ''),
+            expected_result=tc_data.get('expected', ''),
+            priority=map_priority(tc_data.get('priority', '中')),
+            test_type='functional',
+            status='draft',
+            tags=tags,
+        )
+        steps_text = tc_data.get('steps', '')
+        if steps_text:
+            from apps.testcases.models import TestCaseStep
+            for step_data in split_steps_text(steps_text):
+                TestCaseStep.objects.create(
+                    testcase=tc,
+                    step_number=step_data['step_number'],
+                    action=step_data['action'],
+                    expected=step_data.get('expected', ''),
+                )
+        ids.append(tc.id)
+
+    run.artifacts['business_case_ids'] = ids
+    run.save(update_fields=['artifacts'])
+    append_stage_log(run, f'第二批业务深度用例：{len(ids)} 条（tags 已标记溯源）', 'success')
+    logger.info('第二批业务用例生成完成：%d 条', len(ids))
+    return ids
 
 
 def _adopt_to_testcases_with_steps(task, project, user):
@@ -350,7 +624,20 @@ def _get_or_create_generation_task(run, cfg, writer_model, writer_prompt):
                 .filter(project=run.project, title=run.name, created_by=run.created_by)
                 .order_by('-created_at').first())
     if existing is not None:
-        logger.info(f'复用已有生成任务 {existing.task_id}')
+        # P1-3：复用时回写最新 writer 配置，避免"改了配置但重跑仍用旧模型"，
+        # 同时保证 token 段显示的 model 与实际调用一致。
+        updated = False
+        if existing.writer_model_config_id != (writer_model.id if writer_model else None):
+            existing.writer_model_config = writer_model
+            updated = True
+        if existing.writer_prompt_config_id != (writer_prompt.id if writer_prompt else None):
+            existing.writer_prompt_config = writer_prompt
+            updated = True
+        if updated:
+            existing.save(update_fields=['writer_model_config', 'writer_prompt_config', 'updated_at'])
+            logger.info(f'复用已有生成任务 {existing.task_id}（已同步最新 writer 配置）')
+        else:
+            logger.info(f'复用已有生成任务 {existing.task_id}')
         return existing
     return TestCaseGenerationTask.objects.create(
         task_id=f"PL-{uuid.uuid4().hex[:12]}",
@@ -406,54 +693,68 @@ def clear_pipeline_artifacts(artifacts):
       自动评审（级联删 ReviewAssignment 与 testcases M2M 中间表）、
       接口集合（级联删 ApiRequest / RequestHistory / TestSuiteRequest 等）、需求生成任务。
     """
-    from apps.testcases.models import TestCase, TestCaseStep
-    from apps.ui_automation.models import TestCase as UiTestCase, TestCaseStep as UiTestCaseStep
-    from apps.reviews.models import TestCaseReview
-    from apps.requirement_analysis.models import TestCaseGenerationTask
-    from apps.api_testing.models import ApiCollection
-
     a = artifacts or {}
+    failures = []
 
-    # 1) 功能用例 + 步骤
-    tc_ids = [i for i in (a.get('testcase_ids') or []) if i]
-    if tc_ids:
-        TestCaseStep.objects.filter(testcase_id__in=tc_ids).delete()
-        TestCase.objects.filter(id__in=tc_ids).delete()
+    def _safe_delete(label, fn):
+        """每段删除独立容错：单段失败记录后继续，不让一处失败毁掉整个重跑。"""
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f'{label}: {exc}')
+            logger.warning(f'clear_pipeline_artifacts: {label} 清理失败（继续）: {exc}')
 
-    # 2) UI 自动化用例 + 步骤
-    ui_ids = [i for i in (a.get('ui_case_ids') or []) if i]
-    if ui_ids:
-        UiTestCaseStep.objects.filter(test_case_id__in=ui_ids).delete()
-        UiTestCase.objects.filter(id__in=ui_ids).delete()
+    def _delete_functional():
+        from apps.testcases.models import TestCase, TestCaseStep
+        tc_ids = [i for i in (a.get('testcase_ids') or []) if i]
+        if tc_ids:
+            TestCaseStep.objects.filter(testcase_id__in=tc_ids).delete()
+            TestCase.objects.filter(id__in=tc_ids).delete()
 
-    # 2.5) 流水线自动采集的 UI 元素（绑定在本轮生成的用例步骤上）
-    # 在 UI 步骤删除之后再清元素，并仅删除已无步骤引用的孤儿元素，
-    # 避免误删被其他（非本轮）用例复用的元素。
-    elem_ids = [i for i in (a.get('ui_element_ids') or []) if i]
-    if elem_ids:
-        referenced = set(
-            UiTestCaseStep.objects.filter(element_id__in=elem_ids)
-            .values_list('element_id', flat=True)
-        )
-        orphan_ids = [eid for eid in elem_ids if eid not in referenced]
-        if orphan_ids:
+    def _delete_ui_cases():
+        from apps.ui_automation.models import TestCase as UiTestCase, TestCaseStep as UiTestCaseStep
+        ui_ids = [i for i in (a.get('ui_case_ids') or []) if i]
+        if ui_ids:
+            UiTestCaseStep.objects.filter(test_case_id__in=ui_ids).delete()
+            UiTestCase.objects.filter(id__in=ui_ids).delete()
+
+    def _delete_ui_elements():
+        # 严格按 artifacts 记录的 ID 删除（用户铁律：不捞现存记录再决定删什么）。
+        # 元素由 _ensure_element 按 (project, page, name) get_or_create，删除后可自动重建。
+        elem_ids = [i for i in (a.get('ui_element_ids') or []) if i]
+        if elem_ids:
             from apps.ui_automation.models import Element
-            Element.objects.filter(id__in=orphan_ids).delete()
+            Element.objects.filter(id__in=elem_ids).delete()
 
-    # 3) 自动评审（级联删 ReviewAssignment 与 testcases M2M 中间表）
-    review_id = a.get('review_id')
-    if review_id:
-        TestCaseReview.objects.filter(id=review_id).delete()
+    def _delete_review():
+        from apps.reviews.models import TestCaseReview
+        review_id = a.get('review_id')
+        if review_id:
+            TestCaseReview.objects.filter(id=review_id).delete()
 
-    # 4) 接口集合（级联删 ApiRequest / RequestHistory / TestSuiteRequest 等）
-    collection_id = a.get('api_collection_id')
-    if collection_id:
-        ApiCollection.objects.filter(id=collection_id).delete()
+    def _delete_collection():
+        from apps.api_testing.models import ApiCollection
+        collection_id = a.get('api_collection_id')
+        if collection_id:
+            ApiCollection.objects.filter(id=collection_id).delete()
 
-    # 5) 需求生成任务（删除后 run_phase1 会重建，确保重新生成而非复用旧结果）
-    task_id = a.get('requirement_task_id')
-    if task_id:
-        TestCaseGenerationTask.objects.filter(task_id=task_id).delete()
+    def _delete_generation_task():
+        from apps.requirement_analysis.models import TestCaseGenerationTask
+        task_id = a.get('requirement_task_id')
+        if task_id:
+            TestCaseGenerationTask.objects.filter(task_id=task_id).delete()
+
+    # UI 步骤先于元素删除（避免步骤残留引用），其余顺序无关
+    _safe_delete('功能用例', _delete_functional)
+    _safe_delete('UI用例', _delete_ui_cases)
+    _safe_delete('UI元素', _delete_ui_elements)
+    _safe_delete('自动评审', _delete_review)
+    _safe_delete('接口集合', _delete_collection)
+    _safe_delete('需求生成任务', _delete_generation_task)
+
+    if failures:
+        logger.warning(
+            f'clear_pipeline_artifacts: {len(failures)}/{6} 段清理失败: {"; ".join(failures)}')
 
 
 def _assert_explore_yielded(run, strategy, request_count, page_snapshot_count,
@@ -482,13 +783,22 @@ def _assert_explore_yielded(run, strategy, request_count, page_snapshot_count,
     effective = request_count if api_request_count is None else api_request_count
     if effective > 0:
         return
-    if page_snapshot_count > 0:
+
+    # P1-2：接口站点 0 请求不得被页面快照豁免。此前只要有任何页面快照就放行，
+    # 导致「配了测试环境却 0 接口」仍走到 completed、接口集合为空。
+    has_api_site = (api_request_count is not None) or any(
+        (r or {}).get('role') == 'api' for r in (site_reports or []))
+    if page_snapshot_count > 0 and not has_api_site:
         logger.warning(
-            '策略 %s 未采集到接口请求（接口站点 %s），但遍历到 %d 个页面快照'
-            '（站点可能无 XHR/Fetch 接口，继续生成 UI 用例）',
-            strategy, effective, page_snapshot_count,
+            '策略 %s 未采集到接口请求，但遍历到 %d 个页面快照'
+            '（无接口站点、站点可能无 XHR/Fetch 接口，继续生成 UI 用例）',
+            strategy, page_snapshot_count,
         )
         return
+    if page_snapshot_count > 0 and has_api_site:
+        logger.warning(
+            '策略 %s：存在接口站点但采集到 0 个接口请求（页面快照 %d 个），'
+            '按 fail-hard 判定为失败（P1-2）', strategy, page_snapshot_count)
     if strategy == 'swagger':
         msg = ('Swagger 规范解析出 0 个接口：规范为空、URL 不可达或格式不符。'
                '请检查 swagger_url 后重试。')
@@ -526,8 +836,53 @@ def _assert_explore_yielded(run, strategy, request_count, page_snapshot_count,
                 msg += ('。其中至少一站的浏览器进程中途崩溃（CDP 连接中断），'
                         '本轮剩余步数不会再产出数据，建议直接重跑；'
                         '若反复发生请改用「手动指令探索（Playwright）」模式。')
+            # 全部站点同因「LLM 侧」失败 → 头号原因必须写成网关，不能是「登录失效 /
+            # 站点不可达」（PITFALLS #36：报错归因错比不报错更难查）。
+            # 2026-11-19 实测即是此场景：网关饱和 3.5 分钟，两站全挂在预检上。
+            _site_errs = [str(r.get('error') or '') for r in site_reports]
+            if _site_errs and all(_site_errs) and all(
+                    ('LLM 网关' in e or 'LLM 端点' in e) for e in _site_errs):
+                msg = ('浏览器探索在全部站点上都因 LLM 侧失败，与目标站点/登录配置无关：'
+                       f'{_site_errs[0][:220]} 逐站明细：{detail}')
     _fail_run(run, 'browser_exploring', msg)
     raise RuntimeError(msg)
+
+class PipelineCancelled(RuntimeError):
+    """用户强制终止流水线：阶段边界检查命中时抛出，停止后续阶段。"""
+
+
+def _beat(run):
+    """刷新 ``last_heartbeat``——mark_zombie_runs 判定僵尸的唯一依据。
+
+    调用点：① 每个阶段边界的 _check_cancelled；② UI 用例逐页生成的循环内
+    （该阶段按页串行调 LLM，多页面站点可能远超 30 分钟）。
+    心跳写失败绝不影响主流程：误判僵尸的代价远小于中断正常流水线。
+    """
+    try:
+        from .models import PipelineRun
+        PipelineRun.objects.filter(pk=run.pk).update(last_heartbeat=timezone.now())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f'刷新心跳失败（忽略）: {e}')
+
+
+def _check_cancelled(run):
+    """阶段边界检查强制终止标志 + 刷新心跳。
+
+    cancel action 在另一进程写 artifacts.cancel_requested=True，worker 持有的
+    run 是旧对象，因此这里单独查库（不 refresh_from_db，避免覆盖 worker 内存里
+    尚未 save 的 stage_logs/artifacts）。命中即抛 PipelineCancelled。
+    """
+    _beat(run)
+    try:
+        from .models import PipelineRun
+        latest = (PipelineRun.objects.filter(pk=run.pk)
+                  .values_list('artifacts', flat=True).first())
+        if latest and latest.get('cancel_requested'):
+            raise PipelineCancelled(f'流水线 {run.id} 已被用户终止')
+    except PipelineCancelled:
+        raise
+    except Exception as e:
+        logger.warning(f'检查取消标志失败（继续运行）: {e}')
 
 
 def _fail_run(run, stage_key, msg):
@@ -886,6 +1241,9 @@ def _generate_ui_cases_from_snapshots(page_snapshots, project, user,
         # 页面间间隔，避免连续快速请求触发智谱限流（首页不打，避免无谓延迟）
         if idx > 1:
             time.sleep(UI_PAGE_INTERVAL)
+        # 逐页刷心跳：多页面站点串行调 LLM 可能远超僵尸判定阈值
+        if run is not None:
+            _beat(run)
         url = snap.get('url', '')
         try:
             ids, elem_ids = _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder)
@@ -915,10 +1273,19 @@ def _generate_ui_cases_from_snapshots(page_snapshots, project, user,
                 first_error = exc
 
     if not all_ui_ids:
-        detail = f'（根因：{first_error}）' if first_error else ''
+        if first_error is not None:
+            raise RuntimeError(
+                'UI 用例生成失败：所有页面的 writer 模型调用均失败。'
+                f'根因：{first_error}。请检查 writer 模型可用性/配置。'
+            )
+        # 模型调用成功、但输出空数组/无可引用元素：不能甩锅模型可用性，
+        # 否则会把「探索只采到首页」误诊成「writer 配置坏了」（2026-11-20 事故）。
         raise RuntimeError(
-            'UI 用例生成失败：所有页面均未生成有效用例。'
-            f'建议检查 writer 模型可用性/配置。{detail}'
+            'UI 用例生成失败：writer 模型调用成功，但所有页面均返回 0 条用例。'
+            f'本轮共 {total} 个页面快照、{skipped_pages} 个页面无有效产出；'
+            '常见原因是快照只采集到首页/登录页、缺少可引用的业务元素与对话框表单，'
+            '或浏览器探索深度不足。建议检查 ai_explore 是否完整遍历页面及 '
+            'page_snapshots 内容质量，而非 writer 模型配置。'
         )
     logger.info('基于 %d 个页面快照逐页共生成 %d 条 UI 自动化用例（跳过 %d 个空页）',
                 total, len(all_ui_ids), skipped_pages)
@@ -967,6 +1334,7 @@ def _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder=
         except asyncio.TimeoutError:
             raise RuntimeError('UI 用例生成超时（>600s），请稍后重试或检查 writer 模型可用性。')
     finally:
+        asyncio.set_event_loop(None)
         loop.close()
 
     content = (resp.get('choices', [{}])[0].get('message', {}).get('content', '') or '')
@@ -1062,6 +1430,9 @@ def run_phase1(pipeline_run_id, api_credentials=None):
     # token 用量采集 holder（位点 A 在 Stage1，位点 B 在 Stage6 接口分析，位点 C 在 UI 用例生成）
     usage_b = None
     usage_c = None
+    # api_scan 关闭时 Stage 3/3.5/4 整段不执行，但收尾日志与 token 归集会读它，
+    # 必须在此显式初始化，否则 NameError（api_scan.enabled=False 的流水线必然踩到）。
+    ui_case_ids = []
 
     # 幂等保护
     if run.status == 'completed':
@@ -1081,10 +1452,38 @@ def run_phase1(pipeline_run_id, api_credentials=None):
         append_stage_log(run, f'流水线启动：{run.name}', 'info')
 
     # ── Stage 0: 前置检查 ──
-    writer_model, writer_prompt = _resolve_writer_configs()
-    append_stage_log(run, '前置检查通过：已加载 writer 模型与提示词配置', 'info')
+    # 先落一次运行态再检查：tasks.run_pipeline_phase1 的失败兜底只覆盖运行态
+    # （analyzing..reviewing），status 仍为 created/queued 时在此抛异常，run 会
+    # 静默卡在「已创建」而不会被标 failed。
+    run.status = 'analyzing'
+    run.current_stage = '前置检查'
+    run.save()
+
+    try:
+        writer_model, writer_prompt = _resolve_writer_configs()
+        append_stage_log(run, '前置检查通过：已加载 writer 模型与提示词配置', 'info')
+
+        # 接口分析阶段的模型配置也必须在前置检查拦住：api_scan 启用时 Stage 4 必然
+        # 执行，若拖到那时才发现配置缺失，前面的需求分析 + 浏览器探索 + UI 用例生成
+        # （实测单条流水线可达 40 分钟以上）全部白跑。
+        if api_scan_cfg.get('enabled'):
+            from apps.api_testing.services import _resolve_api_analysis_config
+            if not _resolve_api_analysis_config():
+                raise RuntimeError(
+                    '流水线前置条件缺失：没有可用的接口分析模型配置。'
+                    '请在「AI 配置中心」激活 writer（或 reviewer）角色的模型，'
+                    '或在「接口自动化 → AI 服务配置」中激活 description 角色。'
+                )
+            append_stage_log(run, '前置检查通过：已加载接口分析模型配置', 'info')
+    except RuntimeError as exc:
+        # 前置检查失败在此自行收口，不依赖 Celery 任务的失败兜底——
+        # 直接调用路径（测试 / 同步执行）没有外层兜底，run 会卡在运行态。
+        # 前端步骤条没有「前置检查」这一格，失败归到第一步「需求分析」。
+        _fail_run(run, 'analyzing', str(exc))
+        raise
 
     # ── Stage 1: 需求分析（幂等复用 task） ──
+    _check_cancelled(run)
     run.status = 'analyzing'
     run.current_stage = '需求分析中'
     run.progress = 10
@@ -1101,7 +1500,19 @@ def run_phase1(pipeline_run_id, api_credentials=None):
     # token 用量采集（位点 A：writer 模型需求生成）
     usage_a = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
     if task.status != 'completed':
-        _run_generation(task, usage_holder=usage_a)
+        # 2026-11-23：页面识别模式把已加密落库的登录凭据解密后在内存中传给 Stage1，
+        # 让需求分析阶段的 browser agent 能先登录再读业务页面，而非只看到登录表单。
+        # 探索阶段（Stage2）复用同一份 credentials_enc，这里只是提前到 Stage1 使用。
+        stage1_credentials = {}
+        if task.task_type == 'ai_recognition':
+            # 与 Stage2 同优先级：运行时入参优先，否则用落库密文解密。
+            stage1_credentials = api_credentials or {}
+            if not stage1_credentials:
+                _stage1_api_scan = (run.input_config or {}).get('api_scan') or {}
+                _stage1_enc = _stage1_api_scan.get('credentials_enc')
+                if _stage1_enc:
+                    stage1_credentials = _decrypt_credentials(_stage1_enc) or {}
+        _run_generation(task, usage_holder=usage_a, credentials=stage1_credentials)
     if task.status != 'completed':
         raise RuntimeError(task.error_message or '需求生成未完成')
     usage_a['model'] = writer_model.model_name
@@ -1111,7 +1522,14 @@ def run_phase1(pipeline_run_id, api_credentials=None):
     append_stage_log(run, '需求分析完成', 'success')
     run.save()
 
+    # ── Stage 1.5: 业务模型提取（2026-11-23，无条件；失败只警告不阻断） ──
+    # text 模式从 requirement_text 提取；ai_recognition 模式 requirement_text 恒为 0，
+    # 改用 _run_generation 暂存在 generation_log 的结构化页面内容。
+    # 产物写 run.artifacts['business_model']，供第二批用例与跨页 UI 用例使用。
+    _extract_and_store_business_model(run, task)
+
     # ── Stage 2: 写用例（含步骤，幂等 + 事务） ──
+    _check_cancelled(run)
     run.status = 'writing_cases'
     run.current_stage = '写入用例中'
     run.save()
@@ -1141,6 +1559,7 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             or (api_scan_cfg.get('explore_mode') or 'manual')
         ).lower()
 
+        _check_cancelled(run)
         run.status = 'browser_exploring'
         run.current_stage = '浏览器探索中'
         run.progress = 55
@@ -1295,11 +1714,31 @@ def run_phase1(pipeline_run_id, api_credentials=None):
                                 (traffic or {}).get('site_reports'),
                                 (traffic or {}).get('api_request_count'))
 
+        # ── Stage 3.2: 页面图聚合（2026-11-23，仅探索模式）──
+        # 纯代码聚合快照出边，零 LLM 调用；合并进 Stage 1.5 的业务模型。
+        # 从 artifacts 读而非局部变量：swagger 策略不产生 page_snapshots 局部变量。
+        _merge_page_graph_into_business_model(run, run.artifacts.get('page_snapshots') or [])
+
+        # ── Stage 3.25: 基于快照业务语义补提取（2026-11-23 Bug3 修复）──
+        # Stage 1.5 时快照尚未产生：ai_recognition 模式（财务系统）当时只有
+        # 登录页内容，提取出的全是「登录校验」通用规则。快照出来后 title /
+        # 按钮文本 / 导航链接才是真实业务素材（登记实收/去催收/资金台账），
+        # 这里补一次 LLM 提取，合并进业务模型供第二批用例使用。
+        _extract_business_model_from_snapshots_stage(run, task)
+
+        # ── Stage 3.3: 第二批业务深度用例（基于完整业务模型）──
+        # 不重排阶段：首批已落库，这里只补充业务规则/状态流转/跨页流。
+        # 提取或生成失败只 warning，不阻断后续 UI 用例与接口分析。
+        business_case_ids = run.artifacts.get('business_case_ids') or []
+        if not business_case_ids:
+            _generate_business_cases_from_model(run, task)
+
         # ── Stage 3.5: UI 用例生成（基于浏览器探索的页面快照，第二批）──
         # 仅当浏览器探索真正采集到页面快照时才生成；swagger 策略无页面快照则跳过。
         # 幂等：已存在 ui_case_ids（重跑且已生成过）则跳过，避免重复落库。
         ui_case_ids = run.artifacts.get('ui_case_ids') or []
         if page_snapshot_count > 0 and not ui_case_ids:
+            _check_cancelled(run)
             run.status = 'generating_ui_cases'
             run.current_stage = 'UI用例生成中'
             run.progress = 72
@@ -1318,8 +1757,13 @@ def run_phase1(pipeline_run_id, api_credentials=None):
                     )
             except Exception as exc:
                 # 失败不降级（用户铁律：宁愿不生产用例都不要降级）
-                _fail_run(run, 'generating_ui_cases', f'UI 用例生成失败：{exc}')
-                raise RuntimeError(f'UI 用例生成失败：{exc}') from exc
+                # 统一前缀：_generate_ui_cases_* 抛出的异常自带前缀，其他异常
+                # （事务/取消等）不带，两路归一，避免「失败：失败：」双前缀。
+                msg = str(exc)
+                if not msg.startswith('UI 用例生成失败'):
+                    msg = f'UI 用例生成失败：{msg}'
+                _fail_run(run, 'generating_ui_cases', msg)
+                raise RuntimeError(msg) from exc
             if not ui_case_ids:
                 _fail_run(run, 'generating_ui_cases',
                           'UI 用例生成完成但解析出 0 条用例（疑似模型输出被截断或格式不符）')
@@ -1336,6 +1780,7 @@ def run_phase1(pipeline_run_id, api_credentials=None):
 
         # ── Stage 4: AI 接口分析 ──
         if api_ids:
+            _check_cancelled(run)
             run.status = 'api_analyzing'
             run.current_stage = '接口分析中'
             run.progress = 75
@@ -1343,7 +1788,25 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             run.save()
             from apps.api_testing.services import analyze_api_requests
             usage_b = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
-            analyze_api_requests(api_ids, api_scan_cfg.get('instruction', ''), usage_holder=usage_b)
+            # 兜底：analyze_api_requests 正常路径内部已捕获异常并返回 failed=True，
+            # 但配置解析/DB 写入等意外异常仍可能冒出。若不接住，run 会停在
+            # api_analyzing 且无 error_message（其他阶段都有同类兜底）。
+            try:
+                api_res = analyze_api_requests(
+                    api_ids, api_scan_cfg.get('instruction', ''), usage_holder=usage_b)
+            except Exception as exc:
+                _fail_run(run, 'api_analyzing', f'AI 接口分析异常：{exc}')
+                raise RuntimeError(f'AI 接口分析异常：{exc}') from exc
+            # 失败不降级（用户铁律）：LLM 调用失败或配置缺失时整条流水线失败，
+            # 不再静默走 completed。analyze_api_requests 保证不覆盖原始 description。
+            if api_res.get('failed'):
+                _fail_run(run, 'api_analyzing',
+                          f'AI 接口分析失败：{api_res.get("reason", "LLM 调用失败")}')
+                raise RuntimeError(run.error_message)
+            if api_res.get('skipped'):
+                _fail_run(run, 'api_analyzing',
+                          f'AI 接口分析未执行：{api_res.get("reason", "配置缺失")}')
+                raise RuntimeError(run.error_message)
 
         run.artifacts.update({
             'api_request_count': request_count,
@@ -1354,9 +1817,17 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             'page_snapshot_count': page_snapshot_count,
         })
 
+    # ── Stage 4.5: 第二批业务用例兜底（纯 text 模式走这里；探索模式已在 Stage 3.3 生成）──
+    # 幂等键 business_case_ids 保证两种模式都只生成一次。
+    business_case_ids = run.artifacts.get('business_case_ids') or []
+    if not business_case_ids:
+        _generate_business_cases_from_model(run, task)
+        business_case_ids = run.artifacts.get('business_case_ids') or []
+
     # ── Stage 5: 评审自动通过（移至浏览器探索 + 接口分析之后）──
     auto_review = run.options.get('auto_review', True)
     if auto_review:
+        _check_cancelled(run)
         run.status = 'reviewing'
         run.current_stage = '评审中'
         run.progress = 90
@@ -1364,8 +1835,12 @@ def run_phase1(pipeline_run_id, api_credentials=None):
         run.save()
 
         if not run.artifacts.get('review_id'):
+            # 2026-11-23：第二批业务深度用例并入评审，否则其质量无法被验收指标观测。
+            review_case_ids = list(dict.fromkeys(
+                list(testcase_ids) + list(business_case_ids)
+            ))
             with transaction.atomic():
-                review = _auto_review(testcase_ids, run)
+                review = _auto_review(review_case_ids, run)
                 run.artifacts['review_id'] = review.id
 
     # ── Token 用量归集（位点 A 需求生成 + 位点 B 接口分析）──
@@ -1379,8 +1854,9 @@ def run_phase1(pipeline_run_id, api_credentials=None):
             'completion_tokens': usage_a.get('completion_tokens', 0),
             'total_tokens': usage_a.get('total_tokens', 0),
         })
-    # 接口分析只要"确实跑了"（api 启用且抓到请求并调用了 LLM）就展示该段
-    if api_scan_cfg.get('enabled') and usage_b is not None:
+    # 接口分析：与 A/C 位点口径统一——仅在确实产生 token 时展示该段。
+    # 此前 usage_b 无条件初始化为全 0 字典，失败/跳过时仍显示一条 0-token 段。
+    if api_scan_cfg.get('enabled') and usage_b and (usage_b.get('total_tokens') or 0) > 0:
         token_segments.append({
             'stage': 'api_analysis',
             'label': '接口分析 (description)',

@@ -64,8 +64,8 @@ export default {
     delete: '删除',
     editProvider: '编辑配置',
     extraConfig: '额外配置',
-    temperature: 'Temperature',
-    maxTokens: 'Max Tokens',
+    temperature: '温度',
+    maxTokens: '最大 Token 数',
     validation: {
       providerRequired: '请选择 Provider 类型',
       nameRequired: '请输入配置名称',

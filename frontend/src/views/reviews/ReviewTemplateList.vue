@@ -29,18 +29,25 @@
       >
         <template #header>
           <div class="card-header">
-            <span class="template-name">{{ template.name }}</span>
+            <span class="template-name">
+              {{ template.name }}
+              <el-tag v-if="template.is_builtin" type="info" size="small" class="builtin-tag">
+                {{ $t('reviewTemplate.builtinTag') }}
+              </el-tag>
+            </span>
             <div class="card-actions">
               <el-button link type="primary" @click="useTemplate(template)">{{ $t('reviewTemplate.useTemplate') }}</el-button>
-              <el-button link type="warning" @click="editTemplate(template)">{{ $t('reviewTemplate.edit') }}</el-button>
-              <el-popconfirm
-                :title="$t('reviewTemplate.deleteConfirm')"
-                @confirm="deleteTemplate(template.id)"
-              >
-                <template #reference>
-                  <el-button link type="danger">{{ $t('reviewTemplate.delete') }}</el-button>
-                </template>
-              </el-popconfirm>
+              <template v-if="!template.is_builtin">
+                <el-button link type="warning" @click="editTemplate(template)">{{ $t('reviewTemplate.edit') }}</el-button>
+                <el-popconfirm
+                  :title="$t('reviewTemplate.deleteConfirm')"
+                  @confirm="deleteTemplate(template.id)"
+                >
+                  <template #reference>
+                    <el-button link type="danger">{{ $t('reviewTemplate.delete') }}</el-button>
+                  </template>
+                </el-popconfirm>
+              </template>
             </div>
           </div>
         </template>
@@ -50,14 +57,18 @@
             <div class="info-item">
               <span class="info-label">{{ $t('reviewTemplate.projectLabel') }}</span>
               <span class="info-value">
-                {{ Array.isArray(template.project)
-                    ? template.project.map(p => p.name).join(', ')
-                    : (template.project?.name || $t('reviewTemplate.noData')) }}
+                {{ template.is_builtin && !template.project?.length
+                    ? $t('reviewTemplate.allProjects')
+                    : (Array.isArray(template.project)
+                        ? template.project.map(p => p.name).join(', ')
+                        : (template.project?.name || $t('reviewTemplate.noData'))) }}
               </span>
             </div>
             <div class="info-item">
               <span class="info-label">{{ $t('reviewTemplate.creatorLabel') }}</span>
-              <span class="info-value">{{ template.creator?.username }}</span>
+              <span class="info-value">
+                {{ template.is_builtin ? $t('reviewTemplate.systemBuiltin') : (template.creator?.username || $t('reviewTemplate.noData')) }}
+              </span>
             </div>
             <div class="info-item">
               <span class="info-label">{{ $t('reviewTemplate.createdAtLabel') }}</span>
@@ -396,6 +407,11 @@ onMounted(() => {
     .template-name {
       font-weight: 600;
       font-size: 16px;
+
+      .builtin-tag {
+        margin-left: 8px;
+        vertical-align: middle;
+      }
     }
     
     .card-actions {

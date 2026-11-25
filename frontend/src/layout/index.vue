@@ -646,6 +646,11 @@ const handleCommand = (command) => {
   :deep(.el-menu-item) {
     font-size: 14px;
   }
+
+  // 子菜单项没有图标，单独缩进到与一级菜单文字对齐（一级文字约在 x=49px）
+  :deep(.el-sub-menu > .el-menu > .el-menu-item) {
+    padding-left: 48px !important;
+  }
 }
 
 .el-menu--collapse {

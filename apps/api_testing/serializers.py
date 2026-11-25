@@ -97,7 +97,7 @@ class EnvironmentSerializer(serializers.ModelSerializer):
         model = Environment
         fields = [
             'id', 'name', 'scope', 'project', 'project_name', 'variables', 'is_active',
-            'health_check_url', 'is_healthy', 'last_health_check', 'sort_order',
+            'verify_ssl', 'health_check_url', 'is_healthy', 'last_health_check', 'sort_order',
             'created_by', 'created_at', 'updated_at'
         ]
         read_only_fields = ['created_at', 'updated_at', 'created_by', 'project_name', 'is_healthy', 'last_health_check']

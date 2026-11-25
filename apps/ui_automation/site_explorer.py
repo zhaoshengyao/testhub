@@ -794,12 +794,17 @@ async def _dismiss_modals(page):
         return False
 
 
-async def _interact_page(page, max_interactions=5):
+async def _interact_page(page, max_interactions=5, outbound_links=None):
     """在当前页面安全交互，触发更多 API 请求。
-    
+
     策略：遍历可见按钮类元素，跳过危险操作词，逐个 click + wait。
+
+    2026-11-23 业务深度优化：点击前后对比 URL，若变化则记录一条出边到
+    outbound_links——后台系统按钮跳转靠 JS（router.push）没有 href，
+    这是唯一能采到「列表→详情」这类业务流转的证据。
     """
     clicked = 0
+    links = outbound_links if outbound_links is not None else []
 
     for sel in _SAFE_CLICK_SELECTORS:
         if clicked >= max_interactions:
@@ -810,12 +815,22 @@ async def _interact_page(page, max_interactions=5):
                 if clicked >= max_interactions:
                     break
                 try:
-                    text = (await el.text_content() or '').strip().lower()
-                    if any(kw in text for kw in _DANGEROUS_KEYWORDS):
+                    text = (await el.text_content() or '').strip()
+                    if any(kw in text.lower() for kw in _DANGEROUS_KEYWORDS):
                         continue
+                    before = page.url
                     await el.click(timeout=3000)
                     await page.wait_for_timeout(1500)
                     clicked += 1
+                    after = page.url
+                    if after and after != before:
+                        links.append({
+                            'from': _normalize_page_id(before),
+                            'to': _normalize_page_id(after),
+                            'trigger': f'click [{text[:40]}]' if text else 'click',
+                            'element_index': None,
+                            'observed_url_change': True,
+                        })
                     # 点击可能触发模态弹窗（实测"新建目标"弹 dialog），不关会把
                     # 侧边栏菜单全部遮死，导致后续遍历全军覆没
                     await _dismiss_modals(page)
@@ -1103,6 +1118,40 @@ async def _discover_dialogs(page, snapshot):
     return snapshot
 
 
+# 业务语义 query 白名单（2026-11-23）：财务审批的状态常写在 ?status=pending 里，
+# 这是状态流转的直接证据，规范化 page_id 时必须保留；只脱敏纯数字 ID 与追踪参数。
+_BUSINESS_QUERY_KEYS = {'status', 'type', 'tab', 'mode', 'step', 'action', 'state', 'category'}
+_TRACKING_QUERY_KEYS = {'timestamp', 't', '_t', 'random', 'nonce', 'r'}
+
+
+def _normalize_page_id(url: str) -> str:
+    """规范化页面标识：保留业务语义 query，脱敏纯数字 ID 段与追踪参数。
+
+    例：
+      /finance/ledger?status=pending&t=123  → /finance/ledger?status=pending
+      /finance/ledger/12345                 → /finance/ledger/{id}
+    """
+    try:
+        parsed = urlparse(url or '')
+        path = parsed.path or '/'
+        # 脱敏纯数字路径段（通常是不稳定的业务主键）
+        path = '/'.join('{id}' if seg.isdigit() else seg for seg in path.split('/'))
+        pairs = parse_qsl(parsed.query, keep_blank_values=False)
+        kept = []
+        for k, v in pairs:
+            if k.lower() in _TRACKING_QUERY_KEYS:
+                continue
+            if k.lower() in _BUSINESS_QUERY_KEYS:
+                kept.append(f'{k}={v}')
+            elif v.isdigit() and len(v) > 4:
+                kept.append(f'{k}={{id}}')
+            else:
+                kept.append(f'{k}={v}')
+        return path + ('?' + '&'.join(kept) if kept else '')
+    except Exception:
+        return url or ''
+
+
 async def _capture_page_snapshot(page):
     """采集当前页面的可交互元素快照。
 
@@ -1111,13 +1160,20 @@ async def _capture_page_snapshot(page):
     - locator：稳定定位器元组 {strategy, value, backups}，供生成阶段
                get_or_create Element 并绑定到用例步骤（解决"无锚点用例"问题）
 
-    Returns: {url, title, elements: [{tag, text/type/placeholder/name/href,
-             index, locator}]}
+    2026-11-23 业务深度优化扩展（均向后兼容，旧字段不变）：
+    - page_id：规范化页面标识（保业务 query、脱敏纯数字 ID）
+    - outbound_links：点击前后 URL 变化感知的出边（由调用方回填）
+    - form_fields：从 elements 派生的表单字段摘要（给业务模型提取用）
+
+    Returns: {url, page_id, title, elements, form_fields, outbound_links, ...}
     """
     snapshot = {
         'url': page.url,
+        'page_id': _normalize_page_id(page.url),
         'title': '',
         'elements': [],
+        'form_fields': [],
+        'outbound_links': [],
     }
 
     try:
@@ -1126,7 +1182,13 @@ async def _capture_page_snapshot(page):
         pass
 
     # 采集整页可交互元素（含稳定 index + locator）
-    snapshot['elements'] = _finalize_elements(await _collect_interactive_elements(page))
+    elements = _finalize_elements(await _collect_interactive_elements(page))
+    snapshot['elements'] = elements
+    # 表单字段摘要：只保留生成业务模型需要的字段，避免把 locator 等噪音塞进 prompt
+    snapshot['form_fields'] = [
+        {k: e.get(k, '') for k in ('tag', 'type', 'placeholder', 'name', 'id', 'text')}
+        for e in elements if e.get('tag') == 'input'
+    ]
 
     # 尝试点开『新增/新建/创建』按钮，采集对话框内的表单字段
     # （供生成完整 CRUD 流；best-effort，失败不影响整页快照）
@@ -1227,6 +1289,42 @@ async def _read_page_identity(page):
     return str(url or ''), str(title or '')
 
 
+def _static_outbound_links(url: str, elements):
+    """从 `<a href>` 派生静态出边（AI 探索模式不点击，无 URL 变化观测）。
+
+    2026-11-23 修复：此前只有 manual 链路的 _interact_page 会产生
+    outbound_links，ai_explore 链路（财务系统用的就是它）快照该字段恒空，
+    导致页面图 0 条流转边、跨页业务流用例 0 条。侧边栏导航链接（如
+    `/finance/ledger`）虽是 JS 路由，但 href 真实存在，可零成本聚合出页面图。
+
+    格式与 _interact_page 的观测出边保持一致，供 build_business_model_from_snapshots 消费。
+    """
+    links = []
+    source_page = _normalize_page_id(url)
+    for el in elements or []:
+        if not isinstance(el, dict) or el.get('tag') != 'link':
+            continue
+        href = str(el.get('href') or '').strip()
+        if not href or href.startswith('#') or href.lower().startswith('javascript:'):
+            continue
+        try:
+            target = urljoin(url, href)
+        except Exception:
+            continue
+        to_page = _normalize_page_id(target)
+        if not to_page or to_page == source_page:
+            continue
+        text = str(el.get('text') or '').strip()[:40]
+        links.append({
+            'from': source_page,
+            'to': to_page,
+            'trigger': f'link [{text}]' if text else 'link',
+            'element_index': el.get('index'),
+            'observed_url_change': False,
+        })
+    return links
+
+
 async def capture_page_snapshot_js(page, max_elements: int = 400):
     """采集当前页面快照——纯 ``page.evaluate`` 实现（AI 探索模式用）。
 
@@ -1239,18 +1337,29 @@ async def capture_page_snapshot_js(page, max_elements: int = 400):
     元素属性与 locator 计算完全复用 manual 模式的 ``_finalize_elements``，
     保证两条链路产出的快照结构一致（Stage3.5 UI 用例生成只认这一种结构）。
 
-    Returns: {url, title, elements: [{tag, text/id/name/placeholder/href,
-             index, locator}]}
+    2026-11-23：补齐 page_id / form_fields / outbound_links，与 manual 链路
+    产出同构（此前 AI 链路缺这三个字段，导致页面图为空）。
+
+    Returns: {url, page_id, title, elements, form_fields, outbound_links, ...}
     """
     raw = _parse_evaluate_result(await page.evaluate(_PAGE_ELEMENTS_JS))
     items = [dict(e) for e in raw if isinstance(e, dict)]
     if max_elements and len(items) > max_elements:
         items = items[:max_elements]
     url, title = await _read_page_identity(page)
+    elements = _finalize_elements(items)
     return {
         'url': url,
+        'page_id': _normalize_page_id(url),
         'title': title,
-        'elements': _finalize_elements(items),
+        'elements': elements,
+        # 表单字段摘要：与 manual 链路同口径（只留 input 的业务属性）
+        'form_fields': [
+            {k: e.get(k, '') for k in ('tag', 'type', 'placeholder', 'name', 'id', 'text')}
+            for e in elements if e.get('tag') == 'input'
+        ],
+        # 静态出边：从导航 href 派生（AI 模式不点击，无 URL 变化观测）
+        'outbound_links': _static_outbound_links(url, elements),
     }
 
 
@@ -1514,7 +1623,12 @@ async def _traverse_site_pages(page, site_url: str, ctx: dict) -> int:
             # 采集快照 + 交互（采集该页可交互元素，供第二批 UI 用例生成）
             snap = await _capture_page_snapshot(page)
             page_snapshots.append(snap)
-            ic = await _interact_page(page, max_interactions)
+            # 2026-11-23：交互中捕获的 URL 变化出边回填到刚落的快照，
+            # 供后续页面图聚合生成跨页业务流用例（无点击路径时为空，不阻断）
+            outbound = []
+            ic = await _interact_page(page, max_interactions, outbound_links=outbound)
+            if outbound:
+                snap['outbound_links'] = outbound
             logger.info(
                 '已访问页面 %d/%d: %s (导航方式=%s, 交互 %d 次, 累计快照 %d)',
                 len(visited_urls), max_pages, cur,

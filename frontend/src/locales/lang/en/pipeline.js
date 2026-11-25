@@ -39,6 +39,7 @@ export default {
 
     // Status
     statusCreated: 'Created',
+    statusQueued: 'Queued',
     statusAnalyzing: 'Analyzing',
     statusWritingCases: 'Writing Cases',
     statusBrowserExploring: 'Browser Exploring',
@@ -52,7 +53,7 @@ export default {
 
     // Source
     sourceText: 'Text Requirement',
-    sourceAiRecognition: 'Prototype Recognition',
+    sourceAiRecognition: 'Page Recognition (Prototype / Test URL)',
 
     // Create form
     pipelineName: 'Pipeline Name',
@@ -78,9 +79,10 @@ export default {
     recognizeSuccess: 'Document recognized, text filled into requirement',
     filledFromDoc: 'Filled from document recognition, editable',
     documentProcessingFailed: 'Document processing failed',
-    targetUrl: 'Prototype/Project URL',
-    targetUrlPlaceholder: 'Enter prototype or project URL',
-    targetUrlRequired: 'URL is required for prototype recognition mode',
+    targetUrl: 'Prototype / Test Environment URL',
+    targetUrlPlaceholder: 'Enter a prototype page or test environment URL',
+    targetUrlRequired: 'URL is required for page recognition mode',
+    targetUrlTip: 'A real browser opens this URL and uses the rendered page as the requirement source. If you have no prototype file, fill in the test environment URL directly. For sites that need login, describe the login flow and the menus/features to cover in the AI Instruction below (credentials are stored in plain text with the config, so do not use production accounts).',
     aiInstruction: 'AI Instruction',
     aiInstructionPlaceholder: 'Optional, extra instructions for AI',
     defaultAiInstruction: 'Generate comprehensive test cases from the requirement, covering normal flows, exception scenarios, and boundary conditions. Each case should include a clear title, preconditions, steps, and expected results.',
@@ -136,6 +138,11 @@ export default {
 
     viewInApiTesting: 'View in API Testing',
     executeAndReport: 'Execute & View Allure Report',
+    openAllureReport: 'Open Allure Report',
+    cancelRun: 'Stop run',
+    cancelRunConfirm: 'Force stop this run? The worker will halt at the next stage boundary; the in-flight LLM call will finish naturally.',
+    cancelRunSuccess: 'Stop requested, waiting for worker to halt',
+    cancelRunFailed: 'Failed to request stop',
     executing: 'Executing...',
     executeReportSuccess: 'Execution done: passed {passed} / failed {failed}',
     executeReportNoAllure: 'Execution done, but Allure report was not generated (Java or Allure tool missing)',
@@ -160,6 +167,7 @@ export default {
     stepAnalyze: 'Analyze',
     stepWriteCases: 'Write Cases',
     stepBrowserExplore: 'Browser Explore',
+    stepGenerateUiCases: 'Generate UI Cases',
     stepReview: 'Review',
     stepScan: 'Scan API',
     stepImport: 'Import API',

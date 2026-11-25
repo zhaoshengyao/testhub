@@ -414,6 +414,7 @@ import ProjectOptions from '@/components/ProjectOptions.vue'
 
 export default {
   name: 'RequirementAnalysisView',
+  components: { ProjectOptions },
   data() {
     return {
       // 全局输出模式设置

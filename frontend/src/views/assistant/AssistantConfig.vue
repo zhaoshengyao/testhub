@@ -81,8 +81,8 @@
               <span class="provider-name">{{ provider.name }}</span>
               <div class="provider-meta">
                 <el-tag v-if="provider.needs_url" size="small" type="info">URL</el-tag>
-                <el-tag v-if="provider.needs_key" size="small" type="warning">Key</el-tag>
-                <el-tag v-if="provider.needs_model" size="small" type="success">Model</el-tag>
+                <el-tag v-if="provider.needs_key" size="small" type="warning">密钥</el-tag>
+                <el-tag v-if="provider.needs_model" size="small" type="success">模型</el-tag>
               </div>
             </div>
           </div>

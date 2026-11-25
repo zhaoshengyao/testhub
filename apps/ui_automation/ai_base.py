@@ -110,9 +110,22 @@ def _is_native_browser_use_llm(llm) -> bool:
     打开原型 13 秒即 6 连败（16:53 / 17:11 两次重跑复现）。
     判定**只认类型定义所在模块**：langchain 模型（langchain_openai.*）挂什么
     属性都不是原生；browser_use 原生模型（browser_use.llm.*）不加属性也是原生。
+
+    2026-11-20 事故（#43 修复自引入）：_ResilientChatOpenAI 继承原生
+    ChatOpenAI，却定义在 apps.ui_automation.browser_explore → 模块名前缀判定
+    失效、被误判成 langchain → 消息消毒塞进 langchain SystemMessage →
+    原生 ainvoke 报 "Unknown message type: langchain_core...SystemMessage"，
+    ai_explore 六步全败。故改为沿 MRO 查祖先的定义模块。
+    不用 isinstance：browser_use.llm.base.BaseChatModel 是带非方法成员的
+    typing.Protocol，issubclass() 会抛 TypeError。
     """
     module = type(llm).__module__ or ''
-    return module.startswith('browser_use')
+    if module.startswith('browser_use'):
+        return True
+    for cls in type(llm).__mro__[1:]:
+        if (cls.__module__ or '').startswith('browser_use'):
+            return True
+    return False
 
 
 def _extract_llm_content(response):
@@ -462,6 +475,41 @@ try:
 except Exception as e:
     logger.error(f"❌ Failed to patch Agent.get_model_output: {e}")
 
+def _normalize_chat_usage(usage):
+    """把 provider 返回的 usage 归一化为 browser-use 的 ChatInvokeUsage。
+
+    browser-use 0.10.1 的 ChatInvokeUsage 要求 prompt_cached_tokens /
+    prompt_cache_creation_tokens / prompt_image_tokens 三个字段存在（pydantic v2
+    无默认值即必填），而自建网关返回的 usage 通常只有 prompt/completion/total
+    三项 → 直接 add_usage 会抛 "3 validation errors"（日志累计 439 条）。
+    这里补齐缺失字段为 0/None，保证统计落库。（P0-6 修复）
+    """
+    try:
+        from browser_use.llm.views import ChatInvokeUsage
+    except Exception:
+        return usage  # 依赖缺失时交回原对象，让原有 try/except 兜底
+    if isinstance(usage, ChatInvokeUsage):
+        return usage
+
+    def _get(name, default=0):
+        if isinstance(usage, dict):
+            return usage.get(name, default)
+        return getattr(usage, name, default)
+
+    try:
+        return ChatInvokeUsage(
+            prompt_tokens=int(_get('prompt_tokens', 0) or 0),
+            prompt_cached_tokens=int(_get('prompt_cached_tokens', 0) or 0),
+            prompt_cache_creation_tokens=int(_get('prompt_cache_creation_tokens', 0) or 0),
+            prompt_image_tokens=int(_get('prompt_image_tokens', 0) or 0),
+            completion_tokens=int(_get('completion_tokens', 0) or 0),
+            total_tokens=int(_get('total_tokens', 0) or 0),
+        )
+    except Exception as e:
+        logger.warning(f"⚠️ usage 归一化失败，保留原对象: {e}")
+        return usage
+
+
 # Patch TokenCost
 try:
     from browser_use.tokens.service import TokenCost
@@ -489,10 +537,9 @@ try:
                 result = await _original_ainvoke(messages, output_format, **kwargs)
                 if getattr(result, 'usage', None):
                     try:
-                        _token_service.add_usage(llm.model, result.usage)
+                        _token_service.add_usage(llm.model, _normalize_chat_usage(result.usage))
                     except Exception as e:
-                        # TokenUsageEntry 校验与 ChatInvokeUsage 字段不匹配（已知问题），
-                        # 统计失败不能影响主流程
+                        # 统计失败不能影响主流程（归一化已覆盖字段不匹配，此为最后兜底）
                         logger.warning(f"Failed to add token usage: {e}")
                 return result
 
@@ -664,7 +711,7 @@ try:
             wrapped = _ResponseWrapper(result, agent_output)
             if hasattr(wrapped, 'usage') and wrapped.usage:
                 try:
-                    _token_service.add_usage(llm.model, wrapped.usage)
+                    _token_service.add_usage(llm.model, _normalize_chat_usage(wrapped.usage))
                 except Exception as e:
                     logger.warning(f"Failed to add token usage: {e}")
 

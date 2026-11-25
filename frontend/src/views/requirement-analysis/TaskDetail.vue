@@ -207,7 +207,7 @@
         </div>
       </div>
 
-      <div v-else class="empty-state">
+      <div v-if="testCases.length === 0" class="empty-state">
         <h3>{{ $t('taskDetail.emptyTitle') }}</h3>
         <p>{{ $t('taskDetail.emptyHint') }}</p>
       </div>
@@ -1338,6 +1338,7 @@ export default {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 20px;
+  margin-top: 20px;
   margin-bottom: 20px;
 }
 
@@ -1616,12 +1617,12 @@ export default {
   min-height: 60px;
 }
 
-/* 文本截断样式 */
+/* 多行展示：预期结果普遍 3 行、最长 5 行，放宽到 5 行避免截断（超出仍省略） */
 .text-truncate {
   overflow: hidden;
   text-overflow: ellipsis;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 5;
   -webkit-box-orient: vertical;
   white-space: pre-wrap;
   line-height: 1.6;

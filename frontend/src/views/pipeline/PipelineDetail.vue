@@ -13,10 +13,21 @@
         v-if="detail.status === 'failed' || detail.status === 'created' || detail.status === 'completed'"
         type="warning"
         :loading="rerunning"
+        :disabled="cancelling"
         @click="handleRetry"
       >
         <el-icon><RefreshRight /></el-icon>
         {{ $t('pipeline.rerun') }}
+      </el-button>
+      <el-button
+        v-if="isActiveStatus(detail.status)"
+        type="danger"
+        plain
+        :loading="cancelling"
+        :disabled="rerunning"
+        @click="handleCancel"
+      >
+        {{ $t('pipeline.cancelRun') }}
       </el-button>
     </div>
 
@@ -131,6 +142,15 @@
       >
         {{ executing ? $t('pipeline.executing') : $t('pipeline.executeAndReport') }}
       </el-button>
+      <el-button
+        v-if="reportUrl"
+        type="primary"
+        plain
+        style="margin-top: 16px; margin-left: 12px"
+        @click="safeOpenUrl(reportUrl)"
+      >
+        {{ $t('pipeline.openAllureReport') }}
+      </el-button>
     </el-card>
 
     <!-- 第四层：运行输入摘要卡（确认这次配对了没，已合并原输入配置/运行选项） -->
@@ -141,7 +161,7 @@
       <el-descriptions :column="1" border>
         <el-descriptions-item label="需求来源">
           <el-tag size="small" :type="resolvedCfg.source === 'text' ? 'primary' : 'warning'">
-            {{ resolvedCfg.source === 'text' ? '文本需求' : '原型识别' }}
+            {{ resolvedCfg.source === 'text' ? $t('pipeline.sourceText') : $t('pipeline.sourceAiRecognition') }}
           </el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="需求文本" v-if="resolvedCfg.requirement_text">
@@ -192,12 +212,12 @@
     </el-card>
 
     <!-- 第四层：产物内联预览卡（全部标题，展开看步骤，不跳模块） -->
-    <el-card shadow="hover" style="margin-bottom: 20px" v-if="preview && (preview.counts.functional || preview.counts.ui || preview.counts.api)">
+    <el-card shadow="hover" style="margin-bottom: 20px" v-if="preview?.counts && (preview.counts.functional || preview.counts.ui || preview.counts.api)">
       <template #header>
         <span>执行产物内联预览</span>
       </template>
       <el-collapse>
-        <el-collapse-item name="functional" v-if="preview.functional.length">
+        <el-collapse-item name="functional" v-if="preview.functional?.length">
           <template #title>功能用例（{{ preview.counts.functional }}）</template>
           <el-table :data="preview.functional" max-height="360" size="small" row-key="id">
             <el-table-column type="expand">
@@ -206,11 +226,15 @@
               </template>
             </el-table-column>
             <el-table-column prop="title" label="标题" min-width="240" show-overflow-tooltip />
-            <el-table-column prop="priority" label="优先级" width="90" />
-            <el-table-column prop="status" label="状态" width="100" />
+            <el-table-column prop="priority" label="优先级" width="90">
+              <template #default="{ row }">{{ getCasePriorityText(row.priority) }}</template>
+            </el-table-column>
+            <el-table-column prop="status" label="状态" width="100">
+              <template #default="{ row }">{{ getCaseStatusText(row.status) }}</template>
+            </el-table-column>
           </el-table>
         </el-collapse-item>
-        <el-collapse-item name="ui" v-if="preview.ui.length">
+        <el-collapse-item name="ui" v-if="preview.ui?.length">
           <template #title>UI 用例（{{ preview.counts.ui }}）</template>
           <el-table :data="preview.ui" max-height="360" size="small" row-key="id">
             <el-table-column type="expand">
@@ -219,11 +243,15 @@
               </template>
             </el-table-column>
             <el-table-column prop="title" label="标题" min-width="240" show-overflow-tooltip />
-            <el-table-column prop="priority" label="优先级" width="90" />
-            <el-table-column prop="status" label="状态" width="100" />
+            <el-table-column prop="priority" label="优先级" width="90">
+              <template #default="{ row }">{{ getCasePriorityText(row.priority) }}</template>
+            </el-table-column>
+            <el-table-column prop="status" label="状态" width="100">
+              <template #default="{ row }">{{ getCaseStatusText(row.status) }}</template>
+            </el-table-column>
           </el-table>
         </el-collapse-item>
-        <el-collapse-item name="api" v-if="preview.api.length">
+        <el-collapse-item name="api" v-if="preview.api?.length">
           <template #title>接口（{{ preview.counts.api }}）</template>
           <el-table :data="preview.api" max-height="360" size="small" row-key="id">
             <el-table-column prop="method" label="方法" width="90" />
@@ -294,7 +322,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { getPipelineRunDetail, retryPipelineRun, getPipelineHealth } from '@/api/pipeline'
+import { getPipelineRunDetail, retryPipelineRun, cancelPipelineRun, getPipelineHealth, isActiveStatus } from '@/api/pipeline'
 import { executeCollectionAndReport, getTestExecution } from '@/api/api-testing'
 import { safeOpenUrl } from '@/utils/safeOpen'
 
@@ -305,7 +333,9 @@ const { t } = useI18n()
 const detail = ref({})
 const loading = ref(false)
 const executing = ref(false)
+const reportUrl = ref('')
 const rerunning = ref(false)
+const cancelling = ref(false)
 const health = ref({ redis: false, worker: false, busy: false })
 const elapsed = ref('')
 const logPanelRef = ref(null)
@@ -319,16 +349,20 @@ const ALL_STAGES = [
   { key: 'analyzing', label: t('pipeline.stepAnalyze') },
   { key: 'writing_cases', label: t('pipeline.stepWriteCases') },
   { key: 'browser_exploring', label: t('pipeline.stepBrowserExplore') },
+  { key: 'generating_ui_cases', label: t('pipeline.stepGenerateUiCases') },
   { key: 'api_analyzing', label: t('pipeline.stepAnalyzeApi') },
   { key: 'reviewing', label: t('pipeline.stepReview') },
 ]
 const API_STEP_KEYS = ['browser_exploring', 'api_analyzing']
+const UI_STEP_KEYS = ['generating_ui_cases']
 
 const visibleStages = computed(() => {
   const cfg = detail.value.input_config || {}
   const scan = cfg.api_scan || {}
+  const ui = cfg.ui_automation || {}
   return ALL_STAGES.filter((s) => {
     if (API_STEP_KEYS.includes(s.key)) return !!scan.enabled
+    if (UI_STEP_KEYS.includes(s.key)) return !!ui.enabled
     return true
   })
 })
@@ -352,9 +386,6 @@ function stepStatusOf(index) {
 }
 
 const healthBannerClass = computed(() => (health.value.worker ? 'hb-ok' : 'hb-bad'))
-
-const isActiveStatus = (st) =>
-  ['created', 'analyzing', 'writing_cases', 'browser_exploring', 'api_analyzing', 'reviewing'].includes(st)
 
 async function loadHealth() {
   try {
@@ -396,6 +427,7 @@ function scrollLogToBottom() {
 
 const statusMap = {
   created: t('pipeline.statusCreated'),
+  queued: t('pipeline.statusQueued'),
   analyzing: t('pipeline.statusAnalyzing'),
   writing_cases: t('pipeline.statusWritingCases'),
   browser_exploring: t('pipeline.statusBrowserExploring'),
@@ -412,9 +444,28 @@ function statusLabel(status) {
   return statusMap[status] || status
 }
 
+function getCasePriorityText(priority) {
+  const map = {
+    low: t('testcase.low'),
+    medium: t('testcase.medium'),
+    high: t('testcase.high'),
+    critical: t('testcase.critical')
+  }
+  return map[priority] || priority || '-'
+}
+
+function getCaseStatusText(status) {
+  const map = {
+    draft: t('testcase.draft'),
+    active: t('testcase.active'),
+    deprecated: t('testcase.deprecated')
+  }
+  return map[status] || status || '-'
+}
+
 function statusTagType(status) {
   const map = {
-    created: 'info', analyzing: 'warning', writing_cases: 'warning', reviewing: 'warning',
+    created: 'info', queued: 'info', analyzing: 'warning', writing_cases: 'warning', reviewing: 'warning',
     browser_exploring: 'warning', api_scanning: 'warning', api_importing: 'warning',
     api_analyzing: 'warning', generating_ui_cases: 'warning',
     completed: 'success', failed: 'danger',
@@ -441,7 +492,15 @@ const apiDeepLink = computed(() => {
 })
 
 // ── 第四层：自包含字段（详情页不用来回跳模块）──
-const resolvedCfg = computed(() => detail.value.resolved_config || null)
+const resolvedCfg = computed(() => {
+  const cfg = detail.value.resolved_config
+  if (!cfg) return null
+  return {
+    ...cfg,
+    ui_automation: cfg.ui_automation || {},
+    api_scan: cfg.api_scan || {},
+  }
+})
 const reqAnalysis = computed(() => detail.value.requirement_analysis || '')
 const writerModel = computed(() => detail.value.writer_model || null)
 const preview = computed(() => detail.value.artifact_preview || null)
@@ -620,6 +679,7 @@ async function runAndReport() {
   const collectionId = detail.value.artifacts?.api_collection_id
   if (!collectionId) return
   executing.value = true
+  reportUrl.value = ''
   try {
     const res = await executeCollectionAndReport(collectionId)
     const data = res.data || res
@@ -639,28 +699,39 @@ async function runAndReport() {
 
 function pollExecution(executionId) {
   if (execPollTimer) clearInterval(execPollTimer)
+  // 后端先把状态置 COMPLETED、随后才生成 Allure 文件。完成态暂无报告时
+  // 给若干次宽限轮询，避免竞态误报；报告以用户可点击链接呈现，不在定时器里弹窗。
+  let graceLeft = 5
   execPollTimer = setInterval(async () => {
     try {
       const res = await getTestExecution(executionId)
       const data = res.data || res
-      if (['COMPLETED', 'FAILED', 'CANCELLED'].includes(data.status)) {
-        clearInterval(execPollTimer)
-        execPollTimer = null
+      const terminal = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(data.status)
+      if (terminal && data.report_url) {
+        stopExecPolling()
         executing.value = false
-        if (data.report_url) {
-          safeOpenUrl(data.report_url)
-          ElMessage.success(t('pipeline.executeReportSuccess', {
-            passed: data.passed_requests, failed: data.failed_requests,
-          }))
-        } else if (data.status === 'FAILED') {
-          ElMessage.error(t('pipeline.executeReportFailed'))
-        } else {
-          ElMessage.warning(t('pipeline.executeReportNoAllure'))
-        }
+        reportUrl.value = data.report_url
+        ElMessage.success(t('pipeline.executeReportSuccess', {
+          passed: data.passed_requests, failed: data.failed_requests,
+        }))
+        return
+      }
+      if (!terminal) return
+      if (['FAILED', 'CANCELLED'].includes(data.status)) {
+        stopExecPolling()
+        executing.value = false
+        ElMessage.error(t('pipeline.executeReportFailed'))
+        return
+      }
+      // COMPLETED 但报告文件尚未落盘 → 宽限等待
+      graceLeft -= 1
+      if (graceLeft <= 0) {
+        stopExecPolling()
+        executing.value = false
+        ElMessage.warning(t('pipeline.executeReportNoAllure'))
       }
     } catch (e) {
-      clearInterval(execPollTimer)
-      execPollTimer = null
+      stopExecPolling()
       executing.value = false
       ElMessage.error(t('pipeline.executeReportFailed'))
     }
@@ -694,8 +765,9 @@ async function loadDetail() {
 
 // 自动轮询：如果流水线还在运行中，每5秒刷新一次
 function startPolling() {
+  if (pollTimer) return
   const status = detail.value.status
-  if (['created', 'analyzing', 'writing_cases', 'reviewing', 'api_scanning', 'api_importing', 'api_analyzing', 'generating_ui_cases'].includes(status)) {
+  if (isActiveStatus(status)) {
     pollTimer = setInterval(() => {
       loadDetail()
     }, 5000)
@@ -709,6 +781,19 @@ function stopPolling() {
   }
 }
 
+function handleVisibilityChange() {
+  if (document.hidden) {
+    stopPolling()
+    stopExecPolling()
+    if (healthTimer) { clearInterval(healthTimer); healthTimer = null }
+    if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null }
+  } else {
+    startPolling()
+    startHealthPolling()
+    if (!elapsedTimer) elapsedTimer = setInterval(tickElapsed, 1000)
+  }
+}
+
 onMounted(async () => {
   await loadDetail()
   startPolling()
@@ -716,10 +801,15 @@ onMounted(async () => {
   startHealthPolling()
   tickElapsed()
   elapsedTimer = setInterval(tickElapsed, 1000)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
-// 同路由不同记录跳转时重新加载详情
+// 同路由不同记录跳转时先清理全部定时器，再加载并按新状态重建轮询
 watch(() => route.params.id, () => {
+  stopPolling()
+  stopExecPolling()
+  if (healthTimer) { clearInterval(healthTimer); healthTimer = null }
+  if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null }
   loadDetail()
 })
 
@@ -737,7 +827,31 @@ onUnmounted(() => {
     clearInterval(elapsedTimer)
     elapsedTimer = null
   }
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
+
+async function handleCancel() {
+  if (!detail.value || !detail.value.id || cancelling.value) return
+  try {
+    await ElMessageBox.confirm(t('pipeline.cancelRunConfirm'), t('common.tips'), {
+      confirmButtonText: t('common.confirm'),
+      cancelButtonText: t('common.cancel'),
+      type: 'warning',
+    })
+  } catch (e) {
+    return
+  }
+  cancelling.value = true
+  try {
+    await cancelPipelineRun(detail.value.id)
+    ElMessage.success(t('pipeline.cancelRunSuccess'))
+    await loadDetail()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.detail || t('pipeline.cancelRunFailed'))
+  } finally {
+    cancelling.value = false
+  }
+}
 
 async function handleRetry() {
   if (!detail.value || !detail.value.id) {
@@ -837,5 +951,6 @@ watch(() => detail.value.status, (newStatus) => {
 .log-ts { color: #6a9955; margin-right: 6px; }
 .log-info .log-msg { color: #d4d4d4; }
 .log-success .log-msg { color: #4ec9b0; }
+.log-warning .log-msg { color: #e6a23c; }
 .log-error .log-msg { color: #f56c6c; }
 </style>

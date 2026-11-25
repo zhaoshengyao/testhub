@@ -33,6 +33,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from urllib.parse import parse_qsl, urlparse
 
 from asgiref.sync import sync_to_async
@@ -216,9 +217,96 @@ _CANCEL_GRACE = 30.0
 # 「采集链路异常 / 登录态失效 / 目标站点不可达」，**完全误导**。
 # 对策：建 Agent 前先花一个极小请求确认端点真的可用，并用比 browser-use 长得多的
 # 退避先扛抖动；扛不过去就带着真实错误硬错（符合用户铁律「失败不降级」）。
-_LLM_PREFLIGHT_ATTEMPTS = 4
-_LLM_PREFLIGHT_BACKOFF = (5.0, 15.0, 30.0)  # 第 n 次失败后等待；长度 = attempts-1
+# 2026-11-19 实测：饱和窗口可达 **3.5 分钟以上**（17:41:55→17:45:28 连续 16 次
+# 全 403），原先 4 次 × (5/15/30s) 总共只等约 95s，必然扛不过 → 两条站点全挂。
+# 现拉到 6 分钟级别；单次预检自身的 SDK 内部重试（~13s）会叠加上去。
+_LLM_PREFLIGHT_ATTEMPTS = 7
+_LLM_PREFLIGHT_BACKOFF = (10.0, 20.0, 30.0, 45.0, 60.0, 60.0)  # 长度 = attempts-1
 _LLM_PREFLIGHT_TIMEOUT = 60.0               # 单次预检请求上界
+
+# Agent 每一步都要调 LLM，同一把 key 还会被 writer/reviewer/接口分析共用，
+# 所以「网关饱和」必须在**每次调用**上扛住，不能只在建 Agent 前预检一次。
+_LLM_CALL_BACKOFF = (5.0, 15.0, 30.0, 45.0, 60.0)  # 累计 ~155s + 每轮 SDK 内部 ~13s
+
+#: 视为「可恢复的网关侧故障」的 HTTP 状态：403=上游饱和，429=限流，5xx=网关异常
+_RETRYABLE_LLM_STATUS = frozenset({403, 429, 500, 502, 503, 504})
+#: 视为「配置错/不可恢复」，预检立刻失败（重试只会白等）
+_FATAL_LLM_STATUS = frozenset({400, 401, 404})
+
+
+def _llm_error_status(exc) -> int | None:
+    """从 browser-use / openai 的异常里挖出真实 HTTP 状态码。
+
+    browser-use 把 `APIConnectionError` 一律包成 `ModelProviderError`（默认
+    status_code=502），而网关在回 403 之后直接断连接时，httpx 读 body 失败 →
+    openai 抛 APIConnectionError → 最终文案变成 `Connection error.`，
+    **真实原因（403 饱和）被吞掉**。所以这里同时看属性与 `__cause__` 链。
+    """
+    seen = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        code = getattr(cur, 'status_code', None)
+        if not isinstance(code, int):
+            code = getattr(cur, 'status', None)
+        # 502 是 ModelProviderError 的默认值，不能当作「网关真的回了 502」
+        if isinstance(code, int) and 400 <= code <= 599:
+            if code == 502 and type(cur).__name__ == 'ModelProviderError':
+                msg = str(cur)
+                if 'connection' in msg.lower():
+                    return None
+            return code
+        cur = getattr(cur, '__cause__', None) or getattr(cur, '__context__', None)
+
+    # 兜底：有些包装层只把状态码写进 message（如 `HTTP 403 Forbidden`、
+    # `Error code: 429`），不带任何属性。
+    text = str(exc)
+    for pat in (r'(?:error code|status code|http)[\s:：]*([45]\d\d)\b',
+                r'\b([45]\d\d)\s+(?:forbidden|too many requests|bad gateway|'
+                r'service unavailable|gateway timeout|unauthorized|not found)\b'):
+        m = re.search(pat, text, flags=re.IGNORECASE)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _is_retryable_llm_error(exc) -> bool:
+    """该 LLM 异常是否值得退避重试（网关饱和/限流/连接抖动）。"""
+    status = _llm_error_status(exc)
+    if status in _RETRYABLE_LLM_STATUS:
+        return True
+    if status in _FATAL_LLM_STATUS:
+        return False
+    text = f'{type(exc).__name__}: {exc}'.lower()
+    if 'failed to parse structured output' in text:
+        return False  # 结构化输出解析失败：重试同样会失败，别空耗
+    return any(m in text for m in (
+        'connection error', 'connection reset', 'timed out', 'timeout',
+        'rate limit', 'too many requests', 'temporarily unavailable',
+    ))
+
+
+def _describe_llm_error(exc) -> str:
+    """把异常翻译成「人话」，让用户能分清饱和/限流/配置错。"""
+    status = _llm_error_status(exc)
+    if status == 403:
+        return 'HTTP 403（网关上游渠道饱和）'
+    if status == 429:
+        return 'HTTP 429（触发网关限流）'
+    if status == 401:
+        return 'HTTP 401（api_key 无效或已过期）'
+    if status == 404:
+        return 'HTTP 404（模型名或 base_url 路径不对，检查是否缺 /v1）'
+    if status in (400,):
+        return f'HTTP {status}（请求被网关拒绝，检查模型名/参数）'
+    if status and 500 <= status <= 599:
+        return f'HTTP {status}（网关内部错误）'
+    if status:
+        return f'HTTP {status}'
+    text = f'{type(exc).__name__}: {exc}'
+    if 'connection error' in text.lower():
+        return '连接被中断（网关在返回响应头后断开，通常是饱和期的表现）'
+    return text[:160]
 
 
 def _is_cdp_connection_dead(exc) -> bool:
@@ -347,8 +435,44 @@ def _force_same_tab_navigation():
         BrowserSession.on_NavigateToUrlEvent = original
 
 
-async def _build_agent_llm():
+def _resilient_chat_openai_cls():
+    """返回「带长退避重试」的 ChatOpenAI 子类（惰性创建，避免模块导入即拉 browser-use）。
+
+    为什么必须包一层：ai_explore 的 Agent 每一步都要问一次模型，而网关饱和窗口
+    是**分钟级**、browser-use 自带的 ~13s 重试越不过去。只在建 Agent 前预检一次
+    不够——预检通过后第 3 步照样会被饱和打断，agent 连败 max_failures 次后放弃，
+    上层只看到「0 请求」。所以重试必须落到**每一次 ainvoke** 上。
+    """
+    from browser_use.llm import ChatOpenAI
+
+    class _ResilientChatOpenAI(ChatOpenAI):
+        async def ainvoke(self, messages, output_format=None, **kwargs):
+            attempts = len(_LLM_CALL_BACKOFF) + 1
+            for attempt in range(1, attempts + 1):
+                try:
+                    return await super().ainvoke(messages, output_format, **kwargs)
+                except Exception as exc:  # noqa: BLE001
+                    if attempt >= attempts or not _is_retryable_llm_error(exc):
+                        raise
+                    delay = _LLM_CALL_BACKOFF[attempt - 1]
+                    logger.warning(
+                        'ai_explore LLM 调用失败 %d/%d（%s），%.0fs 后重试：%s',
+                        attempt, attempts, _describe_llm_error(exc), delay,
+                        str(exc)[:160],
+                    )
+                    await asyncio.sleep(delay)
+
+    return _ResilientChatOpenAI
+
+
+async def _build_agent_llm(resilient: bool = True):
     """构造 browser-use 可用的 LLM（OpenAI 兼容端点）。
+
+    Args:
+        resilient: True —— 返回带长退避重试的子类，供 Agent 每步调用；
+            False —— 返回原生 ChatOpenAI，供预检使用（预检自己有退避阶梯，
+            两者叠加会变成十几分钟，必须只留一层）。
+
 
     配置来源（按优先级）：
     1. ``AIServiceConfig``（role='explore' 或 'description'）—— 接口自动化侧的 AI 服务配置；
@@ -367,63 +491,58 @@ async def _build_agent_llm():
     """
     from browser_use.llm import ChatOpenAI
 
-    from apps.api_testing.models import AIServiceConfig
-
-    def _load_service_cfg():
-        return (AIServiceConfig.objects
-                .filter(is_active=True, role__in=('explore', 'description'))
-                .order_by('id').first())
-
-    cfg = await sync_to_async(_load_service_cfg)()
+    # 与 nl_to_plan 共用同一个权威解析函数，保证规划模型 = 执行模型（P0-3）。
+    # 同步 ORM 查询必须用 sync_to_async 包裹（本函数在 async event loop 中调用）。
+    cfg = await sync_to_async(_resolve_explore_llm_config_sync)()
     if cfg and cfg.api_key:
-        return ChatOpenAI(
+        cls = _resilient_chat_openai_cls() if resilient else ChatOpenAI
+        return cls(
             model=cfg.model_name,
             api_key=cfg.api_key,
             base_url=cfg.base_url,
             temperature=0.2,
         )
 
-    # 回退到 AI 配置中心（AIModelConfig）；api_key 为 EncryptedCharField，读取即明文
-    from apps.requirement_analysis.models import AIModelConfig
-
-    def _load_model_cfg():
-        return (AIModelConfig.objects
-                .filter(is_active=True, role='browser_use_text')
-                .order_by('id').first())
-
-    fb = await sync_to_async(_load_model_cfg)()
-    if fb and fb.api_key:
-        logger.info(
-            "AIServiceConfig 无可用 explore/description 配置，回退到 AI 配置中心 "
-            f"AIModelConfig(role=browser_use_text, model={fb.model_name})"
-        )
-        return ChatOpenAI(
-            model=fb.model_name,
-            api_key=fb.api_key,
-            base_url=fb.base_url,
-            temperature=0.2,
-        )
-
     raise BrowserUseUnavailable(
-        'AI 探索缺少可用的 LLM 配置：AIServiceConfig(role=explore/description) 与 '
-        'AIModelConfig(role=browser_use_text) 均无激活记录或 api_key 为空。'
+        'AI 探索缺少可用的 LLM 配置：AIModelConfig(role=browser_use_text) 与 '
+        'AIServiceConfig(role=explore/description) 均无激活记录或 api_key 为空。'
         '请在「AI 配置中心」配置 browser_use_text 角色后重试。'
     )
 
 
 def _resolve_explore_llm_config_sync():
-    """同步解析探索用 LLM 配置（与 _build_agent_llm 同优先级，但同步返回 AIModelConfig）。
+    """同步解析探索用 LLM 配置——探索 Agent 与 nl_to_plan 的唯一权威来源。
 
-    nl_to_plan 走 OpenAI 兼容接口，统一只用 AI 配置中心的 AIModelConfig(role=browser_use_text)
-    （探索 agent 的实际回退项），避免 AIServiceConfig 字段体系差异。
+    优先级（P0-3 修复）：
+      1. AIModelConfig(role=browser_use_text)：用户在「AI 配置中心」为该能力配的专用模型；
+      2. AIServiceConfig(role=explore/description)：接口自动化侧旧配置，兼容历史。
+
+    返回对象含 base_url / api_key / model_name 字段（两张表都有），可被
+    _build_agent_llm（ChatOpenAI）与 self_heal._call_llm_sync 共同消费，
+    保证「规划用的模型」和「执行用的模型」一致。两张表都无可用配置时返回 None。
     """
     try:
         from apps.requirement_analysis.models import AIModelConfig
-        cfg = AIModelConfig.objects.filter(is_active=True, role='browser_use_text').order_by('id').first()
+        cfg = (AIModelConfig.objects
+               .filter(is_active=True, role='browser_use_text')
+               .order_by('id').first())
         if cfg and cfg.api_key:
             return cfg
     except Exception as e:
-        logger.warning(f"⚠️ 解析探索 LLM 配置失败: {e}")
+        logger.warning(f"⚠️ 解析 AIModelConfig(browser_use_text) 失败: {e}")
+    try:
+        from apps.api_testing.models import AIServiceConfig
+        cfg = (AIServiceConfig.objects
+               .filter(is_active=True, role__in=('explore', 'description'))
+               .order_by('id').first())
+        if cfg and cfg.api_key:
+            logger.info(
+                'AIModelConfig(browser_use_text) 无可用配置，回退到 '
+                f'AIServiceConfig(role={cfg.role}, model={cfg.model_name})'
+            )
+            return cfg
+    except Exception as e:
+        logger.warning(f"⚠️ 解析 AIServiceConfig(explore/description) 失败: {e}")
     return None
 
 
@@ -509,14 +628,19 @@ async def _preflight_llm(llm) -> None:
     为什么必须有：配置「存在」≠ 端点「可用」。共享网关饱和时回 403/429，
     browser-use 的自带重试（~13s 窗口）越不过去，agent 会在第 1 步被判死、
     从未导航，最终 0 请求——而上层把原因误报为「站点不可达/登录态失效」。
-    这里用更长退避先扛抖动，扛不过就抛带真实根因的 BrowserUseUnavailable。
 
-    Raises: BrowserUseUnavailable（连续 _LLM_PREFLIGHT_ATTEMPTS 次预检均失败）
+    两类错误分开处理：
+    - **可恢复**（403 饱和 / 429 限流 / 5xx / 连接中断）：按 10/20/30/45/60/60s
+      阶梯重试，总窗口 5 分钟以上（实测饱和窗口可达 3.5 分钟）；
+    - **不可恢复**（401 密钥无效、404 模型名/base_url 错、400 参数错）：立刻抛，
+      重试只是白等，而且必须让用户马上看到「是配置问题不是网关卡了」。
+
+    Raises: BrowserUseUnavailable（重试耗尽或遇到不可恢复错误）
     """
     from browser_use.llm import UserMessage
 
     label = _llm_endpoint_label(llm)
-    last_err = ''
+    last_exc = None
     for attempt in range(1, _LLM_PREFLIGHT_ATTEMPTS + 1):
         try:
             await asyncio.wait_for(
@@ -527,19 +651,30 @@ async def _preflight_llm(llm) -> None:
                 logger.info('ai_explore LLM 预检第 %d 次恢复可用（%s）', attempt, label)
             return
         except Exception as exc:  # noqa: BLE001 - 任何异常都视为不可用
-            last_err = f'{type(exc).__name__}: {exc}'
+            last_exc = exc
+            summary = _describe_llm_error(exc)
+            retryable = _is_retryable_llm_error(exc)
             logger.warning(
-                'ai_explore LLM 预检失败 %d/%d（%s）：%s',
-                attempt, _LLM_PREFLIGHT_ATTEMPTS, label, last_err[:200],
+                'ai_explore LLM 预检失败 %d/%d（%s）：%s | %s',
+                attempt, _LLM_PREFLIGHT_ATTEMPTS, label, summary,
+                f'{type(exc).__name__}: {exc}'[:200],
             )
+            if not retryable:
+                raise BrowserUseUnavailable(
+                    f'AI 探索所依赖的 LLM 端点配置有误：{label} → {summary}。'
+                    '这类错误重试无效，请到「AI 配置中心」检查 browser_use_text 角色'
+                    '的 base_url / model_name / api_key 是否正确（base_url 需以 /v1 结尾）。'
+                ) from exc
             if attempt < _LLM_PREFLIGHT_ATTEMPTS:
                 await asyncio.sleep(_LLM_PREFLIGHT_BACKOFF[attempt - 1])
 
+    total_wait = int(sum(_LLM_PREFLIGHT_BACKOFF))
     raise BrowserUseUnavailable(
-        f'AI 探索所依赖的 LLM 网关不可用：{label}。'
-        f'连续 {_LLM_PREFLIGHT_ATTEMPTS} 次预检均失败，最后一次：{last_err[:300]}。'
-        '常见原因：网关上游饱和（HTTP 403）或触发限流（HTTP 429）。'
-        '请稍后重试，或改用「手动指令探索（Playwright）」模式（不依赖大模型）。'
+        f'AI 探索所依赖的 LLM 网关不可用（持续）：{label}（连续 {_LLM_PREFLIGHT_ATTEMPTS} 次'
+        f'预检、约 {total_wait + 60}s 仍未恢复）。最后一次：'
+        f'{_describe_llm_error(last_exc)}。'
+        '这是共享网关侧的容量问题（上游饱和回 403 / 触发限流回 429），不是代码或站点问题。'
+        '请错峰重试；如需立即出结果，可改用「手动指令探索（Playwright）」模式（不依赖大模型）。'
     )
 
 
@@ -884,7 +1019,9 @@ async def _capture_traffic_ai_single(
         llm = await _build_agent_llm()
         # 预检必须先于 Agent 构造/导航：端点不可用时直接硬错，别让 agent
         # 空转到 5 连败再报一个误导性的「站点不可达」。
-        await _preflight_llm(llm)
+        # 预检用**原生**客户端：它自己有 10/20/30/45/60/60s 阶梯，若再叠上 Agent
+        # 那层长退避，一次失败会拖成十几分钟。
+        await _preflight_llm(await _build_agent_llm(resilient=False))
         agent = Agent(
             task=_build_ai_explore_task(target_url, goal, account, domains),
             llm=llm,

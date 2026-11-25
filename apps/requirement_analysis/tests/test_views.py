@@ -935,3 +935,44 @@ class ReviewInsightTest(APITestBase):
         self.assertIsNone(response.data['review_scores'])
         task.refresh_from_db()
         self.assertIsNone(task.review_scores)
+
+    def test_extract_scores_endpoint_with_config_returns_scores(self):
+        """回归：async 中读外键曾抛 SynchronousOnlyOperation，导致评分恒为 None。
+
+        构造带 reviewer_model_config + review_feedback 的任务，mock LLM 返回严格 JSON，
+        走完整 POST 端点应拿到评分并写回 review_scores。
+        """
+        from unittest.mock import AsyncMock, patch
+        from apps.requirement_analysis.models import AIModelConfig
+
+        marker = f'TEST_EXTRACT_{self.__class__.__name__}'
+        config = AIModelConfig.objects.create(
+            name=f'{marker} reviewer', model_type='deepseek', role='reviewer',
+            api_key='sk-test', base_url='https://api.test.com',
+            model_name='test-model', created_by=self.user
+        )
+        task = self._make_task(final='x')
+        task.review_feedback = '评审报告：覆盖率良好'
+        task.reviewer_model_config = config
+        task.save()
+
+        fake_content = (
+            '{"functional_coverage":85,"logic_rigor":80,"executability":90,'
+            '"exception_coverage":70,"redundancy_control":88,"overall":82}'
+        )
+        fake_resp = {'choices': [{'message': {'content': fake_content}}]}
+        with patch(
+            'apps.requirement_analysis.views.AIModelService.call_openai_compatible_api',
+            new=AsyncMock(return_value=fake_resp)
+        ):
+            response = self.client.post(
+                f'/api/requirement-analysis/testcase-generation/{task.task_id}/extract-scores/'
+            )
+
+        self.assertEqual(response.status_code, 200)
+        scores = response.data['review_scores']
+        self.assertIsNotNone(scores)
+        self.assertEqual(scores['overall'], 82)
+        self.assertEqual(scores['functional_coverage'], 85)
+        task.refresh_from_db()
+        self.assertEqual(task.review_scores['overall'], 82)

@@ -152,7 +152,9 @@ class Layer4UsageCollectionTests(TestCase):
         self.assertEqual(holder['prompt_tokens'], 7)
         self.assertEqual(holder['completion_tokens'], 3)
         self.assertEqual(holder['total_tokens'], 10)
-        self.assertEqual(holder['model'], 'desc-model')
+        # 配置优先级已改为 AIModelConfig(writer) 优先于 AIServiceConfig(description)
+        # （2026-11-19 修复），故 usage.model 记录的是 writer 侧模型名。
+        self.assertEqual(holder['model'], 'writer-model')
         req.refresh_from_db()
         self.assertEqual(req.name, '用户登录')
 

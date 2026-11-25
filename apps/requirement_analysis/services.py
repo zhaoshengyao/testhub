@@ -125,23 +125,43 @@ class AIService:
     """AI服务类 - 模拟大模型调用"""
     
     @staticmethod
-    async def access_and_analyze_page(url: str, instruction: str) -> Dict[str, Any]:
+    async def access_and_analyze_page(
+        url: str, instruction: str, credentials: dict | None = None,
+    ) -> Dict[str, Any]:
         """
         访问页面并分析内容
-        
+
         Args:
             url: 目标页面URL
             instruction: AI指令
-            
+            credentials: 可选登录凭据 {'account': ..., 'password': ...}。
+                页面识别模式下 requirement_text 恒为空，若目标站点需登录，
+                未注入凭据时 agent 只能看到登录页 → 生成的表层用例全是"账号/密码/记住我"校验。
+                2026-11-23 起 pipeline 会把已加密落库的凭据解密后在内存中传进来，
+                让 agent 先登录再读业务页面。默认 None 保持旧调用方兼容。
+
         Returns:
             Dict包含页面内容和分析结果
         """
         try:
             from apps.ui_automation.ai_agent import run_full_process_sync
             import concurrent.futures
-            
+
             # 构建任务描述
             task_description = f"{instruction}\n\n请访问以下URL并分析页面内容：{url}"
+            # 2026-11-23：注入登录凭据。凭据只存在于内存中拼进 agent 任务描述，
+            # 不写日志、不落产物（analysis_result 仅回 instruction 原值，不含 task_description）。
+            # 语义与浏览器探索阶段一致：先完成登录，再分析登录后的业务页面。
+            creds = credentials or {}
+            if creds.get('account') or creds.get('password'):
+                task_description += (
+                    "\n\n【站点登录凭据】目标站点需要先登录才能看到业务页面。"
+                    f"登录账号：{creds.get('account', '')}；登录密码：{creds.get('password', '')}。"
+                    "请先用以上凭据完成登录；若跳转登录页，定位账号/密码输入框填入并提交，"
+                    "登录成功后继续访问系统内部的业务页面（菜单、列表、表单、详情、状态流转），"
+                    "再基于登录后的真实业务页面内容做分析。"
+                    "不要只分析登录表单本身，不要把凭据写入任何输出文件或用例正文。"
+                )
             
             def run_browser_agent():
                 """在线程池中运行浏览器代理"""
@@ -150,11 +170,14 @@ class AIService:
                 # 直接使用run_full_process_sync函数；
                 # should_stop 绑定同一预算：到点后代理在下一步边界抛 KeyboardInterrupt 自行退出，
                 # 使下方 executor.shutdown(wait=True) 有界（2026-10-13 修复）
+                # 2026-11-23：return_structured=True 让 agent 回传抽取的页面文本，
+                # 替代原先 str(history) 的动作日志（详见 ai_agent.extract_structured_page_content）
                 return run_full_process_sync(
                     task_description,
                     execution_mode='text',
                     enable_gif=False,
                     should_stop=lambda: time.monotonic() >= deadline,
+                    return_structured=True,
                 )
 
             # 使用线程池执行器来运行同步/异步混合操作
@@ -173,20 +196,34 @@ class AIService:
             # 处理不同类型的返回值
             page_content = ''
             analysis_summary = ''
-            
-            # 检查返回值类型
-            if isinstance(result, dict):
-                # 如果是字典，使用原有逻辑
-                page_content = result.get('analysis', {}).get('page_content', '')
+
+            # 2026-11-23：优先使用 AgentHistoryList 抽取的结构化页面文本。
+            # 兜底仍是 str(history) 动作日志——业务价值低，故上限可调且默认收紧到 12000。
+            content_limit = int(getattr(settings, 'AI_PAGE_CONTENT_LIMIT', 12000))
+            if isinstance(result, dict) and 'extracted_count' in result:
+                # 新结构化返回（ai_agent.extract_structured_page_content）
+                page_content = (result.get('page_content') or '')[:content_limit]
+                analysis_summary = result.get('summary') or ''
+                if not page_content:
+                    history = result.get('history')
+                    if history is not None:
+                        page_content = f"页面访问结果（兜底：浏览器动作日志，业务价值低）：{str(history)[:content_limit]}"
+                    analysis_summary = analysis_summary or "页面访问成功，但未抽取到结构化页面内容"
+                else:
+                    logger.info(
+                        f"结构化页面内容抽取成功：extracted={result.get('extracted_count', 0)} "
+                        f"thoughts={result.get('thought_count', 0)} len={len(page_content)}"
+                    )
+            elif isinstance(result, dict):
+                # 兼容历史 dict 返回（analysis.page_content）
+                page_content = (result.get('analysis', {}).get('page_content', '') or '')[:content_limit]
                 analysis_summary = result.get('analysis', {}).get('summary', '')
             else:
-                # 如果是其他类型（如AgentHistoryList），尝试提取有用信息
+                # 兜底：直接返回 history（如旧版 mock / 其他调用方）
                 try:
-                    # 尝试将结果转换为字符串
                     result_str = str(result)
                     if result_str:
-                        # 提取页面内容（简单处理）
-                        page_content = f"页面访问结果：{result_str[:1000]}"  # 取前1000个字符
+                        page_content = f"页面访问结果（兜底：浏览器动作日志，业务价值低）：{result_str[:content_limit]}"
                         analysis_summary = "页面访问成功，已获取内容"
                 except Exception as e:
                     logger.error(f"处理返回结果失败: {e}")

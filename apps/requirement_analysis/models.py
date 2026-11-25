@@ -1,4 +1,5 @@
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 from apps.users.models import User
 from apps.projects.models import Project
@@ -245,8 +246,16 @@ class AIModelConfig(models.Model):
         db_table = 'ai_model_config'
         verbose_name = 'AI模型配置'
         verbose_name_plural = 'AI模型配置'
-        # 移除 unique_together 约束，允许同一个 role 有多个配置
-        # 在应用层面通过代码控制：每个 role 只能有一个 is_active=True 的配置
+        # 同一个 role 最多一条 is_active=True（部分唯一索引）。
+        # 历史数据可能已存在同 role 多条 active，迁移脚本会先去重再建索引。
+        # 与 ViewSet.enable/create/update 的应用层互斥互为双保险（P0-3）。
+        constraints = [
+            models.UniqueConstraint(
+                fields=['role'],
+                condition=Q(is_active=True),
+                name='uniq_aimodelconfig_active_per_role',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.get_model_type_display()} - {self.get_role_display()}"

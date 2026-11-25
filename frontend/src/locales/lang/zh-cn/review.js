@@ -233,6 +233,8 @@ export default {
     // Testcase Selection UI
     selectedCount: '已选 {count} 个用例',
     clearAll: '清空全部',
+    selectAllCases: '全选全部用例',
+    selectAllSuccess: '已全选 {count} 条用例',
 
     // Messages
     createSuccess: '评审创建成功',
@@ -269,6 +271,9 @@ export default {
     noReviewers: '未设置默认评审人',
     noData: '暂无评审模板',
     moreItems: '还有 {count} 项...',
+    builtinTag: '系统内置',
+    systemBuiltin: '系统内置',
+    allProjects: '全部项目',
 
     // Dialog
     createTitle: '创建模板',

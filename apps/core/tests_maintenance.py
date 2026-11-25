@@ -50,6 +50,14 @@ class _RunFixtureMixin:
     def make_perf_run(self, project, status=PerfTestRun.STATUS_SUCCESS, **kwargs):
         return PerfTestRun.objects.create(project=project, status=status, **kwargs)
 
+    def make_pipeline_run(self, project, status='created', **kwargs):
+        from apps.pipeline.models import PipelineRun
+        return PipelineRun.objects.create(
+            name=f'mt-pl-{status}', project=project, created_by=project.owner,
+            source='text', input_config={'source': 'text', 'requirement_text': 'x'},
+            status=status, **kwargs,
+        )
+
 
 # --------------------------------------------------------------------------- #
 # R9 · cleanup_task_runs
@@ -314,6 +322,162 @@ class MarkZombieRunsTests(_RunFixtureMixin, TestCase):
 
         run.refresh_from_db()
         self.assertEqual(run.status, PerfTestRun.STATUS_FAILED)
+
+
+class MarkZombiePipelineTests(_RunFixtureMixin, TestCase):
+    """流水线僵尸判定：6 个运行态都要兜住，queued 走 pending 判据，终态不动。
+
+    流水线与 perf/security 的差异：① running 是状态集合而非单值；
+    ② 完成时间字段是 completed_at 而非 finished_at；
+    ③ 判 dead 后要把失败阶段写进 artifacts.failed_stage，前端步骤条才能定位。
+    """
+
+    def setUp(self):
+        from apps.pipeline.models import PipelineRun
+        self.PipelineRun = PipelineRun
+        self.project = self.make_project('zombie_pl')
+
+    def _call(self, *args):
+        buf = io.StringIO()
+        call_command('mark_zombie_runs', '--module', 'pipeline', *args, stdout=buf)
+        return buf.getvalue()
+
+    def test_cancelled_but_unconsumed_is_reaped_with_short_timeout(self):
+        """2026-11-24：点取消后 worker 被重启 → 标志成孤儿 → 2 分钟短阈值回收。
+
+        这是"重启服务后一直显示进行中"的根因回归：普通心跳超时默认 30 分钟，
+        用户等不了；已取消的 run 用短阈值快速收口。
+        """
+        run = self.make_pipeline_run(self.project, status='browser_exploring')
+        self.PipelineRun.objects.filter(id=run.id).update(
+            started_at=timezone.now() - timedelta(minutes=10),
+            # 心跳只过期 3 分钟：够不上普通 30 分钟阈值，但超过取消短阈值 2 分钟
+            last_heartbeat=timezone.now() - timedelta(minutes=3),
+            artifacts={'cancel_requested': True,
+                       'cancelled_at': '2026-11-24T01:26:12+00:00'},
+        )
+
+        out = self._call('--yes')
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertIn('worker 未消费取消标志', run.error_message)
+        self.assertEqual(run.artifacts.get('failed_stage'), 'browser_exploring')
+        self.assertEqual(run.artifacts.get('reaped_by'), 'mark_zombie_runs')
+        # 残留标志必须清掉，否则重跑时还会被 cancel 检查拦住
+        self.assertNotIn('cancel_requested', run.artifacts)
+        self.assertNotIn('cancelled_at', run.artifacts)
+
+    def test_cancelled_with_fresh_heartbeat_is_untouched(self):
+        """已取消但心跳仍新鲜（worker 还在正常消费）→ 不误杀，等 worker 自己收口。"""
+        run = self.make_pipeline_run(self.project, status='analyzing')
+        self.PipelineRun.objects.filter(id=run.id).update(
+            started_at=timezone.now() - timedelta(minutes=2),
+            last_heartbeat=timezone.now() - timedelta(seconds=30),
+            artifacts={'cancel_requested': True},
+        )
+
+        self._call('--yes')
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'analyzing')
+
+    def test_stale_running_is_failed_with_stage_and_completed_at(self):
+        run = self.make_pipeline_run(self.project, status='analyzing')
+        self.PipelineRun.objects.filter(id=run.id).update(
+            started_at=timezone.now() - timedelta(hours=2),
+            last_heartbeat=timezone.now() - timedelta(minutes=45),
+        )
+
+        self._call('--yes')
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertIn('无心跳', run.error_message)
+        self.assertEqual(run.artifacts.get('failed_stage'), 'analyzing')
+        self.assertEqual(run.artifacts.get('reaped_by'), 'mark_zombie_runs')
+        self.assertEqual(run.current_stage, '已中断（自动回收）')
+        self.assertIsNotNone(run.completed_at)
+
+    def test_every_running_status_is_covered(self):
+        """STATUS_RUNNING 里的每个状态都要能被判死（漏一个就永远卡住）。"""
+        ids = []
+        for st in self.PipelineRun.STATUS_RUNNING:
+            r = self.make_pipeline_run(self.project, status=st)
+            self.PipelineRun.objects.filter(id=r.id).update(
+                started_at=timezone.now() - timedelta(hours=2),
+                last_heartbeat=timezone.now() - timedelta(minutes=45),
+            )
+            ids.append(r.id)
+
+        self._call('--yes')
+
+        self.assertEqual(
+            self.PipelineRun.objects.filter(id__in=ids, status='failed').count(),
+            len(ids),
+        )
+
+    def test_fresh_heartbeat_is_untouched(self):
+        run = self.make_pipeline_run(self.project, status='writing_cases')
+        self.PipelineRun.objects.filter(id=run.id).update(
+            started_at=timezone.now() - timedelta(minutes=5),
+            last_heartbeat=timezone.now() - timedelta(seconds=5),
+        )
+
+        self._call('--yes')
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'writing_cases')
+
+    def test_fresh_queued_with_old_created_at_is_untouched(self):
+        """retry 翻成 queued 的老 run：created_at 很旧但心跳是新的，不得误判。"""
+        run = self.make_pipeline_run(self.project, status='queued')
+        self.PipelineRun.objects.filter(id=run.id).update(
+            created_at=timezone.now() - timedelta(days=3),
+            last_heartbeat=timezone.now() - timedelta(seconds=10),
+        )
+
+        self._call('--yes')
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'queued')
+
+    def test_stuck_queued_is_failed_with_worker_hint(self):
+        run = self.make_pipeline_run(self.project, status='queued')
+        self.PipelineRun.objects.filter(id=run.id).update(
+            created_at=timezone.now() - timedelta(hours=3),
+        )
+
+        self._call('--yes')
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertIn('worker', run.error_message)
+
+    def test_completed_run_is_never_touched(self):
+        run = self.make_pipeline_run(self.project, status='completed')
+        self.PipelineRun.objects.filter(id=run.id).update(
+            created_at=timezone.now() - timedelta(hours=5),
+            completed_at=timezone.now() - timedelta(hours=4),
+        )
+
+        self._call('--yes')
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'completed')
+
+    def test_dry_run_changes_nothing(self):
+        run = self.make_pipeline_run(self.project, status='api_analyzing')
+        self.PipelineRun.objects.filter(id=run.id).update(
+            started_at=timezone.now() - timedelta(hours=2),
+            last_heartbeat=timezone.now() - timedelta(hours=1),
+        )
+
+        out = self._call()
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'api_analyzing', 'dry-run 不得改判')
+        self.assertIn('待改判', out)
 
 
 # --------------------------------------------------------------------------- #

@@ -413,10 +413,12 @@ class AIModelConfigModelTest(TestCase):
 
     def test_all_model_types(self):
         for mtype in ['deepseek', 'qwen', 'siliconflow', 'zhipu', 'other']:
+            # 同一 role 只允许一条 is_active=True（部分唯一索引），本测试只校验 model_type
+            # 字段可写入，故建为非启用态，避免与唯一约束冲突。
             config = AIModelConfig.objects.create(
                 name=f'{mtype} config', model_type=mtype, role='writer',
                 base_url='https://api.test.com', model_name='test',
-                created_by=self.user
+                created_by=self.user, is_active=False
             )
             self.assertEqual(config.model_type, mtype)
 

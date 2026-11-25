@@ -305,6 +305,34 @@ class AIModelConfigSerializerTest(SerializerTestBase):
         self.assertEqual(data['temperature'], 0.7)
         self.assertEqual(data['top_p'], 0.9)
 
+    def test_create_active_disables_other_same_role(self):
+        """P0-3 回归：新建即启用的同 role 配置自动禁用旧配置。"""
+        data = {
+            'name': 'New Writer', 'model_type': 'qwen', 'role': 'writer',
+            'api_key': 'sk-new', 'base_url': 'https://api.test.com',
+            'model_name': 'qwen-plus', 'is_active': True,
+        }
+        serializer = AIModelConfigSerializer(data=data, context={'request': self.request})
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        obj = serializer.save()
+        self.config.refresh_from_db()
+        self.assertFalse(self.config.is_active, '旧的同 role 配置应被禁用')
+        self.assertTrue(obj.is_active)
+
+    def test_update_to_active_disables_other_same_role(self):
+        """P0-3 回归：把配置改为启用时，禁用同 role 其他配置。"""
+        other = AIModelConfig.objects.create(
+            name='Second Writer', model_type='qwen', role='writer',
+            api_key='sk-2', base_url='https://api.test.com',
+            model_name='qwen-plus', created_by=self.user, is_active=False,
+        )
+        serializer = AIModelConfigSerializer(other, data={'is_active': True},
+                                             partial=True, context={'request': self.request})
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+        self.config.refresh_from_db()
+        self.assertFalse(self.config.is_active)
+
 
 class PromptConfigSerializerTest(SerializerTestBase):
     """PromptConfigSerializer 测试"""

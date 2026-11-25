@@ -61,7 +61,7 @@ class ReviewTemplateSerializer(serializers.ModelSerializer):
     class Meta:
         model = ReviewTemplate
         fields = ['id', 'name', 'description', 'project', 'creator', 'checklist',
-                 'default_reviewers', 'is_active', 'created_at', 'updated_at']
+                 'default_reviewers', 'is_active', 'is_builtin', 'created_at', 'updated_at']
 
 
 class TestCaseReviewSerializer(serializers.ModelSerializer):

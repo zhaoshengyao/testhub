@@ -75,8 +75,8 @@
             style="width: 70px; margin-right: 5px;"
             @change="updateValue"
           >
-            <el-option label="Text" value="text" />
-            <el-option label="File" value="file" />
+            <el-option label="文本" value="text" />
+            <el-option label="文件" value="file" />
           </el-select>
           
           <el-button
@@ -158,11 +158,11 @@ const props = defineProps({
   },
   placeholderKey: {
     type: String,
-    default: 'Key'
+    default: '键'
   },
   placeholderValue: {
     type: String,
-    default: 'Value'
+    default: '值'
   },
   showFile: {
     type: Boolean,
