@@ -44,9 +44,9 @@ describe('useUserStore', () => {
       expect(store.isAuthenticated).toBe(false)
     })
 
-    it('有 token 但无 user 时 isAuthenticated 应为 false', () => {
+    it('有 access token 时 isAuthenticated 应为 true（内存持牌即认证）', () => {
       store.accessToken = 'some-token'
-      expect(store.isAuthenticated).toBe(false)
+      expect(store.isAuthenticated).toBe(true)
     })
 
     it('有 token 和 user 时 isAuthenticated 应为 true', () => {
@@ -114,7 +114,7 @@ describe('useUserStore', () => {
       expect(result.access).toBe('access-token')
     })
 
-    it('登录成功应持久化到 localStorage', async () => {
+    it('登录成功应持久化登录标志与用户信息（令牌不落 localStorage）', async () => {
       api.post.mockResolvedValue({
         data: {
           access: 'access-token',
@@ -125,9 +125,11 @@ describe('useUserStore', () => {
 
       await store.login({ username: 'admin', password: 'admin123' })
 
-      expect(localStorage.getItem('access_token')).toBe('access-token')
-      expect(localStorage.getItem('refresh_token')).toBe('refresh-token')
+      expect(localStorage.getItem('logged_in')).toBe('true')
       expect(JSON.parse(localStorage.getItem('user'))).toEqual({ id: 1, username: 'admin' })
+      // 令牌仅存内存 + httpOnly Cookie，不落 localStorage（XSS 防护）
+      expect(localStorage.getItem('access_token')).toBeNull()
+      expect(localStorage.getItem('refresh_token')).toBeNull()
     })
 
     it('登录失败应抛出错误', async () => {
@@ -196,9 +198,8 @@ describe('useUserStore', () => {
 
       const result = await store.refreshAccessToken()
 
-      expect(api.post).toHaveBeenCalledWith('/auth/token/refresh/', {
-        refresh: 'old-refresh',
-      })
+      // 安全改造后刷新依赖 httpOnly Cookie，请求不再携带请求体（后端 CookieTokenRefreshView 回退兼容 body）
+      expect(api.post).toHaveBeenCalledWith('/auth/token/refresh/')
       expect(store.accessToken).toBe('new-access')
       expect(store.refreshToken).toBe('new-refresh')
       expect(result).toBe('new-access')
