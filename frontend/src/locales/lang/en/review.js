@@ -199,6 +199,7 @@ export default {
     deadlinePlaceholder: 'Select deadline',
     description: 'Review Description',
     descriptionPlaceholder: 'Enter review description',
+    templateDefaultDescription: 'Please check AI-generated cases against the template checklist for requirement fidelity and any fabricated steps',
 
     // Testcase Selection
     selectTestcases: 'Select Test Cases',

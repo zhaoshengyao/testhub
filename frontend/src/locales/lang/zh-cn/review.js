@@ -199,6 +199,7 @@ export default {
     deadlinePlaceholder: '请选择截止日期',
     description: '评审描述',
     descriptionPlaceholder: '请输入评审描述',
+    templateDefaultDescription: '请按模板检查项核对 AI 生成用例的需求保真度、有无臆造步骤',
 
     // Testcase Selection
     selectTestcases: '选择用例',

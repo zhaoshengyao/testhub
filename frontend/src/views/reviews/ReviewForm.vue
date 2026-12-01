@@ -514,6 +514,10 @@ const applyTemplate = async (templateId) => {
     if (template) {
       // 应用模板的默认评审人员
       form.reviewers = template.default_reviewers.map(u => u.id)
+      // 评审描述为空时，预填模板评审要点（不覆盖用户已填内容）
+      if (!form.description || !form.description.trim()) {
+        form.description = t('reviewForm.templateDefaultDescription')
+      }
     }
   } catch (error) {
     console.error('Apply template failed:', error)
