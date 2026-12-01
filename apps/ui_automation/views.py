@@ -1461,7 +1461,7 @@ class TestCaseViewSet(viewsets.ModelViewSet):
             mode_text = "无头模式" if headless_mode else "有头模式"
             execution_logs.append(f"执行模式: {mode_text}")
             execution_logs.append(f"执行用户: {request.user.username}")
-            execution_logs.append(f"项目基础URL: {test_case.project.base_url}")
+            execution_logs.append(f"项目基础URL: {test_case.project.ui_base_url}")
             execution_logs.append("")
 
             # 截图列表
@@ -1512,9 +1512,9 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                             return False
 
                         # 导航到项目基础URL
-                        if test_case.project.base_url:
+                        if test_case.project.ui_base_url:
                             execution_logs.append("========== 导航到测试页面 ==========")
-                            success, nav_log = engine.navigate(test_case.project.base_url)
+                            success, nav_log = engine.navigate(test_case.project.ui_base_url)
                             execution_logs.append(nav_log)
                             execution_logs.append("")
 
@@ -1619,9 +1619,9 @@ class TestCaseViewSet(viewsets.ModelViewSet):
                             execution_logs.append("")
 
                             # 导航到项目基础URL
-                            if test_case.project.base_url:
+                            if test_case.project.ui_base_url:
                                 execution_logs.append("========== 导航到测试页面 ==========")
-                                success, nav_log = await engine.navigate(test_case.project.base_url)
+                                success, nav_log = await engine.navigate(test_case.project.ui_base_url)
                                 execution_logs.append(nav_log)
                                 execution_logs.append("")
 
@@ -2180,8 +2180,8 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
                                         execution_logs.append("✓ 浏览器启动成功")
 
                                         # 导航到项目基础URL
-                                        if test_case.project.base_url:
-                                            success, nav_log = engine.navigate(test_case.project.base_url)
+                                        if test_case.project.ui_base_url:
+                                            success, nav_log = engine.navigate(test_case.project.ui_base_url)
                                             execution_logs.append(nav_log)
                                             if not success:
                                                 execution_result['status'] = 'failed'
@@ -2233,7 +2233,7 @@ class UiScheduledTaskViewSet(viewsets.ModelViewSet):
                                             execution_logs.append("✓ 浏览器启动成功")
 
                                             # 获取项目基础URL（同步操作）
-                                            base_url = await sync_to_async(lambda: test_case.project.base_url)()
+                                            base_url = await sync_to_async(lambda: test_case.project.ui_base_url)()
 
                                             # 导航到项目基础URL
                                             if base_url:

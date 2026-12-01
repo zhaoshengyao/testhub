@@ -31,6 +31,7 @@ urlpatterns = [
     path('api/versions/', include('apps.versions.urls')),
     path('api/assistant/', include('apps.assistant.urls')),
     path('api/requirement-analysis/', include('apps.requirement_analysis.urls')),
+    path('api/automation-flow/', include('apps.automation_flow.urls')),
     path('api/ui-automation/', include('apps.ui_automation.urls')),
     path('api/app-automation/', include('apps.app_automation.urls')),  # APP自动化测试
     path('api/perf-testing/', include('apps.perf_testing.urls')),  # 性能测试

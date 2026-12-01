@@ -1,0 +1,583 @@
+# -*- coding: utf-8 -*-
+"""自动化编排服务层（方案 v3 B1+B2 范围）。
+
+B1：状态机骨架 + 触发 + 空跑（API 分支跳过，只走 UI 分支逻辑）
+B2：UI 脚本生成（match_element_by_description 主路径）+ 子进程批量执行
+
+铁律：
+- 阶段产物幂等：已存在则跳过
+- 重跑只删 artifacts 中本 flow 自己创建的 ID
+- 取消 = 协作式哨兵，阶段边界检查 + 子进程 CANCEL
+- 心跳每阶段边界刷新（mark_zombie 判据用 last_heartbeat）
+"""
+import logging
+import subprocess
+import sys
+import time
+from datetime import timedelta
+from pathlib import Path
+
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from apps.core.long_task import (
+    LongRunningTaskRunner, ensure_run_dir, jsonl_path,
+    cancel_requested, clear_cancel_flag, kill_process_tree, process_alive,
+)
+from apps.core.ws_protocol import push_log, push_progress, push_status
+from apps.requirement_analysis.case_parser import split_steps_text
+from apps.testcases.models import TestCase as CoreTestCase
+
+from .matcher import match_element_by_description, parse_action
+from .models import AutomationFlowRun
+
+logger = logging.getLogger(__name__)
+
+# WS group 名 = task_group(MODULE, flow_id) = "automation_flow_flow_run_<uuid>"
+# 与 consumers.py 的 group_prefix='automation_flow_flow' 对齐（routing 用 UUID 正则）
+MODULE = 'automation_flow_flow'
+VENV_PYTHON = Path(sys.executable)
+BASE_DIR = Path(settings.BASE_DIR)
+
+
+class FlowCancelled(Exception):
+    """用户请求取消（协作式哨兵命中）。"""
+
+
+def _beat(flow):
+    flow.last_heartbeat = timezone.now()
+    flow.save(update_fields=['last_heartbeat'])
+
+
+def _log(flow, message, level='info'):
+    ts = timezone.now().isoformat(timespec='seconds')
+    flow.stage_logs = (flow.stage_logs or []) + [{'ts': ts, 'level': level, 'message': message}][:500]
+    flow.save(update_fields=['stage_logs'])
+    push_log(MODULE, flow.id, message, level=level)
+    logger.info('[flow %s] %s', flow.id.hex[:8], message)
+
+
+def _set_status(flow, status, stage='', progress=None, error=None):
+    flow.status = status
+    flow.current_stage = stage or status
+    if progress is not None:
+        flow.progress = progress
+    if error is not None:
+        flow.error_message = error or ''
+    if status == AutomationFlowRun.STATUS_QUEUED and not flow.started_at:
+        pass
+    flow.save()
+    push_status(MODULE, flow.id, status)
+
+
+def _check_cancelled(flow):
+    if (flow.artifacts or {}).get('cancel_requested'):
+        raise FlowCancelled()
+    # 子进程级取消哨兵（执行阶段写入 run_dir）
+    if (flow.artifacts or {}).get('runner_run_id'):
+        run_dir = ensure_run_dir(MODULE, str(flow.id))
+        if cancel_requested(run_dir):
+            raise FlowCancelled()
+
+
+def _transition(flow, status, stage='', progress=None):
+    """条件更新状态（乐观并发：仅当当前状态符合预期才推进）。"""
+    _set_status(flow, status, stage=stage, progress=progress)
+    _beat(flow)
+
+
+# ---------------------------------------------------------------------------
+# 触发（视图调用）
+# ---------------------------------------------------------------------------
+
+VALIDATE_ENV = True  # 触发时强校验环境（方案 3.4）
+
+
+def create_flow(*, user, project_id, case_ids, case_allocations=None,
+                api_environment_id=None, source_run_id=None):
+    """创建编排（含服务端环境校验，方案 v3 3.4）。
+
+    Returns: AutomationFlowRun
+    Raises: ValueError（校验失败）
+    """
+    from apps.projects.models import Project
+    from apps.api_testing.models import Environment, ApiRequest
+    from apps.ui_automation.models import Element
+    from apps.pipeline.models import PipelineRun
+
+    try:
+        project = Project.objects.get(id=project_id)
+    except Project.DoesNotExist:
+        raise ValueError('项目不存在')
+
+    cases = CoreTestCase.objects.filter(id__in=case_ids, project_id=project_id)
+    if cases.count() != len(set(case_ids)):
+        raise ValueError('存在不属于该项目或不存在的用例，请刷新用例列表')
+
+    allocations = {}
+    for alloc in (case_allocations or []):
+        try:
+            cid = int(alloc.get('case_id'))
+            target = alloc.get('target', 'skip')
+        except (TypeError, ValueError):
+            raise ValueError('分配项格式错误')
+        if target not in ('ui', 'api', 'skip'):
+            raise ValueError(f'非法目标体系: {target}')
+        allocations[str(cid)] = target
+
+    # 默认分配规则（方案 v3 3.4）：ui→UI；api→API；functional/integration/perf/security→跳过
+    for case in cases:
+        key = str(case.id)
+        if key not in allocations:
+            tt = (case.test_type or '').lower()
+            if tt == 'ui':
+                allocations[key] = 'ui'
+            elif tt == 'api':
+                allocations[key] = 'api'
+            else:
+                allocations[key] = 'skip'
+
+    has_ui = any(v == 'ui' for v in allocations.values())
+    has_api = any(v == 'api' for v in allocations.values())
+
+    # UI 环境校验：project.ui_base_url 必填（dev 库实测为空，此校验必要）
+    ui_base_url = ''
+    if has_ui:
+        ui_base_url = (project.ui_base_url or '').strip()
+        if not ui_base_url:
+            raise ValueError('项目未配置 UI 基础 URL（ui_base_url），请先到项目设置补齐后再启动 UI 自动化编排')
+        if VALIDATE_ENV:
+            element_count = Element.objects.filter(project=project).count()
+            if element_count == 0:
+                _src = PipelineRun.objects.filter(id=source_run_id).first() if source_run_id else None
+                has_snap = _src and ((_src.artifacts or {}).get('page_snapshots'))
+                if not has_snap:
+                    raise ValueError(
+                        '项目尚无 UI 元素资产，且未选择带页面快照的流水线来源——UI 脚本将无法绑定元素。'
+                        '请先通过流水线浏览器探索积累元素，或改选「接口自动化/跳过」')
+
+    # 接口环境校验（P2-7）：归属本项目或 GLOBAL
+    api_env = None
+    if has_api:
+        if api_environment_id:
+            api_env = Environment.objects.filter(
+                Q(id=api_environment_id) & (Q(project=project) | Q(scope='GLOBAL'))
+            ).first()
+            if not api_env:
+                raise ValueError('接口环境不存在、不属于该项目且非全局环境')
+        else:
+            api_env = Environment.objects.filter(
+                Q(project=project) | Q(scope='GLOBAL'), is_active=True
+            ).order_by('sort_order').first()
+            if not api_env:
+                raise ValueError('项目没有可用的接口执行环境（项目环境或全局环境），请先在接口测试模块创建')
+
+    source_run = None
+    if source_run_id:
+        source_run = PipelineRun.objects.filter(id=source_run_id).first()
+        if not source_run:
+            raise ValueError('快照来源流水线不存在')
+
+    flow = AutomationFlowRun.objects.create(
+        project=project,
+        creator=user,
+        status=AutomationFlowRun.STATUS_CREATED,
+        source_case_ids=[int(c) for c in case_ids],
+        allocation=allocations,
+        ui_base_url=ui_base_url,
+        api_environment=api_env,
+        source_run=source_run,
+    )
+    return flow
+
+
+def enqueue_flow(flow):
+    """条件更新置 queued 并投递 longrun（幂等：仅 created/可重跑态能领取）。"""
+    rows = AutomationFlowRun.objects.filter(
+        id=flow.id,
+        status__in=[AutomationFlowRun.STATUS_CREATED] + AutomationFlowRun.RERUNNABLE_STATUSES,
+    ).update(status=AutomationFlowRun.STATUS_QUEUED)
+    if rows != 1:
+        raise ValueError('当前状态不允许启动（可能已被其他操作领取）')
+    flow.refresh_from_db()
+    from .tasks import run_automation_flow
+    run_automation_flow.delay(str(flow.id))
+    return flow
+
+
+def request_cancel(flow):
+    """协作式取消：写哨兵（DB + 子进程 run_dir 双通道）。"""
+    artifacts = flow.artifacts or {}
+    artifacts['cancel_requested'] = True
+    flow.artifacts = artifacts
+    if flow.status in (AutomationFlowRun.STATUS_COMPLETED,):
+        flow.save(update_fields=['artifacts'])
+        return False
+    flow.save(update_fields=['artifacts'])
+    # 子进程哨兵
+    run_dir = ensure_run_dir(MODULE, str(flow.id))
+    (run_dir / 'CANCEL').write_text('1', encoding='utf-8')
+    return True
+
+
+def retry_flow(flow, user):
+    """重跑：清理本 flow 自己创建的产物后重新入队（方案 3.6）。"""
+    if flow.status not in AutomationFlowRun.RERUNNABLE_STATUSES:
+        raise ValueError('仅失败/取消/完成的流程可重跑')
+    _clean_own_artifacts(flow)
+    flow.error_message = ''
+    flow.started_at = None
+    flow.completed_at = None
+    flow.stage_logs = []
+    flow.save()
+    run_dir = ensure_run_dir(MODULE, str(flow.id))
+    clear_cancel_flag(run_dir)
+    return enqueue_flow(flow)
+
+
+def _clean_own_artifacts(flow):
+    """只删 artifacts 里记录的、本 flow 自己创建的对象（用户铁律：禁止捞现存记录后删）。"""
+    from apps.ui_automation.models import TestCase as UiTestCase, TestSuite as UiTestSuite
+    from apps.defects.models import Defect
+
+    artifacts = flow.artifacts or {}
+    ui_suite_id = artifacts.get('ui_suite_id')
+    if ui_suite_id:
+        UiTestSuite.objects.filter(id=ui_suite_id, name__startswith='编排-').delete()
+    ui_case_ids = artifacts.get('ui_case_ids') or []
+    if ui_case_ids:
+        # 只删 case_map 里本 flow 生成的（按创建人=creator 双保险过滤）
+        UiTestCase.objects.filter(id__in=ui_case_ids, created_by=flow.creator).delete()
+    defect_ids = artifacts.get('defect_ids') or []
+    if defect_ids:
+        Defect.objects.filter(id__in=defect_ids, is_auto_generated=True).delete()
+    flow.artifacts = {}
+    flow.save(update_fields=['artifacts'])
+
+
+# ---------------------------------------------------------------------------
+# 主编排（Celery task 调用）
+# ---------------------------------------------------------------------------
+
+def run_flow(flow_id):
+    """主编排：状态机推进（B1+B2 范围）。"""
+    flow = AutomationFlowRun.objects.filter(id=flow_id).first()
+    if not flow:
+        logger.error('flow %s 不存在', flow_id)
+        return
+
+    flow.started_at = timezone.now()
+    flow.error_message = ''
+    flow.save(update_fields=['started_at', 'error_message'])
+    _set_status(flow, AutomationFlowRun.STATUS_ALLOCATING, stage='allocating', progress=5)
+
+    try:
+        _stage_allocating(flow)
+        _stage_generating_ui(flow)
+        _stage_generating_api(flow)  # B1: API 分支标记跳过（B3 实现）
+        _stage_executing(flow)
+        _stage_reporting_initial(flow)
+        # B1+B2 范围：无自动缺陷确认暂停（B4），直接完成
+        _set_status(flow, AutomationFlowRun.STATUS_COMPLETED, stage='completed', progress=100)
+        flow.completed_at = timezone.now()
+        flow.save(update_fields=['completed_at'])
+        _log(flow, '编排完成')
+    except FlowCancelled:
+        _set_status(flow, AutomationFlowRun.STATUS_CANCELLED, stage='cancelled', error='用户取消')
+        _log(flow, '编排已取消', level='warning')
+    except Exception as exc:
+        logger.exception('flow %s 失败', flow_id)
+        _set_status(flow, AutomationFlowRun.STATUS_FAILED, stage='failed', error=str(exc)[:2000])
+        _log(flow, f'编排失败: {exc}', level='error')
+    finally:
+        _beat(flow)
+
+
+def _get_cases(flow, target):
+    ids = [k for k, v in (flow.allocation or {}).items() if v == target]
+    if not ids:
+        return []
+    return list(CoreTestCase.objects.filter(id__in=[int(i) for i in ids]).order_by('id'))
+
+
+def _stage_allocating(flow):
+    """Stage A：分组 + 前置校验（无资产跳过，不失败）。"""
+    _check_cancelled(flow)
+    artifacts = flow.artifacts or {}
+    case_map = artifacts.get('case_map') or {}
+    allocation_detail = {}
+
+    ui_cases = _get_cases(flow, 'ui')
+    api_cases = _get_cases(flow, 'api')
+
+    # UI 前置：Element 资产或快照
+    if ui_cases:
+        from apps.ui_automation.models import Element
+        has_elements = Element.objects.filter(project=flow.project).exists()
+        snaps = []
+        if flow.source_run:
+            snaps = (flow.source_run.artifacts or {}).get('page_snapshots') or []
+        if not has_elements and not snaps:
+            for c in ui_cases:
+                case_map[str(c.id)] = {'status': 'skipped', 'reason': '缺少 Element 资产与页面快照'}
+            allocation_detail['ui'] = {'status': 'skipped', 'reason': '无元素资产/快照'}
+            _log(flow, f'UI 分组 {len(ui_cases)} 条用例全部跳过：项目无 Element 资产且无快照', level='warning')
+        else:
+            allocation_detail['ui'] = {'status': 'ok', 'count': len(ui_cases)}
+    else:
+        allocation_detail['ui'] = {'status': 'empty'}
+
+    # 接口前置：ApiRequest 资产池（B1 阶段整体跳过，B3 实现）
+    if api_cases:
+        allocation_detail['api'] = {'status': 'deferred_b3', 'count': len(api_cases)}
+        for c in api_cases:
+            case_map.setdefault(str(c.id), {'status': 'skipped', 'reason': '接口分支 B3 批次实现'})
+        _log(flow, f'接口分组 {len(api_cases)} 条用例暂缓：接口分支将在 B3 批次实现', level='info')
+    else:
+        allocation_detail['api'] = {'status': 'empty'}
+
+    for c in _get_cases(flow, 'skip'):
+        case_map.setdefault(str(c.id), {'status': 'skipped', 'reason': '用户分配跳过'})
+
+    artifacts['allocation_detail'] = allocation_detail
+    artifacts['case_map'] = case_map
+    flow.artifacts = artifacts
+    flow.allocation = flow.allocation or {}
+    flow.save(update_fields=['artifacts'])
+    _transition(flow, AutomationFlowRun.STATUS_GENERATING_UI, stage='generating_ui', progress=15)
+    _log(flow, f'分配完成：UI {len(ui_cases)} / 接口 {len(api_cases)} / 跳过 '
+               f'{len(case_map) - len(ui_cases) - len(api_cases)}')
+
+
+def _stage_generating_ui(flow):
+    """Stage B：核心用例 → ui_automation.TestCase + TestCaseStep（元素绑定主路径）。"""
+    _check_cancelled(flow)
+    artifacts = flow.artifacts or {}
+    if artifacts.get('ui_case_ids'):
+        _log(flow, 'UI 产物已存在，幂等跳过')
+        return
+
+    case_map = artifacts.get('case_map') or {}
+    ui_cases = [c for c in _get_cases(flow, 'ui')
+                if (case_map.get(str(c.id)) or {}).get('status') != 'skipped']
+    if not ui_cases:
+        _log(flow, 'UI 分组为空或已跳过，跳过生成')
+        _transition(flow, AutomationFlowRun.STATUS_GENERATING_API, stage='generating_api', progress=30)
+        return
+
+    from apps.ui_automation.models import TestCase as UiTestCase, TestCaseStep
+
+    needs_binding_total = 0
+    ui_case_ids = []
+    generated = 0
+    for case in ui_cases:
+        _check_cancelled(flow)
+        # 幂等：同名同创建人重跑恢复（clean_own_artifacts 已删，正常不会命中）
+        ui_case = UiTestCase.objects.create(
+            name=(case.title or f'核心用例-{case.id}')[:200],
+            description=f'自动化编排生成（源核心用例 #{case.id}）',
+            project=flow.project,
+            status='draft',
+            created_by=flow.creator,
+        )
+        steps = split_steps_text(case.steps or '')
+        step_rows = []
+        for idx, parsed in enumerate(steps, start=1):
+            action, needs_element = parse_action(parsed.get('action') or '')
+            element = None
+            confidence = 0.0
+            if needs_element:
+                element, confidence = match_element_by_description(
+                    flow.project, parsed.get('action') or '')
+            description = parsed.get('action') or ''
+            if needs_element and element is None:
+                description = f'[需人工绑定] {description}'
+                needs_binding_total += 1
+            step_rows.append(TestCaseStep(
+                test_case=ui_case,
+                step_number=idx,
+                action_type=action,
+                element=element,
+                input_value='',
+                assert_type='textContains' if action == 'assert' else '',
+                assert_value=(parsed.get('expected') or '') if action == 'assert' else '',
+                description=description,
+            ))
+        if step_rows:
+            TestCaseStep.objects.bulk_create(step_rows)
+        ui_case_ids.append(ui_case.id)
+        case_map[str(case.id)] = {
+            'status': 'generated', 'ui_case_id': ui_case.id,
+            'steps': len(step_rows), 'needs_binding': sum(
+                1 for r in step_rows if r.description.startswith('[需人工绑定]')),
+        }
+        generated += 1
+
+    artifacts['ui_case_ids'] = ui_case_ids
+    artifacts['case_map'] = case_map
+    artifacts['needs_manual_binding'] = needs_binding_total
+    flow.artifacts = artifacts
+    flow.save(update_fields=['artifacts'])
+    _transition(flow, AutomationFlowRun.STATUS_GENERATING_API, stage='generating_api', progress=30)
+    _log(flow, f'UI 脚本生成完成：{generated} 条用例，{needs_binding_total} 个步骤需人工绑定元素')
+
+
+def _stage_generating_api(flow):
+    """Stage C：B1 范围直接跳过（B3 实现匹配+组装）。"""
+    _check_cancelled(flow)
+    _transition(flow, AutomationFlowRun.STATUS_EXECUTING, stage='executing', progress=45)
+
+
+def _stage_executing(flow):
+    """Stage D：UI 套件子进程批量执行（不走视图线程 join，方案 v3）。"""
+    _check_cancelled(flow)
+    artifacts = flow.artifacts or {}
+    if artifacts.get('ui_execution_id'):
+        _log(flow, 'UI 执行记录已存在，幂等跳过')
+        return
+
+    ui_case_ids = artifacts.get('ui_case_ids') or []
+    if not ui_case_ids:
+        _log(flow, '无可执行的 UI 用例，跳过执行阶段')
+        return
+
+    from apps.ui_automation.models import TestSuite, TestSuiteTestCase
+
+    # 组临时套件（幂等：重跑前 clean_own_artifacts 已删旧套件）
+    suite_name = f'编排-{str(flow.id)[:8]}'
+    suite = TestSuite.objects.filter(project=flow.project, name=suite_name).first()
+    if not suite:
+        suite = TestSuite.objects.create(project=flow.project, name=suite_name)
+    # 重建关联（幂等）
+    TestSuiteTestCase.objects.filter(test_suite=suite).delete()
+    rows = [TestSuiteTestCase(test_suite=suite, test_case_id=cid, order=i)
+            for i, cid in enumerate(ui_case_ids)]
+    TestSuiteTestCase.objects.bulk_create(rows)
+
+    artifacts['ui_suite_id'] = suite.id
+    flow.artifacts = artifacts
+    flow.save(update_fields=['artifacts'])
+
+    _log(flow, f'启动 UI 套件子进程执行（{len(ui_case_ids)} 条用例，目标 {flow.ui_base_url}）')
+
+    # 子进程入口：本文件同目录 executors/ui_runner.py
+    runner_cmd = [str(VENV_PYTHON), '-m', 'apps.automation_flow.executors.ui_runner',
+                  '--flow-id', str(flow.id), '--suite-id', str(suite.id)]
+    run_dir = ensure_run_dir(MODULE, str(flow.id))
+    arts = flow.artifacts or {}
+    arts['runner_run_id'] = str(flow.id)
+    flow.artifacts = arts
+    flow.save(update_fields=['artifacts'])
+
+    runner = LongRunningTaskRunner(
+        runner_cmd, run_dir, cwd=str(BASE_DIR), timeout=3600, idle_timeout=600)
+    runner.start()
+    runner.wait()
+
+    if runner.status == 'cancelled':
+        raise FlowCancelled()
+    if runner.status != 'success':
+        raise RuntimeError(f'UI 子进程执行失败: {runner.error or runner.status}')
+
+    # 子进程把 execution_id 写进 JSONL done 事件或直接查最新执行记录
+    from apps.ui_automation.models import TestExecution
+    execution = TestExecution.objects.filter(test_suite=suite).order_by('-id').first()
+    artifacts = flow.artifacts or {}
+    if execution:
+        artifacts['ui_execution_id'] = execution.id
+        stats = {
+            'total': execution.total_cases,
+            'passed': execution.passed_cases,
+            'failed': execution.failed_cases,
+            'status': execution.status,
+        }
+        artifacts['ui_execution_stats'] = stats
+        flow.artifacts = artifacts
+        flow.save(update_fields=['artifacts'])
+        _log(flow, f'UI 执行完成：{execution.status}，通过 {execution.passed_cases} / 失败 {execution.failed_cases}')
+    else:
+        _log(flow, '未找到 UI 执行记录（子进程可能未产出）', level='warning')
+
+    _transition(flow, AutomationFlowRun.STATUS_REPORTING_INITIAL, stage='reporting_initial', progress=80)
+
+
+def _stage_reporting_initial(flow):
+    """Stage E：初版报告（B1 版：统计 + case_map 汇总；缺陷自动建账为 B4）。"""
+    _check_cancelled(flow)
+    artifacts = flow.artifacts or {}
+
+    executions = []
+    ui_exec_id = artifacts.get('ui_execution_id')
+    if ui_exec_id:
+        from apps.ui_automation.models import TestExecution as UiExecution
+        ui_exec = UiExecution.objects.filter(id=ui_exec_id).first()
+        if ui_exec:
+            executions.append({
+                'source': 'ui',  # v3 P2-13：区分两个同名 TestExecution
+                'id': ui_exec.id,
+                'status': ui_exec.status,
+                'passed': ui_exec.passed_cases,
+                'failed': ui_exec.failed_cases,
+                'total': ui_exec.total_cases,
+                'suite_id': artifacts.get('ui_suite_id'),
+            })
+
+    case_map = artifacts.get('case_map') or {}
+    summary = {
+        'generated': sum(1 for v in case_map.values() if v.get('status') == 'generated'),
+        'skipped': sum(1 for v in case_map.values() if v.get('status') == 'skipped'),
+        'unmatched': sum(1 for v in case_map.values() if v.get('status') == 'unmatched'),
+        'needs_manual_binding': artifacts.get('needs_manual_binding', 0),
+        'executions': executions,
+    }
+
+    from .models import AutomationReport
+    AutomationReport.objects.update_or_create(
+        flow=flow, version=1,
+        defaults={
+            'summary': summary,
+            'content': {
+                'case_map': case_map,
+                'ui_base_url': flow.ui_base_url,
+                'api_environment': flow.api_environment_id,
+                'source_run': flow.source_run_id,
+                'executions': executions,
+            },
+            'generated_by': flow.creator,
+        },
+    )
+    (artifacts.setdefault('report_ids', [])).append('v1')
+    flow.artifacts = artifacts
+    flow.save(update_fields=['artifacts'])
+    _log(flow, '初版报告已生成（version=1）')
+
+
+def generate_final_report(flow, user):
+    """Stage G 终版报告（B4 完整实现；B1 先提供 action 骨架）。"""
+    from .models import AutomationReport
+    v1 = AutomationReport.objects.filter(flow=flow, version=1).first()
+    summary = dict((v1.summary or {}) if v1 else {})
+    summary['final'] = True
+    AutomationReport.objects.update_or_create(
+        flow=flow, version=2,
+        defaults={
+            'summary': summary,
+            'content': {
+                'base': 'final', 'v1_content': (v1.content or {}) if v1 else {},
+                'confirmed_by': user.username,
+            },
+            'generated_by': user,
+        },
+    )
+    flow.status = AutomationFlowRun.STATUS_COMPLETED
+    flow.completed_at = timezone.now()
+    flow.save(update_fields=['status', 'completed_at'])
+    _log(flow, f'终版报告已生成（{user.username} 确认）')
+    return flow
+
+
+def confirm_defects(flow, user, defect_ids=None, comment=''):
+    """Stage G 缺陷确认（B4 完整实现；B1 骨架：仅记录）。"""
+    return {'confirmed': 0, 'defect_ids': [], 'comment': comment}

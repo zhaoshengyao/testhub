@@ -349,16 +349,17 @@ class TestExecutor:
                     )
                     self.current_page = self.context.new_page()
 
-                    # 导航到项目基础URL
-                    if self.test_suite.project.base_url:
+                    # 导航到项目UI基础URL
+                    # FIX-1: Project 统一后无 base_url 字段（方案B），改读 ui_base_url
+                    if self.test_suite.project.ui_base_url:
                         try:
-                            logger.info(f"正在导航到: {self.test_suite.project.base_url}")
+                            logger.info(f"正在导航到: {self.test_suite.project.ui_base_url}")
 
                             # 检测是否在Linux服务器环境
                             is_linux = platform.system() == 'Linux'
 
                             # 使用 networkidle 等待页面加载完成
-                            self.current_page.goto(self.test_suite.project.base_url, wait_until='networkidle',
+                            self.current_page.goto(self.test_suite.project.ui_base_url, wait_until='networkidle',
                                                    timeout=30000)
 
                             # 额外等待，确保动态内容加载（Vue/React等SPA应用）
@@ -367,7 +368,7 @@ class TestExecutor:
                             time.sleep(extra_wait)
 
                             logger.info(
-                                f"✓ 成功导航到: {self.test_suite.project.base_url} (已等待页面加载完成，额外{extra_wait}秒)")
+                                f"✓ 成功导航到: {self.test_suite.project.ui_base_url} (已等待页面加载完成，额外{extra_wait}秒)")
                         except Exception as e:
                             logger.info(f"✗ 导航失败: {str(e)}")
                             # 导航失败，记录错误并继续下一个用例
@@ -1777,16 +1778,17 @@ class TestExecutor:
                         logger.info(f"⚠️  清理浏览器状态失败: {str(clean_error)}，继续执行...")
                         pass  # 如果清理失败，继续执行
 
-                # 导航到项目基础URL
-                if self.test_suite.project.base_url:
+                # 导航到项目UI基础URL
+                # FIX-1: Project 统一后无 base_url 字段（方案B），改读 ui_base_url
+                if self.test_suite.project.ui_base_url:
                     try:
-                        logger.info(f"正在导航到: {self.test_suite.project.base_url}")
+                        logger.info(f"正在导航到: {self.test_suite.project.ui_base_url}")
 
                         # 检测是否在Linux服务器环境
                         is_linux = platform.system() == 'Linux'
 
                         # 导航到URL
-                        driver.get(self.test_suite.project.base_url)
+                        driver.get(self.test_suite.project.ui_base_url)
 
                         # 等待页面基本加载完成
                         # 在服务器环境（特别是无头模式）需要更长的等待时间
@@ -1802,7 +1804,7 @@ class TestExecutor:
                         time.sleep(extra_wait)
 
                         logger.info(
-                            f"✓ 成功导航到: {self.test_suite.project.base_url} (已等待页面加载完成，额外{extra_wait}秒)")
+                            f"✓ 成功导航到: {self.test_suite.project.ui_base_url} (已等待页面加载完成，额外{extra_wait}秒)")
                     except Exception as e:
                         logger.info(f"✗ 导航失败: {str(e)}")
                         # 导航失败，记录错误并继续下一个用例

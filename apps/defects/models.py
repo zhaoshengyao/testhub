@@ -6,6 +6,7 @@ class Defect(models.Model):
     """缺陷"""
 
     STATUS_CHOICES = [
+        ('pending', '待确认'),
         ('open', '新建'),
         ('in_progress', '处理中'),
         ('resolved', '已解决'),
@@ -61,6 +62,12 @@ class Defect(models.Model):
 
     # 状态流转
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='open', verbose_name='状态')
+    # 自动化编排（方案 v3）：执行失败自动建账的待确认缺陷
+    is_auto_generated = models.BooleanField(default=False, verbose_name='自动生成')
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, related_name='confirmed_defects',
+        on_delete=models.SET_NULL, null=True, blank=True, verbose_name='确认人')
+    confirmed_at = models.DateTimeField(null=True, blank=True, verbose_name='确认时间')
 
     # 人员
     created_by = models.ForeignKey(

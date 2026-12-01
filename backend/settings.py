@@ -85,6 +85,7 @@ LOCAL_APPS = [
     'apps.pipeline.apps.PipelineConfig',
     'apps.perf_testing.apps.PerfTestingConfig',
     'apps.security_testing.apps.SecurityTestingConfig',
+    'apps.automation_flow.apps.AutomationFlowConfig',
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -469,6 +470,7 @@ CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_TASK_ROUTES = {
     'apps.perf_testing.tasks.*': {'queue': 'longrun'},
     'apps.security_testing.tasks.*': {'queue': 'longrun'},
+    'apps.automation_flow.tasks.*': {'queue': 'longrun'},
 }
 
 # 外部工具路径表（性能 / 安全 / MQTT 三模块共用，由 apps.core.tool_registry 消费）

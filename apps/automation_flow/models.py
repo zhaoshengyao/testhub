@@ -1,0 +1,116 @@
+# -*- coding: utf-8 -*-
+"""自动化编排运行模型（方案 v3：docs/AI用例采纳后自动化编排方案_2026-11-27_v3.md）。
+
+载体决策：新建独立 AutomationFlowRun，不复用 PipelineRun——
+本流程含 awaiting_confirmation 人工暂停态，pipeline 状态机无此语义。
+"""
+import uuid
+
+from django.conf import settings
+from django.db import models
+
+
+class AutomationFlowRun(models.Model):
+    """一次「用例采纳 → 生成脚本 → 执行 → 报告/缺陷」编排运行。"""
+
+    STATUS_CREATED = 'created'
+    STATUS_QUEUED = 'queued'
+    STATUS_ALLOCATING = 'allocating'
+    STATUS_GENERATING_UI = 'generating_ui'
+    STATUS_GENERATING_API = 'generating_api'
+    STATUS_EXECUTING = 'executing'
+    STATUS_REPORTING_INITIAL = 'reporting_initial'
+    STATUS_AWAITING_CONFIRMATION = 'awaiting_confirmation'
+    STATUS_REPORTING_FINAL = 'reporting_final'
+    STATUS_COMPLETED = 'completed'
+    STATUS_FAILED = 'failed'
+    STATUS_CANCELLED = 'cancelled'
+
+    STATUS_CHOICES = [
+        (STATUS_CREATED, '已创建'),
+        (STATUS_QUEUED, '排队中'),
+        (STATUS_ALLOCATING, '分配中'),
+        (STATUS_GENERATING_UI, '生成UI脚本'),
+        (STATUS_GENERATING_API, '生成接口脚本'),
+        (STATUS_EXECUTING, '执行中'),
+        (STATUS_REPORTING_INITIAL, '生成初版报告'),
+        (STATUS_AWAITING_CONFIRMATION, '待缺陷确认'),
+        (STATUS_REPORTING_FINAL, '生成终版报告'),
+        (STATUS_COMPLETED, '已完成'),
+        (STATUS_FAILED, '失败'),
+        (STATUS_CANCELLED, '已取消'),
+    ]
+
+    # 可重跑的终态（方案 3.6）
+    RERUNNABLE_STATUSES = [STATUS_FAILED, STATUS_CANCELLED, STATUS_COMPLETED]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey(
+        'projects.Project', on_delete=models.CASCADE, related_name='automation_flows', verbose_name='所属项目')
+    creator = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='created_automation_flows',
+        verbose_name='创建人')
+
+    status = models.CharField(max_length=40, choices=STATUS_CHOICES, default=STATUS_CREATED,
+                              db_index=True, verbose_name='状态')
+    current_stage = models.CharField(max_length=40, blank=True, default='', verbose_name='当前阶段')
+    progress = models.IntegerField(default=0, verbose_name='进度百分比')
+
+    # 触发时锁定的输入（方案 3.4：用例列表勾选，不与采纳状态绑定）
+    source_case_ids = models.JSONField(default=list, blank=True, verbose_name='核心用例ID列表')
+    allocation = models.JSONField(default=dict, blank=True, verbose_name='目标体系分配结果')
+
+    # 两套环境（v3 P0-1/P2-7）：UI 用 project.ui_base_url 冻结；接口用 api_testing.Environment
+    ui_base_url = models.CharField(max_length=500, blank=True, default='', verbose_name='UI基础URL(冻结)')
+    api_environment = models.ForeignKey(
+        'api_testing.Environment', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='automation_flows', verbose_name='接口执行环境')
+    # 可选页面快照来源（仅来自 pipeline 的 run 才有 page_snapshots）
+    source_run = models.ForeignKey(
+        'pipeline.PipelineRun', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='automation_flows', verbose_name='快照来源流水线')
+
+    artifacts = models.JSONField(default=dict, blank=True, verbose_name='产物')
+    stage_logs = models.JSONField(default=list, blank=True, verbose_name='阶段日志')
+
+    last_heartbeat = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name='最后心跳')
+    error_message = models.TextField(blank=True, default='', verbose_name='错误信息')
+
+    started_at = models.DateTimeField(null=True, blank=True, verbose_name='开始时间')
+    completed_at = models.DateTimeField(null=True, blank=True, verbose_name='完成时间')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
+
+    class Meta:
+        db_table = 'automation_flow_runs'
+        verbose_name = '自动化编排'
+        verbose_name_plural = '自动化编排'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'编排 {self.id.hex[:8]} ({self.get_status_display()})'
+
+
+class AutomationReport(models.Model):
+    """编排报告：version 1 初版 / 2 终版（确认缺陷后手动生成）。"""
+
+    flow = models.ForeignKey(
+        AutomationFlowRun, on_delete=models.CASCADE, related_name='reports', verbose_name='所属编排')
+    version = models.IntegerField(default=1, verbose_name='版本')
+    summary = models.JSONField(default=dict, blank=True, verbose_name='统计摘要')
+    content = models.JSONField(default=dict, blank=True, verbose_name='报告内容')
+    generated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+        related_name='generated_automation_reports', verbose_name='生成人')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
+
+    class Meta:
+        db_table = 'automation_flow_reports'
+        verbose_name = '编排报告'
+        verbose_name_plural = '编排报告'
+        unique_together = ['flow', 'version']
+        ordering = ['version']
+
+    def __str__(self):
+        return f'编排报告 v{self.version} ({self.flow_id})'
