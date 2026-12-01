@@ -11,11 +11,11 @@
               {{ $t(`automationFlow.status.${flow.status}`) }}
             </el-tag>
             <el-button
-              v-if="canRetry"
+              v-if="canRetry && canOperate"
               link type="warning" @click="retry"
             >{{ $t('automationFlow.retry') }}</el-button>
             <el-button
-              v-if="canGenerateFinal"
+              v-if="canGenerateFinal && canOperate"
               type="primary" size="small" @click="generateFinal"
             >{{ $t('automationFlow.generateFinal') }}</el-button>
           </div>
@@ -111,6 +111,7 @@
         <div class="card-header">
           <span>{{ $t('automationFlow.defectPanel') }}</span>
           <el-button
+            v-if="canOperate"
             type="primary" size="small"
             :disabled="!defectRows.length"
             @click="confirmDefects"
@@ -118,11 +119,15 @@
         </div>
       </template>
       <el-alert :title="$t('automationFlow.defectPanelTip')" type="warning" :closable="false" class="mb8" />
+      <el-alert
+        v-if="!canOperate"
+        :title="$t('automationFlow.defectReadonlyTip')" type="info" :closable="false" class="mb8"
+      />
       <el-table
         :data="defectRows" stripe size="small"
         @selection-change="(val) => (defectSelection = val)"
       >
-        <el-table-column type="selection" width="46" />
+        <el-table-column v-if="canOperate" type="selection" width="46" />
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column prop="kind" :label="$t('automationFlow.defectKind')" width="90">
           <template #default="{ row }">
@@ -137,6 +142,7 @@
         <el-table-column prop="status" :label="$t('automationFlow.flowStatus')" width="100" />
       </el-table>
       <el-input
+        v-if="canOperate"
         v-model="defectComment"
         type="textarea" :rows="2" maxlength="500"
         :placeholder="$t('automationFlow.defectCommentPlaceholder')"
@@ -212,16 +218,18 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import {
   confirmFlowDefects, generateFinalReport, getFlowDefects, getFlowDetail, getFlowReports,
   isActiveStatus, retryFlow, statusTagType,
 } from '@/api/automationFlow'
+import { connectFlow } from '@/utils/taskSocket'
 
 const { t } = useI18n()
 const route = useRoute()
+const router = useRouter()
 const flow = ref({})
 const reports = ref([])
 const loading = ref(false)
@@ -230,6 +238,12 @@ const activeReport = ref('1')
 const defectRows = ref([])
 const defectSelection = ref([])
 const defectComment = ref('')
+// B5：操作权限（后端 retrieve 注入 can_operate = 创建人/管理员）
+const canOperate = computed(() => flow.value.can_operate !== false)
+// B5：WS 实时推送（断线自动回退 5s 轮询）
+const wsConnected = ref(false)
+let taskSocket = null
+let refreshTimer = null
 
 const STAGES = computed(() => [
   { key: 'allocating', label: t('automationFlow.status.allocating') },
@@ -278,6 +292,13 @@ async function fetchFlow() {
     flow.value = res.data
     fetchDefects()
   } catch (e) {
+    // B5：不可见/不存在时给出明确提示并回列表（此前只 console.error）
+    const code = e?.response?.status
+    if (code === 404 || code === 403) {
+      ElMessage.error(t('automationFlow.flowNotFound'))
+      router.replace('/ai-generation/automation-flows')
+      return
+    }
     console.error('fetch flow failed', e)
   }
 }
@@ -342,6 +363,31 @@ async function retry() {
   }
 }
 
+// B5：WS 事件 → 实时更新（log 追加 timeline；status/progress 节流拉详情；done 加刷报告）
+function handleWsEvent(evt) {
+  const type = evt?.type
+  if (type === 'log') {
+    if (!Array.isArray(flow.value.stage_logs)) flow.value.stage_logs = []
+    flow.value.stage_logs.push({
+      ts: evt.ts || new Date().toISOString().slice(0, 19).replace('T', ' '),
+      level: evt.level || 'info',
+      message: evt.message || '',
+    })
+    return
+  }
+  if (type === 'status' || type === 'progress') scheduleRefresh(false)
+  if (type === 'done') scheduleRefresh(true)
+}
+
+function scheduleRefresh(withReports) {
+  if (refreshTimer) return
+  refreshTimer = setTimeout(async () => {
+    refreshTimer = null
+    await fetchFlow()
+    if (withReports) fetchReports()
+  }, 400)
+}
+
 async function generateFinal() {
   try {
     await generateFinalReport(route.params.id)
@@ -356,8 +402,14 @@ async function generateFinal() {
 onMounted(() => {
   loading.value = true
   Promise.all([fetchFlow(), fetchReports()]).finally(() => { loading.value = false })
+  // B5：WS 实时推送；断线时自动回退 5s 轮询（轮询逻辑保留作保底）
+  taskSocket = connectFlow(route.params.id, {
+    onOpen: () => { wsConnected.value = true },
+    onClose: () => { wsConnected.value = false },
+    onEvent: handleWsEvent,
+  })
   timer = setInterval(() => {
-    if (isActiveStatus(flow.value.status)) {
+    if (!wsConnected.value && isActiveStatus(flow.value.status)) {
       fetchFlow()
     }
   }, 5000)
@@ -365,6 +417,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
+  if (refreshTimer) clearTimeout(refreshTimer)
+  if (taskSocket) taskSocket.close()
 })
 </script>
 

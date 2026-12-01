@@ -86,6 +86,10 @@ export default {
     defectStatsDismissed: 'Dismissed',
     defectStatsComment: 'Comment',
 
+    // B5 production-ready
+    flowNotFound: 'Flow not found or access denied',
+    defectReadonlyTip: 'You are not the creator of this flow. Defect confirmation is limited to the creator or admins; the list below is read-only',
+
     // Status
     status: {
       created: 'Created',

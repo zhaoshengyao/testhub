@@ -86,6 +86,10 @@ export default {
     defectStatsDismissed: '放弃',
     defectStatsComment: '确认备注',
 
+    // B5 生产化
+    flowNotFound: '编排不存在或无权访问',
+    defectReadonlyTip: '您不是该编排的创建人，缺陷确认仅创建人或管理员可操作，以下清单只读',
+
     // 状态
     status: {
       created: '已创建',
