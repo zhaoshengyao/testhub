@@ -480,6 +480,102 @@ class MarkZombiePipelineTests(_RunFixtureMixin, TestCase):
         self.assertIn('待改判', out)
 
 
+class MarkZombieAutomationFlowTests(_RunFixtureMixin, TestCase):
+    """B5：自动化编排接入僵尸巡检 —— 运行态判死、awaiting_confirmation 不判死、
+    queued 走 pending 判据（pending 时间戳 = last_heartbeat）。
+    """
+
+    def setUp(self):
+        from apps.automation_flow.models import AutomationFlowRun
+        self.Flow = AutomationFlowRun
+        self.project = self.make_project('zombie_flow')
+
+    def _make_flow(self, status, **kwargs):
+        return self.Flow.objects.create(
+            project=self.project, creator=self.project.owner,
+            source_case_ids=[1], allocation={}, status=status, **kwargs)
+
+    def _call(self, *args):
+        buf = io.StringIO()
+        call_command('mark_zombie_runs', '--module', 'automation_flow', *args, stdout=buf)
+        return buf.getvalue()
+
+    def test_stale_running_is_failed_with_stage(self):
+        """运行态心跳超时 → failed，且 failed_stage/收口字段全部落位。"""
+        flow = self._make_flow('executing')
+        self.Flow.objects.filter(id=flow.id).update(
+            started_at=timezone.now() - timedelta(hours=2),
+            last_heartbeat=timezone.now() - timedelta(minutes=45),
+        )
+
+        self._call('--yes')
+
+        flow.refresh_from_db()
+        self.assertEqual(flow.status, 'failed')
+        self.assertIn('无心跳', flow.error_message)
+        self.assertEqual(flow.artifacts.get('failed_stage'), 'executing')
+        self.assertEqual(flow.artifacts.get('reaped_by'), 'mark_zombie_runs')
+        self.assertEqual(flow.current_stage, '已中断（自动回收）')
+        self.assertIsNotNone(flow.completed_at)
+
+    def test_every_running_status_is_covered(self):
+        """STATUS_RUNNING 6 态逐个都要能判死（漏一个就永远卡住）。"""
+        ids = []
+        for st in self.Flow.STATUS_RUNNING:
+            f = self._make_flow(st)
+            self.Flow.objects.filter(id=f.id).update(
+                started_at=timezone.now() - timedelta(hours=2),
+                last_heartbeat=timezone.now() - timedelta(minutes=45),
+            )
+            ids.append(f.id)
+
+        self._call('--yes')
+
+        self.assertEqual(
+            self.Flow.objects.filter(id__in=ids, status='failed').count(), len(ids))
+
+    def test_awaiting_confirmation_is_never_reaped(self):
+        """合法人工挂起态：心跳再陈旧也不能判死（B4 缺陷确认挂起的底线）。"""
+        flow = self._make_flow('awaiting_confirmation')
+        self.Flow.objects.filter(id=flow.id).update(
+            started_at=timezone.now() - timedelta(hours=48),
+            last_heartbeat=timezone.now() - timedelta(hours=47),
+        )
+
+        self._call('--yes')
+
+        flow.refresh_from_db()
+        self.assertEqual(flow.status, 'awaiting_confirmation')
+
+    def test_stuck_queued_is_failed_with_worker_hint(self):
+        """queued 且从未心跳（worker 没领走）→ 按创建时间判死并给排查提示。"""
+        flow = self._make_flow('queued')
+        self.Flow.objects.filter(id=flow.id).update(
+            created_at=timezone.now() - timedelta(hours=3),
+        )
+
+        self._call('--yes')
+
+        flow.refresh_from_db()
+        self.assertEqual(flow.status, 'failed')
+        self.assertIn('worker', flow.error_message)
+
+    def test_fresh_queued_after_retry_is_untouched(self):
+        """retry 刚入队：created_at 是老值但心跳已刷新（retry_flow 刷新 last_heartbeat），
+        不得被 pending 判据误杀。
+        """
+        flow = self._make_flow('queued')
+        self.Flow.objects.filter(id=flow.id).update(
+            created_at=timezone.now() - timedelta(days=3),
+            last_heartbeat=timezone.now() - timedelta(seconds=30),
+        )
+
+        self._call('--yes')
+
+        flow.refresh_from_db()
+        self.assertEqual(flow.status, 'queued')
+
+
 # --------------------------------------------------------------------------- #
 # R15 · 心跳写入
 # --------------------------------------------------------------------------- #

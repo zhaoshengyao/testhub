@@ -706,3 +706,48 @@ class B4UiDefectUnitTests(TestCase):
         _auto_create_defects(self.flow)
         self.flow.refresh_from_db()
         self.assertNotIn('defect_ids', self.flow.artifacts)
+
+
+class B5ProductionReadinessTests(TestCase):
+    """B5 生产化：retry 刷新心跳（僵尸巡检 pending 判据依赖）、
+    ui_base_url 冻结值漂移即失败（D-a 执行前比对）。
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='b5-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://x')
+
+    def test_retry_refreshes_last_heartbeat(self):
+        """retry 后 last_heartbeat 必须刷新：否则老 run 翻 queued 后
+        会被僵尸巡检的 pending 判据（按 last_heartbeat）立刻误判。"""
+        from ..services import retry_flow
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[], allocation={}, status='failed',
+            error_message='x')
+        AutomationFlowRun.objects.filter(id=flow.id).update(last_heartbeat=None)
+
+        with mock.patch('apps.automation_flow.tasks.run_automation_flow.delay'), \
+                mock.patch('apps.automation_flow.services.LongRunningTaskRunner'):
+            retry_flow(flow, self.user)
+
+        flow.refresh_from_db()
+        self.assertEqual(flow.status, 'queued')
+        self.assertIsNotNone(flow.last_heartbeat)
+
+    def test_ui_branch_fails_when_base_url_drifted(self):
+        """触发时冻结的 ui_base_url 与项目当前值不一致 → RuntimeError，
+        由 run_flow 落 failed，绝不拿新地址跑旧编排。"""
+        from ..services import _execute_ui_branch
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[], allocation={},
+            ui_base_url='http://frozen-host',
+            artifacts={'ui_case_ids': [1], 'case_map': {}})
+        self.project.ui_base_url = 'http://changed-host'
+        self.project.save(update_fields=['ui_base_url'])
+
+        with self.assertRaises(RuntimeError) as ctx:
+            _execute_ui_branch(flow)
+        self.assertIn('http://frozen-host', str(ctx.exception))
+        self.assertIn('http://changed-host', str(ctx.exception))
