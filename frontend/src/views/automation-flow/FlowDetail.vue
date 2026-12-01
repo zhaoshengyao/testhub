@@ -1,0 +1,324 @@
+<template>
+  <div class="page-container" v-loading="loading">
+    <el-card shadow="never" class="mb16">
+      <template #header>
+        <div class="card-header">
+          <el-button link @click="$router.push('/ai-generation/automation-flows')">
+            ← {{ $t('automationFlow.back') }}
+          </el-button>
+          <div class="header-actions">
+            <el-tag :type="statusTagType(flow.status)">
+              {{ $t(`automationFlow.status.${flow.status}`) }}
+            </el-tag>
+            <el-button
+              v-if="canRetry"
+              link type="warning" @click="retry"
+            >{{ $t('automationFlow.retry') }}</el-button>
+            <el-button
+              v-if="canGenerateFinal"
+              type="primary" size="small" @click="generateFinal"
+            >{{ $t('automationFlow.generateFinal') }}</el-button>
+          </div>
+        </div>
+      </template>
+
+      <!-- 阶段进度 -->
+      <el-steps :active="activeStep" finish-status="success" align-center class="mb16">
+        <el-step v-for="s in STAGES" :key="s.key" :title="s.label" />
+      </el-steps>
+
+      <el-descriptions :column="3" border size="small">
+        <el-descriptions-item :label="$t('automationFlow.projectName')">{{ flow.project_name }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('automationFlow.creator')">{{ flow.creator_name }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('automationFlow.progress')">{{ flow.progress || 0 }}%</el-descriptions-item>
+        <el-descriptions-item :label="$t('automationFlow.uiBaseUrl')" :span="2">
+          {{ flow.ui_base_url || '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item :label="$t('automationFlow.apiEnvironment')">
+          {{ flow.api_environment_name || '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item :label="$t('automationFlow.createdAt')">{{ formatTime(flow.created_at) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('automationFlow.completedAt')">{{ formatTime(flow.completed_at) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('automationFlow.needsBinding')">
+          <span :class="{ 'binding-warn': (flow.artifacts?.needs_manual_binding || 0) > 0 }">
+            {{ flow.artifacts?.needs_manual_binding || 0 }}
+          </span>
+        </el-descriptions-item>
+      </el-descriptions>
+      <el-alert
+        v-if="flow.error_message"
+        :title="flow.error_message"
+        type="error"
+        :closable="false"
+        class="mt8"
+      />
+    </el-card>
+
+    <!-- 用例映射 -->
+    <el-card shadow="never" class="mb16">
+      <template #header>
+        <div class="card-header">
+          <span>{{ $t('automationFlow.caseMap') }}</span>
+          <el-tooltip :content="$t('automationFlow.caseMapTip')" placement="top">
+            <el-icon class="tip-icon"><InfoFilled /></el-icon>
+          </el-tooltip>
+        </div>
+      </template>
+      <el-table :data="caseMapRows" stripe size="small">
+          <el-table-column prop="core_id" :label="$t('automationFlow.uiCases') + ' ID'" width="110" />
+          <el-table-column prop="status" :label="$t('automationFlow.flowStatus')" width="120">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.status === 'generated' ? 'success' : (row.status === 'skipped' ? 'info' : 'warning')">
+                {{ row.status }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="ui_case_id" label="UI Case ID" width="120" />
+          <el-table-column prop="steps" :label="$t('automationFlow.caseCount')" width="90" />
+          <el-table-column prop="needs_binding" :label="$t('automationFlow.needsBinding')" width="110">
+            <template #default="{ row }">
+              <span :class="{ 'binding-warn': row.needs_binding > 0 }">{{ row.needs_binding || 0 }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="reason" label="Reason" min-width="180" show-overflow-tooltip />
+        </el-table>
+    </el-card>
+
+    <!-- 执行与产物 -->
+    <el-card shadow="never" class="mb16" v-if="flow.artifacts?.ui_execution_id">
+      <template #header>{{ $t('automationFlow.uiExecution') }}</template>
+      <el-descriptions :column="4" border size="small">
+        <el-descriptions-item label="ID">
+          <el-link type="primary" @click="$router.push(`/ui-automation/executions/${flow.artifacts.ui_execution_id}`)">
+            {{ flow.artifacts.ui_execution_id }}
+          </el-link>
+        </el-descriptions-item>
+        <el-descriptions-item :label="$t('automationFlow.flowStatus')">
+          {{ flow.artifacts.ui_execution_stats?.status || '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item :label="$t('automationFlow.summaryPassed')">
+          {{ flow.artifacts.ui_execution_stats?.passed ?? '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item :label="$t('automationFlow.summaryFailed')">
+          {{ flow.artifacts.ui_execution_stats?.failed ?? '-' }}
+        </el-descriptions-item>
+      </el-descriptions>
+    </el-card>
+
+    <!-- 报告 -->
+    <el-card shadow="never" class="mb16">
+      <template #header>{{ $t('automationFlow.reports') }}</template>
+      <div v-if="!reports.length" class="empty-text">{{ $t('automationFlow.noReports') }}</div>
+      <div v-else class="report-tabs">
+        <el-tabs v-model="activeReport">
+          <el-tab-pane
+            v-for="r in reports"
+            :key="r.version"
+            :name="String(r.version)"
+            :label="r.version === 1 ? $t('automationFlow.reportInitial') : $t('automationFlow.reportFinal')"
+          >
+            <el-descriptions :column="4" border size="small" class="mb8">
+              <el-descriptions-item :label="$t('automationFlow.summaryGenerated')">
+                {{ r.summary?.generated ?? '-' }}
+              </el-descriptions-item>
+              <el-descriptions-item :label="$t('automationFlow.summarySkipped')">
+                {{ r.summary?.skipped ?? '-' }}
+              </el-descriptions-item>
+              <el-descriptions-item :label="$t('automationFlow.summaryNeedsBinding')">
+                {{ r.summary?.needs_manual_binding ?? '-' }}
+              </el-descriptions-item>
+              <el-descriptions-item :label="$t('automationFlow.summaryFailed')">
+                {{ r.summary?.executions?.[0]?.failed ?? '-' }}
+              </el-descriptions-item>
+            </el-descriptions>
+            <pre class="report-json">{{ JSON.stringify(r, null, 2) }}</pre>
+          </el-tab-pane>
+        </el-tabs>
+      </div>
+    </el-card>
+
+    <!-- 阶段日志 -->
+    <el-card shadow="never">
+      <template #header>{{ $t('automationFlow.stageLogs') }}</template>
+      <el-timeline>
+        <el-timeline-item
+          v-for="(log, i) in (flow.stage_logs || [])"
+          :key="i"
+          :type="log.level === 'error' ? 'danger' : (log.level === 'warning' ? 'warning' : 'primary')"
+          :timestamp="log.ts"
+        >
+          {{ log.message }}
+        </el-timeline-item>
+      </el-timeline>
+      <div v-if="!(flow.stage_logs || []).length" class="empty-text">-</div>
+    </el-card>
+  </div>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { useI18n } from 'vue-i18n'
+import {
+  generateFinalReport, getFlowDetail, getFlowReports, isActiveStatus, retryFlow, statusTagType,
+} from '@/api/automationFlow'
+
+const { t } = useI18n()
+const route = useRoute()
+const flow = ref({})
+const reports = ref([])
+const loading = ref(false)
+const activeReport = ref('1')
+
+const STAGES = computed(() => [
+  { key: 'allocating', label: t('automationFlow.status.allocating') },
+  { key: 'generating_ui', label: t('automationFlow.status.generating_ui') },
+  { key: 'executing', label: t('automationFlow.status.executing') },
+  { key: 'reporting_initial', label: t('automationFlow.status.reporting_initial') },
+  { key: 'completed', label: t('automationFlow.status.completed') },
+])
+
+const STAGE_ORDER = ['created', 'queued', 'allocating', 'generating_ui', 'generating_api', 'executing', 'reporting_initial', 'awaiting_confirmation', 'reporting_final', 'completed']
+
+const activeStep = computed(() => {
+  const idx = STAGE_ORDER.indexOf(flow.value.status)
+  if (flow.value.status === 'failed' || flow.value.status === 'cancelled') {
+    return Math.max(0, STAGE_ORDER.indexOf(flow.value.current_stage))
+  }
+  return Math.max(0, idx)
+})
+
+const canRetry = computed(() => ['failed', 'cancelled', 'completed'].includes(flow.value.status))
+const canGenerateFinal = computed(() => ['awaiting_confirmation', 'completed'].includes(flow.value.status))
+
+const caseMapRows = computed(() => {
+  const cm = flow.value.artifacts?.case_map || {}
+  return Object.entries(cm).map(([coreId, v]) => ({
+    core_id: coreId,
+    status: v.status,
+    ui_case_id: v.ui_case_id || '-',
+    steps: v.steps ?? '-',
+    needs_binding: v.needs_binding ?? 0,
+    reason: v.reason || '',
+  }))
+})
+
+const formatTime = (ts) => {
+  if (!ts) return '-'
+  return String(ts).replace('T', ' ').slice(0, 19)
+}
+
+let timer = null
+
+async function fetchFlow() {
+  try {
+    const res = await getFlowDetail(route.params.id)
+    flow.value = res.data
+  } catch (e) {
+    console.error('fetch flow failed', e)
+  }
+}
+
+async function fetchReports() {
+  try {
+    const res = await getFlowReports(route.params.id)
+    reports.value = res.data || []
+    if (reports.value.length) {
+      activeReport.value = String(Math.max(...reports.value.map(r => r.version)))
+    }
+  } catch (e) {
+    console.error('fetch reports failed', e)
+  }
+}
+
+async function retry() {
+  try {
+    await ElMessageBox.confirm(t('automationFlow.retryConfirm'), { type: 'warning' })
+  } catch { return }
+  try {
+    await retryFlow(route.params.id)
+    ElMessage.success(t('automationFlow.started'))
+    fetchFlow()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.detail || String(e))
+  }
+}
+
+async function generateFinal() {
+  try {
+    await generateFinalReport(route.params.id)
+    ElMessage.success(t('automationFlow.finalReportGenerated'))
+    fetchFlow()
+    fetchReports()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.detail || String(e))
+  }
+}
+
+onMounted(() => {
+  loading.value = true
+  Promise.all([fetchFlow(), fetchReports()]).finally(() => { loading.value = false })
+  timer = setInterval(() => {
+    if (isActiveStatus(flow.value.status)) {
+      fetchFlow()
+    }
+  }, 5000)
+})
+
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
+})
+</script>
+
+<style scoped>
+.page-container {
+  padding: 20px;
+}
+
+.mb16 {
+  margin-bottom: 16px;
+}
+
+.mb8 {
+  margin-bottom: 8px;
+}
+
+.mt8 {
+  margin-top: 8px;
+}
+
+.card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.binding-warn {
+  color: #e6a23c;
+  font-weight: 600;
+}
+
+.report-json {
+  background: #f5f7fa;
+  padding: 12px;
+  border-radius: 4px;
+  font-size: 12px;
+  max-height: 400px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.empty-text {
+  color: #909399;
+  text-align: center;
+  padding: 16px;
+}
+</style>

@@ -132,6 +132,18 @@ const routes = [
         meta: { title: '评审模板' }
       },
       {
+        path: 'automation-flows',
+        name: 'AutomationFlows',
+        component: () => import('@/views/automation-flow/FlowList.vue'),
+        meta: { title: '自动化编排' }
+      },
+      {
+        path: 'automation-flows/:id',
+        name: 'AutomationFlowDetail',
+        component: () => import('@/views/automation-flow/FlowDetail.vue'),
+        meta: { title: '编排详情' }
+      },
+      {
         path: 'testsuites',
         name: 'TestSuites',
         component: () => import('@/views/testsuites/TestSuiteList.vue'),

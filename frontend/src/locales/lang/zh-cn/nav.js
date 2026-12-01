@@ -35,6 +35,8 @@ export default {
     reviewManagement: '评审管理',
     reviewList: '评审列表',
     reviewTemplates: '评审模板',
+    automationFlows: '自动化编排',
+    automationFlowDetail: '编排详情',
     defects: '缺陷管理',
     createDefect: '新建缺陷',
     defectDetail: '缺陷详情',

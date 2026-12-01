@@ -36,6 +36,14 @@
               <el-menu-item index="/ai-generation/review-templates">{{ $t('menu.reviewTemplates') }}</el-menu-item>
             </el-sub-menu>
 
+            <el-sub-menu index="automation-flows">
+              <template #title>
+                <el-icon><Promotion /></el-icon>
+                <span>{{ $t('menu.automationFlows') }}</span>
+              </template>
+              <el-menu-item index="/ai-generation/automation-flows">{{ $t('menu.automationFlows') }}</el-menu-item>
+            </el-sub-menu>
+
             <el-menu-item index="/ai-generation/executions">
               <el-icon><VideoPlay /></el-icon>
               <span>{{ $t('menu.testPlan') }}</span>

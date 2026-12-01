@@ -35,6 +35,8 @@ export default {
     reviewManagement: 'Review Management',
     reviewList: 'Review List',
     reviewTemplates: 'Review Templates',
+    automationFlows: 'Automation Flows',
+    automationFlowDetail: 'Flow Detail',
     defects: 'Defects',
     createDefect: 'New Defect',
     defectDetail: 'Defect Detail',

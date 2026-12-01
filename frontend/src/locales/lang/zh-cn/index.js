@@ -19,6 +19,7 @@ import defectsModule from './defects.js'
 import variablesModule from './variables.js'
 import mockServerModule from './mock-server.js'
 import pipelineModule from './pipeline.js'
+import automationFlowModule from './automation-flow.js'
 
 export default {
   // 模块化导出
@@ -85,6 +86,7 @@ export default {
 
   // 流水线模块
   pipeline: pipelineModule.pipeline,
+  automationFlow: automationFlowModule.automationFlow,
 
   // Element Plus 语言包
   ...elementZhCn

@@ -11,6 +11,14 @@
           <el-icon><Delete /></el-icon>
           {{ $t('testcase.batchDelete') }} ({{ selectedTestCases.length }})
         </el-button>
+        <el-button
+          v-if="selectedTestCases.length > 0"
+          type="primary"
+          plain
+          @click="flowDialogVisible = true">
+          <el-icon><Promotion /></el-icon>
+          {{ $t('automationFlow.startTitle') }} ({{ selectedTestCases.length }})
+        </el-button>
         <el-button type="success" @click="exportToExcel">
           <el-icon><Download /></el-icon>
           {{ $t('testcase.exportExcel') }}
@@ -272,15 +280,18 @@
         </div>
       </template>
     </el-dialog>
+
+    <FlowStartDialog v-model="flowDialogVisible" :cases="selectedTestCases" />
   </div>
 </template>
 
 <script setup>
 import { ref, onMounted } from 'vue'
+import FlowStartDialog from '@/views/automation-flow/FlowStartDialog.vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Search, Download, Delete, Upload } from '@element-plus/icons-vue'
+import { Plus, Search, Download, Delete, Upload, Promotion } from '@element-plus/icons-vue'
 import api from '@/utils/api'
 import { importPreview, importBatch } from '@/api/testcases'
 import dayjs from 'dayjs'
@@ -299,6 +310,7 @@ const searchText = ref('')
 const projectFilter = ref('')
 const priorityFilter = ref('')
 const selectedTestCases = ref([])
+const flowDialogVisible = ref(false)
 const isDeleting = ref(false)
 
 // ==================== 导入相关状态 ====================
