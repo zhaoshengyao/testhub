@@ -107,26 +107,39 @@ class AutomationFlowViewSet(viewsets.ModelViewSet):
             'updated_at': r.updated_at,
         } for r in reports])
 
+    @action(detail=True, methods=['get'])
+    def defects(self, request, pk=None):
+        """B4：待确认缺陷清单（详情页确认面板数据源）。"""
+        flow = self.get_object()
+        return Response(services.list_flow_defects(flow))
+
     @action(detail=True, methods=['post'])
     def confirm_defects(self, request, pk=None):
-        """B4 完整实现（B1 骨架：校验权限与状态）。"""
+        """B4：缺陷确认（勾选→有效，未勾选→删除）。"""
         flow = self.get_object()
         denied = self._require_owner(request, flow)
         if denied:
             return denied
-        result = services.confirm_defects(
-            flow, request.user,
-            defect_ids=request.data.get('defect_ids') or [],
-            comment=request.data.get('comment', ''),
-        )
+        try:
+            result = services.confirm_defects(
+                flow, request.user,
+                defect_ids=request.data.get('defect_ids') or [],
+                comment=request.data.get('comment', ''),
+            )
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(result)
 
     @action(detail=True, methods=['post'])
     def generate_final_report(self, request, pk=None):
-        """终版报告（B4 完整实现；B1 提供 action 骨架，从 awaiting/completed 态可生成）。"""
+        """B4：终版报告（仅待确认状态；含缺陷确认统计）。"""
         flow = self.get_object()
         denied = self._require_owner(request, flow)
         if denied:
             return denied
-        flow = services.generate_final_report(flow, request.user)
+        try:
+            flow = services.generate_final_report(
+                flow, request.user, comment=request.data.get('comment', ''))
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(AutomationFlowRunSerializer(flow, context={'request': request}).data)

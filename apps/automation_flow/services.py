@@ -266,6 +266,176 @@ def _clean_own_artifacts(flow):
 
 
 # ---------------------------------------------------------------------------
+# B4：失败自动建账 + 缺陷确认 + 终版报告
+# ---------------------------------------------------------------------------
+
+AUTO_DEFECT_LIMIT = 20  # 单次编排自动登记缺陷上限，超出截断（防雪崩）
+
+
+def _source_case_for(flow, kind, key):
+    """由生成产物反查源核心用例 ID（只在本 flow 生成的产物间匹配）。"""
+    case_map = (flow.artifacts or {}).get('case_map') or {}
+    field = 'ui_case_id' if kind == 'ui' else 'api_request_ids'
+    for case_id, info in case_map.items():
+        vals = info.get(field) or []
+        if isinstance(vals, list):
+            if key in vals:
+                return int(case_id)
+        elif vals == key:
+            return int(case_id)
+    return None
+
+
+def _collect_failed_items(flow, executions):
+    """收集失败明细：[{'kind','row','message','suite_request','source_case_id'}]。
+
+    UI 侧 executions 里的 id 是套件级 TestExecution，逐用例失败行要按
+    ui_suite_id（重跑后随套件级联删除，天然不串批）反查 TestCaseExecution。
+    """
+    artifacts = flow.artifacts or {}
+    failed = []
+    for entry in executions:
+        kind = entry.get('source', 'ui')
+        if str(entry.get('status') or '').lower() == 'passed':
+            continue
+        if kind == 'ui':
+            from apps.ui_automation.models import TestCaseExecution
+            suite_id = artifacts.get('ui_suite_id')
+            ui_case_ids = artifacts.get('ui_case_ids') or []
+            scope = Q(test_suite_id=suite_id) if suite_id else Q(test_case_id__in=ui_case_ids)
+            rows = TestCaseExecution.objects.filter(
+                scope, status__in=('failed', 'error')).order_by('id')
+            for row in rows:
+                message = (row.error_message or '') or f'用例执行状态: {row.status}'
+                failed.append({
+                    'kind': 'ui', 'row': row, 'message': message, 'suite_request': None,
+                    'source_case_id': _source_case_for(flow, 'ui', row.test_case_id),
+                })
+        else:
+            from apps.api_testing.models import TestExecution, TestSuiteRequest
+            execution = TestExecution.objects.filter(id=entry.get('id')).first()
+            if execution is None:
+                continue
+            results = execution.results if isinstance(execution.results, list) else []
+            # 引擎按 TestSuiteRequest 顺序逐条执行并 append（execution_engine.py:228-235）
+            suite_requests = list(TestSuiteRequest.objects.filter(
+                test_suite_id=execution.test_suite_id).order_by('order', 'id'))
+            for idx, item in enumerate(results):
+                if item.get('passed'):
+                    continue
+                suite_request = suite_requests[idx] if idx < len(suite_requests) else None
+                message = (item.get('error')
+                           or f"接口断言失败: {item.get('name') or '未知请求'}")
+                failed.append({
+                    'kind': 'api', 'row': item, 'message': message,
+                    'suite_request': suite_request,
+                    'source_case_id': (
+                        _source_case_for(flow, 'api', suite_request.request_id)
+                        if suite_request else None),
+                })
+    return failed
+
+
+def _auto_create_defects(flow):
+    """B4：把失败执行项自动登记为待确认缺陷（status=pending，不判定有效性）。"""
+    artifacts = flow.artifacts or {}
+    # Stage E 只把 executions 写进报告不落 artifacts，这里按 DB 实时兜底汇总
+    executions = artifacts.get('executions') or _collect_execution_summaries(flow)
+    if not executions:
+        return
+    failed = _collect_failed_items(flow, executions)
+    if not failed:
+        _log(flow, '自动建账：无失败项，跳过缺陷登记')
+        return
+
+    from apps.defects.models import Defect
+    env_text = flow.ui_base_url or (str(flow.api_environment) if flow.api_environment else '')
+    defect_ids, defect_map, truncated = [], {}, 0
+    for f in failed:
+        if len(defect_ids) >= AUTO_DEFECT_LIMIT:
+            truncated = len(failed) - AUTO_DEFECT_LIMIT
+            break
+        row, kind = f['row'], f['kind']
+        if kind == 'ui':
+            name = getattr(getattr(row, 'test_case', None), 'name', '') or f'UI用例#{row.test_case_id}'
+            title = f'[自动] UI 用例执行失败: {name}'
+            steps = ''
+            expected, actual = '用例执行通过', f['message']
+        else:
+            name = row.get('name') or (f['suite_request'].request.name if f['suite_request'] else '未知请求')
+            method = (row.get('method')
+                      or (f['suite_request'].request.method if f['suite_request'] else '') or '')
+            url = (row.get('url')
+                   or (f['suite_request'].request.url if f['suite_request'] else '') or '')
+            title = f'[自动] 接口请求失败: {name}'
+            steps = f'{method} {url}'.strip()
+            expected, actual = '接口请求与断言全部通过', f['message']
+        description = (
+            f'自动化编排自动登记（flow {flow.id}）。\n'
+            f'失败信息: {f["message"]}\n'
+            f'源核心用例: #{f["source_case_id"] or "未知"}'
+        )
+        defect = Defect.objects.create(
+            title=title[:200],
+            description=description,
+            severity='major',
+            status='pending',
+            is_auto_generated=True,
+            project=flow.project,
+            testcase_id=int(f['source_case_id']) if f['source_case_id'] else None,
+            environment=(env_text or '')[:200],
+            steps_to_reproduce=steps[:2000],
+            expected_result=expected[:1000],
+            actual_result=actual[:1000],
+            created_by=flow.creator,
+        )
+        defect_ids.append(defect.id)
+        defect_map[str(defect.id)] = {
+            'kind': kind,
+            'source_case_id': f['source_case_id'],
+            'name': str(name)[:200],
+            'message': f['message'][:500],
+        }
+
+    artifacts['defect_ids'] = defect_ids
+    artifacts['defect_map'] = defect_map
+    if truncated:
+        artifacts['defect_truncated'] = truncated
+    flow.artifacts = artifacts
+    flow.save(update_fields=['artifacts'])
+    _log(flow, f'自动建账：登记 {len(defect_ids)} 条待确认缺陷'
+               + (f'（超出上限截断 {truncated} 项）' if truncated else ''))
+
+
+def _collect_execution_summaries(flow):
+    """终版报告用：按 DB 现状实时汇总执行记录（与 Stage E 口径一致）。"""
+    artifacts = flow.artifacts or {}
+    executions = []
+    ui_exec_id = artifacts.get('ui_execution_id')
+    if ui_exec_id:
+        from apps.ui_automation.models import TestExecution as UiExecution
+        ui_exec = UiExecution.objects.filter(id=ui_exec_id).first()
+        if ui_exec:
+            executions.append({
+                'source': 'ui', 'id': ui_exec.id, 'status': ui_exec.status,
+                'passed': ui_exec.passed_cases, 'failed': ui_exec.failed_cases,
+                'total': ui_exec.total_cases, 'suite_id': artifacts.get('ui_suite_id'),
+            })
+    api_exec_id = artifacts.get('api_execution_id')
+    if api_exec_id:
+        from apps.api_testing.models import TestExecution as ApiExecution
+        api_exec = ApiExecution.objects.filter(id=api_exec_id).first()
+        if api_exec:
+            executions.append({
+                'source': 'api', 'id': api_exec.id, 'status': api_exec.status,
+                'passed': api_exec.passed_requests, 'failed': api_exec.failed_requests,
+                'total': api_exec.total_requests, 'suite_id': artifacts.get('api_suite_id'),
+                'count_unit': 'request', 'allure': artifacts.get('api_allure_report', ''),
+            })
+    return executions
+
+
+# ---------------------------------------------------------------------------
 # 主编排（Celery task 调用）
 # ---------------------------------------------------------------------------
 
@@ -287,11 +457,19 @@ def run_flow(flow_id):
         _stage_generating_api(flow)  # B1: API 分支标记跳过（B3 实现）
         _stage_executing(flow)
         _stage_reporting_initial(flow)
-        # B1+B2 范围：无自动缺陷确认暂停（B4），直接完成
-        _set_status(flow, AutomationFlowRun.STATUS_COMPLETED, stage='completed', progress=100)
-        flow.completed_at = timezone.now()
-        flow.save(update_fields=['completed_at'])
-        _log(flow, '编排完成')
+        _auto_create_defects(flow)  # B4：失败执行项自动登记待确认缺陷
+        # B4：有自动登记的缺陷则挂起待人工确认，否则直接完成
+        pending_defect_ids = (flow.artifacts or {}).get('defect_ids') or []
+        if pending_defect_ids:
+            _set_status(flow, AutomationFlowRun.STATUS_AWAITING_CONFIRMATION,
+                        stage='awaiting_confirmation', progress=95)
+            _log(flow, f'编排暂停：{len(pending_defect_ids)} 条自动缺陷待确认'
+                       '（详情页确认缺陷后可生成终版报告）', level='warning')
+        else:
+            _set_status(flow, AutomationFlowRun.STATUS_COMPLETED, stage='completed', progress=100)
+            flow.completed_at = timezone.now()
+            flow.save(update_fields=['completed_at'])
+            _log(flow, '编排完成')
     except FlowCancelled:
         _set_status(flow, AutomationFlowRun.STATUS_CANCELLED, stage='cancelled', error='用户取消')
         _log(flow, '编排已取消', level='warning')
@@ -767,30 +945,130 @@ def _stage_reporting_initial(flow):
     _log(flow, '初版报告已生成（version=1）')
 
 
-def generate_final_report(flow, user):
-    """Stage G 终版报告（B4 完整实现；B1 先提供 action 骨架）。"""
+def generate_final_report(flow, user, comment=''):
+    """B4：终版报告 v2 = v1 基础 + 缺陷确认统计 + 实时执行复核（幂等覆盖）。"""
+    from apps.defects.models import Defect
+
+    if flow.status != AutomationFlowRun.STATUS_AWAITING_CONFIRMATION:
+        raise ValueError('仅待确认状态可生成终版报告')
+
     from .models import AutomationReport
     v1 = AutomationReport.objects.filter(flow=flow, version=1).first()
+    artifacts = flow.artifacts or {}
+    defect_ids = artifacts.get('defect_ids') or []
+    defect_map = artifacts.get('defect_map') or {}
+
+    # 未决（pending）缺陷视为放弃：删除；已确认（open）保留
+    pending_qs = Defect.objects.filter(id__in=defect_ids, status='pending',
+                                       is_auto_generated=True)
+    pending_qs.delete()
+    confirmed = Defect.objects.filter(id__in=defect_ids, status='open',
+                                      is_auto_generated=True).order_by('id')
+    confirmed_rows = [{
+        'id': d.id,
+        'title': d.title,
+        'severity': d.severity,
+        'status': d.status,
+        'source_case_id': (defect_map.get(str(d.id)) or {}).get('source_case_id'),
+        'name': (defect_map.get(str(d.id)) or {}).get('name'),
+    } for d in confirmed]
+
     summary = dict((v1.summary or {}) if v1 else {})
     summary['final'] = True
+    summary['defect_stats'] = {
+        'auto_total': len(defect_ids),
+        'confirmed': len(confirmed_rows),
+        'dismissed': len(defect_ids) - len(confirmed_rows),
+        'undecided': 0,  # 终版时刻不应再有未决项
+    }
+    executions = _collect_execution_summaries(flow)
+    summary['executions'] = executions
+
     AutomationReport.objects.update_or_create(
         flow=flow, version=2,
         defaults={
             'summary': summary,
             'content': {
-                'base': 'final', 'v1_content': (v1.content or {}) if v1 else {},
+                'base': 'final',
+                'v1_content': (v1.content or {}) if v1 else {},
+                'generated_at': timezone.now().isoformat(),
+                'executions': executions,
+                'defects': confirmed_rows,
+                'defect_stats': summary['defect_stats'],
+                'confirm_comment': comment or '',
                 'confirmed_by': user.username,
+                'case_map': artifacts.get('case_map') or {},
             },
             'generated_by': user,
         },
     )
+    (artifacts.setdefault('report_ids', [])).append('v2')
+    flow.artifacts = artifacts
+    flow.save(update_fields=['artifacts'])
     flow.status = AutomationFlowRun.STATUS_COMPLETED
     flow.completed_at = timezone.now()
     flow.save(update_fields=['status', 'completed_at'])
-    _log(flow, f'终版报告已生成（{user.username} 确认）')
+    _log(flow, f'终版报告已生成（{user.username} 确认：有效缺陷 {len(confirmed_rows)} / '
+               f'放弃 {len(defect_ids) - len(confirmed_rows)}'
+               + (f'，备注: {comment[:100]}' if comment else '') + '）')
     return flow
 
 
 def confirm_defects(flow, user, defect_ids=None, comment=''):
-    """Stage G 缺陷确认（B4 完整实现；B1 骨架：仅记录）。"""
-    return {'confirmed': 0, 'defect_ids': [], 'comment': comment}
+    """B4：缺陷确认。勾选 → open+confirmed_by/at+DefectComment；未勾选 → 删除；流程留在待确认。"""
+    from apps.defects.models import Defect, DefectComment
+
+    if flow.status != AutomationFlowRun.STATUS_AWAITING_CONFIRMATION:
+        raise ValueError('仅待确认状态可操作缺陷')
+    artifacts = flow.artifacts or {}
+    auto_ids = artifacts.get('defect_ids') or []
+    if not auto_ids:
+        raise ValueError('本编排没有待确认缺陷')
+    defect_ids = [int(i) for i in (defect_ids or [])]
+    unknown = [i for i in defect_ids if i not in auto_ids]
+    if unknown:
+        raise ValueError(f'缺陷不属于本编排: {unknown}')
+
+    defects = list(Defect.objects.filter(id__in=auto_ids, is_auto_generated=True))
+    confirmed_ids, dismissed_ids = [], []
+    with transaction.atomic():
+        for d in defects:
+            if d.id in defect_ids:
+                d.status = 'open'
+                d.confirmed_by = user
+                d.confirmed_at = timezone.now()
+                d.save(update_fields=['status', 'confirmed_by', 'confirmed_at'])
+                if comment:
+                    DefectComment.objects.create(defect=d, author=user, content=comment)
+                confirmed_ids.append(d.id)
+            else:
+                d.delete()
+                dismissed_ids.append(d.id)
+    _log(flow, f'缺陷确认：有效 {len(confirmed_ids)} {confirmed_ids}，'
+               f'放弃 {len(dismissed_ids)} {dismissed_ids}')
+    return {'confirmed': len(confirmed_ids), 'defect_ids': confirmed_ids,
+            'dismissed_ids': dismissed_ids, 'comment': comment}
+
+
+def list_flow_defects(flow):
+    """B4：待确认缺陷清单（供详情页确认面板）。"""
+    from apps.defects.models import Defect
+    artifacts = flow.artifacts or {}
+    auto_ids = artifacts.get('defect_ids') or []
+    defect_map = artifacts.get('defect_map') or {}
+    rows = []
+    for d in Defect.objects.filter(id__in=auto_ids, is_auto_generated=True).order_by('id'):
+        meta = defect_map.get(str(d.id)) or {}
+        rows.append({
+            'id': d.id,
+            'title': d.title,
+            'status': d.status,
+            'severity': d.severity,
+            'kind': meta.get('kind', ''),
+            'source_case_id': meta.get('source_case_id'),
+            'name': meta.get('name'),
+            'message': meta.get('message'),
+            'environment': d.environment,
+            'created_at': d.created_at.isoformat() if d.created_at else None,
+        })
+    return rows
