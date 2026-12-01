@@ -11,12 +11,12 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.api_testing.models import Environment as ApiEnvironment
+from apps.api_testing.models import Environment as ApiEnvironment, TestSuite as ApiTestSuite
 from apps.projects.models import Project
 from apps.testcases.models import TestCase as CoreTestCase
 from apps.ui_automation.models import Element, LocatorStrategy, TestCase as UiTestCase, TestSuite
 
-from ..matcher import match_element_by_description, parse_action
+from ..matcher import match_api_requests_by_description, match_element_by_description, parse_action
 from ..models import AutomationFlowRun, AutomationReport
 from ..services import create_flow, generate_final_report, run_flow
 
@@ -338,3 +338,167 @@ class UiExecutorRegressionTests(TestCase):
         import inspect
         src = inspect.getsource(type(executor))
         self.assertNotIn('project.base_url', src.replace('project.ui_base_url', ''))
+
+
+# ---------------------------------------------------------------------------
+# B3 接口分支（2026-12-01 小方案：匹配 / 组装去重 / 执行 / Allure / 报告口径）
+# ---------------------------------------------------------------------------
+
+def _mk_api_request(project, name, url='/api/user/login', method='POST', **kw):
+    from apps.api_testing.models import ApiCollection, ApiRequest
+    collection = kw.pop('collection', None) or ApiCollection.objects.create(
+        name='默认集合', project=project)
+    defaults = dict(
+        collection=collection, name=name, description='',
+        request_type='HTTP', method=method, url=url,
+        assertions=[{'type': 'status_code', 'operator': 'equals', 'value': 200}],
+        extractors=[],
+        created_by=project.owner,
+    )
+    defaults.update(kw)
+    return ApiRequest.objects.create(**defaults)
+
+
+class ApiMatcherTests(TestCase):
+    """接口请求匹配器（宁缺勿错；只匹配 HTTP）。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='api-matcher-user', password='x')
+        self.project = _mk_project(self.user)
+        self.login_api = _mk_api_request(self.project, name='用户登录接口', url='/api/user/login')
+        _mk_api_request(self.project, name='注销接口', url='/api/user/logout')
+
+    def test_match_by_name_and_url(self):
+        hits = match_api_requests_by_description(
+            self.project, '验证用户登录接口返回 token，调用 /api/user/login')
+        self.assertTrue(hits)
+        self.assertEqual(hits[0][0].id, self.login_api.id)
+
+    def test_no_match_returns_empty(self):
+        hits = match_api_requests_by_description(
+            self.project, '导出月度报表并生成 excel 文件')
+        self.assertEqual(hits, [])
+
+    def test_websocket_type_excluded(self):
+        _mk_api_request(self.project, name='用户登录接口WS', url='/ws/login',
+                        request_type='WEBSOCKET')
+        hits = match_api_requests_by_description(self.project, 'websocket 用户登录接口')
+        self.assertTrue(all(req.request_type == 'HTTP' for req, _s in hits))
+
+
+class ApiBranchFlowTests(TestCase):
+    """B3 接口分支端到端（引擎与 Allure mock；不真打 HTTP）。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='b3-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://127.0.0.1:8000')
+        self.env = ApiEnvironment.objects.create(
+            name='B3全局环境', scope='GLOBAL', is_active=True, created_by=self.user)
+        self.login_req = _mk_api_request(self.project, name='用户登录接口', url='/api/user/login')
+
+    @staticmethod
+    def _fake_engine_result(test_suite, executed_by, execution=None, environment=None):
+        from apps.api_testing.models import TestExecution as ApiTestExecution
+        ex = ApiTestExecution.objects.create(
+            test_suite=test_suite, status='COMPLETED',
+            start_time=timezone.now(), end_time=timezone.now(),
+            total_requests=1, passed_requests=1, failed_requests=0,
+            executed_by=executed_by,
+        )
+        return {'success': True, 'execution': ex, 'results': [],
+                'passed_count': 1, 'failed_count': 0, 'total_count': 1,
+                'context_snapshot': {}}
+
+    def _mk_api_flow(self, cases, allocation=None):
+        alloc = allocation or {str(c.id): 'api' for c in cases}
+        return AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[c.id for c in cases], allocation=alloc,
+            api_environment=self.env,
+        )
+
+    @mock.patch('apps.api_testing.allure_builder.build_allure_report', return_value='execution_1')
+    @mock.patch('apps.api_testing.execution_engine.ApiExecutionEngine.execute_test_suite')
+    @mock.patch('apps.automation_flow.services.LongRunningTaskRunner')
+    def test_api_branch_full_flow(self, MockRunner, MockEngine, MockAllure):
+        """无 UI 用例时接口分支独立执行（回归 Stage D 早退重构）+ 全链路产物。"""
+        MockEngine.side_effect = self._fake_engine_result
+        case = _mk_core_case(self.project, title='用户登录接口校验',
+                             steps='1. 调用用户登录接口 /api/user/login\n2. 校验返回 code 为 0',
+                             expected_result='登录成功返回 token', test_type='api')
+        flow = self._mk_api_flow([case])
+        run_flow(str(flow.id))
+        flow.refresh_from_db()
+
+        self.assertEqual(flow.status, AutomationFlowRun.STATUS_COMPLETED)
+        artifacts = flow.artifacts
+        suite = ApiTestSuite.objects.get(id=artifacts['api_suite_id'])
+        self.assertTrue(suite.continue_on_failure)
+        self.assertEqual(suite.environment_id, self.env.id)
+        cm = artifacts['case_map'][str(case.id)]
+        self.assertEqual(cm['status'], 'generated')
+        self.assertEqual(cm['api_request_ids'], [self.login_req.id])
+        self.assertEqual(artifacts['api_execution_stats']['passed'], 1)
+        self.assertEqual(artifacts['api_allure_report'], 'execution_1')
+
+        # 红线：资产未被改动；覆盖层持有深拷贝断言
+        self.login_req.refresh_from_db()
+        self.assertEqual(self.login_req.assertions,
+                         [{'type': 'status_code', 'operator': 'equals', 'value': 200}])
+        sreq = suite.testsuiterequest_set.get(request_id=self.login_req.id)
+        self.assertEqual(sreq.assertions, self.login_req.assertions)
+
+        # 报告：source=api + 请求级口径标注
+        report = AutomationReport.objects.get(flow=flow, version=1)
+        executions = report.summary['executions']
+        self.assertEqual([e['source'] for e in executions], ['api'])
+        self.assertEqual(executions[0]['count_unit'], 'request')
+
+    @mock.patch('apps.api_testing.allure_builder.build_allure_report', return_value='execution_2')
+    @mock.patch('apps.api_testing.execution_engine.ApiExecutionEngine.execute_test_suite')
+    @mock.patch('apps.automation_flow.services.LongRunningTaskRunner')
+    def test_api_dedup_merge(self, MockRunner, MockEngine, MockAllure):
+        """P1-4：两条用例命中同一 ApiRequest → 套件内仅一条关联，来源可追溯。"""
+        MockEngine.side_effect = self._fake_engine_result
+        c1 = _mk_core_case(self.project, title='用户登录接口正向校验',
+                           steps='调用用户登录接口 /api/user/login', test_type='api')
+        c2 = _mk_core_case(self.project, title='用户登录接口异常校验',
+                           steps='调用用户登录接口 /api/user/login', test_type='api')
+        flow = self._mk_api_flow([c1, c2])
+        run_flow(str(flow.id))
+        flow.refresh_from_db()
+
+        suite = ApiTestSuite.objects.get(id=flow.artifacts['api_suite_id'])
+        self.assertEqual(suite.testsuiterequest_set.count(), 1)  # 唯一约束未炸
+        self.assertEqual(sorted(flow.artifacts['api_request_sources'][str(self.login_req.id)]),
+                         sorted([c1.id, c2.id]))
+        self.assertEqual(flow.artifacts['api_matched'], 2)
+
+    def test_api_unmatched_no_suite(self):
+        """匹配不到 → unmatched，不建套件、不执行、不造请求（红线）。"""
+        case = _mk_core_case(self.project, title='完全无关的用例xyzq',
+                             steps='1. 做一件非常独特的事情', test_type='api')
+        flow = self._mk_api_flow([case])
+        run_flow(str(flow.id))
+        flow.refresh_from_db()
+        self.assertEqual(flow.status, AutomationFlowRun.STATUS_COMPLETED)
+        self.assertEqual(flow.artifacts['case_map'][str(case.id)]['status'], 'unmatched')
+        self.assertNotIn('api_suite_id', flow.artifacts)
+        self.assertNotIn('api_execution_id', flow.artifacts)
+
+    def test_api_skipped_without_pool(self):
+        """Stage A：项目无 ApiRequest 资产池 → 用例标 skipped，流程不失败。"""
+        empty = _mk_project(self.user, name='无接口资产项目')
+        case = _mk_core_case(empty, title='用户登录接口校验', test_type='api')
+        flow = AutomationFlowRun.objects.create(
+            project=empty, creator=self.user,
+            source_case_ids=[case.id], allocation={str(case.id): 'api'},
+            api_environment=self.env,
+        )
+        run_flow(str(flow.id))
+        flow.refresh_from_db()
+        self.assertEqual(flow.status, AutomationFlowRun.STATUS_COMPLETED)
+        cm = flow.artifacts['case_map'][str(case.id)]
+        self.assertEqual(cm['status'], 'skipped')
+        self.assertIn('ApiRequest', cm.get('reason', ''))
+        self.assertNotIn('api_suite_id', flow.artifacts)
