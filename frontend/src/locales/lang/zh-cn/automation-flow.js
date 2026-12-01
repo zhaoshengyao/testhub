@@ -69,6 +69,23 @@ export default {
     confirmDefects: '确认缺陷',
     finalReportGenerated: '终版报告已生成',
 
+    // B4 缺陷确认
+    defectPanel: '缺陷确认',
+    defectPanelTip: '勾选视为确认缺陷有效（转入缺陷库跟踪），未勾选将在生成终版报告时删除（放弃）。备注将记入缺陷评论与终版报告。',
+    defectKind: '类型',
+    defectKindUi: 'UI',
+    defectKindApi: '接口',
+    defectName: '对象',
+    defectMessage: '失败信息',
+    defectSource: '源用例',
+    defectCommentPlaceholder: '确认备注（可选，将记入缺陷评论与终版报告，500 字内）',
+    defectConfirmTip: '将确认 {n} 条缺陷有效，其余 {rest} 条将删除（放弃）。确认继续？',
+    defectConfirmed: '缺陷确认完成',
+    defectStatsAuto: '自动缺陷',
+    defectStatsConfirmed: '确认有效',
+    defectStatsDismissed: '放弃',
+    defectStatsComment: '确认备注',
+
     // 状态
     status: {
       created: '已创建',

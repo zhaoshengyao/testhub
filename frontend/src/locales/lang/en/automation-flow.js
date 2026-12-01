@@ -69,6 +69,23 @@ export default {
     confirmDefects: 'Confirm Defects',
     finalReportGenerated: 'Final report generated',
 
+    // B4 Defect Confirmation
+    defectPanel: 'Defect Confirmation',
+    defectPanelTip: 'Checked defects are confirmed valid (tracked in the defect library); unchecked ones will be deleted when the final report is generated (dismissed). The comment is stored on defect comments and the final report.',
+    defectKind: 'Kind',
+    defectKindUi: 'UI',
+    defectKindApi: 'API',
+    defectName: 'Target',
+    defectMessage: 'Failure Message',
+    defectSource: 'Source Case',
+    defectCommentPlaceholder: 'Confirmation comment (optional, stored on defect comments and the final report, max 500 chars)',
+    defectConfirmTip: 'Confirm {n} defect(s) as valid and delete the other {rest}? Continue?',
+    defectConfirmed: 'Defects confirmed',
+    defectStatsAuto: 'Auto Defects',
+    defectStatsConfirmed: 'Confirmed',
+    defectStatsDismissed: 'Dismissed',
+    defectStatsComment: 'Comment',
+
     // Status
     status: {
       created: 'Created',

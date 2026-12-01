@@ -105,6 +105,45 @@
       </el-descriptions>
     </el-card>
 
+    <!-- 缺陷确认（B4） -->
+    <el-card shadow="never" class="mb16" v-if="flow.status === 'awaiting_confirmation'">
+      <template #header>
+        <div class="card-header">
+          <span>{{ $t('automationFlow.defectPanel') }}</span>
+          <el-button
+            type="primary" size="small"
+            :disabled="!defectRows.length"
+            @click="confirmDefects"
+          >{{ $t('automationFlow.confirmDefects') }}</el-button>
+        </div>
+      </template>
+      <el-alert :title="$t('automationFlow.defectPanelTip')" type="warning" :closable="false" class="mb8" />
+      <el-table
+        :data="defectRows" stripe size="small"
+        @selection-change="(val) => (defectSelection = val)"
+      >
+        <el-table-column type="selection" width="46" />
+        <el-table-column prop="id" label="ID" width="70" />
+        <el-table-column prop="kind" :label="$t('automationFlow.defectKind')" width="90">
+          <template #default="{ row }">
+            {{ row.kind === 'api' ? $t('automationFlow.defectKindApi') : $t('automationFlow.defectKindUi') }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="name" :label="$t('automationFlow.defectName')" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="message" :label="$t('automationFlow.defectMessage')" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="source_case_id" :label="$t('automationFlow.defectSource')" width="100">
+          <template #default="{ row }">{{ row.source_case_id ? '#' + row.source_case_id : '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="status" :label="$t('automationFlow.flowStatus')" width="100" />
+      </el-table>
+      <el-input
+        v-model="defectComment"
+        type="textarea" :rows="2" maxlength="500"
+        :placeholder="$t('automationFlow.defectCommentPlaceholder')"
+        class="mt8"
+      />
+    </el-card>
+
     <!-- 报告 -->
     <el-card shadow="never" class="mb16">
       <template #header>{{ $t('automationFlow.reports') }}</template>
@@ -129,6 +168,22 @@
               </el-descriptions-item>
               <el-descriptions-item :label="$t('automationFlow.summaryFailed')">
                 {{ r.summary?.executions?.[0]?.failed ?? '-' }}
+              </el-descriptions-item>
+            </el-descriptions>
+            <el-descriptions
+              v-if="r.summary?.defect_stats" :column="4" border size="small" class="mb8"
+            >
+              <el-descriptions-item :label="$t('automationFlow.defectStatsAuto')">
+                {{ r.summary.defect_stats.auto_total ?? '-' }}
+              </el-descriptions-item>
+              <el-descriptions-item :label="$t('automationFlow.defectStatsConfirmed')">
+                {{ r.summary.defect_stats.confirmed ?? '-' }}
+              </el-descriptions-item>
+              <el-descriptions-item :label="$t('automationFlow.defectStatsDismissed')">
+                {{ r.summary.defect_stats.dismissed ?? '-' }}
+              </el-descriptions-item>
+              <el-descriptions-item :label="$t('automationFlow.defectStatsComment')">
+                {{ r.content?.confirm_comment || '-' }}
               </el-descriptions-item>
             </el-descriptions>
             <pre class="report-json">{{ JSON.stringify(r, null, 2) }}</pre>
@@ -161,7 +216,8 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import {
-  generateFinalReport, getFlowDetail, getFlowReports, isActiveStatus, retryFlow, statusTagType,
+  confirmFlowDefects, generateFinalReport, getFlowDefects, getFlowDetail, getFlowReports,
+  isActiveStatus, retryFlow, statusTagType,
 } from '@/api/automationFlow'
 
 const { t } = useI18n()
@@ -170,6 +226,10 @@ const flow = ref({})
 const reports = ref([])
 const loading = ref(false)
 const activeReport = ref('1')
+// B4 缺陷确认面板
+const defectRows = ref([])
+const defectSelection = ref([])
+const defectComment = ref('')
 
 const STAGES = computed(() => [
   { key: 'allocating', label: t('automationFlow.status.allocating') },
@@ -190,7 +250,8 @@ const activeStep = computed(() => {
 })
 
 const canRetry = computed(() => ['failed', 'cancelled', 'completed'].includes(flow.value.status))
-const canGenerateFinal = computed(() => ['awaiting_confirmation', 'completed'].includes(flow.value.status))
+// B4：终版报告仅待确认状态可生成（后端同约束）
+const canGenerateFinal = computed(() => flow.value.status === 'awaiting_confirmation')
 
 const caseMapRows = computed(() => {
   const cm = flow.value.artifacts?.case_map || {}
@@ -215,8 +276,44 @@ async function fetchFlow() {
   try {
     const res = await getFlowDetail(route.params.id)
     flow.value = res.data
+    fetchDefects()
   } catch (e) {
     console.error('fetch flow failed', e)
+  }
+}
+
+// B4：待确认状态下拉取缺陷清单（已拉取过则不重复拉）
+async function fetchDefects(force = false) {
+  if (flow.value.status !== 'awaiting_confirmation') return
+  if (!force && defectRows.value.length) return
+  try {
+    const res = await getFlowDefects(route.params.id)
+    defectRows.value = res.data || []
+    defectSelection.value = []
+  } catch (e) {
+    console.error('fetch defects failed', e)
+  }
+}
+
+// B4：确认缺陷（勾选=有效并转 open，未勾选=删除）
+async function confirmDefects() {
+  const selected = defectSelection.value.length
+  const rest = defectRows.value.length - selected
+  try {
+    await ElMessageBox.confirm(
+      t('automationFlow.defectConfirmTip', { n: selected, rest }),
+      { type: 'warning' },
+    )
+  } catch { return }
+  try {
+    const ids = defectSelection.value.map((row) => row.id)
+    await confirmFlowDefects(route.params.id, ids, defectComment.value)
+    ElMessage.success(t('automationFlow.defectConfirmed'))
+    defectComment.value = ''
+    await fetchDefects(true)
+    fetchFlow()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.detail || String(e))
   }
 }
 

@@ -47,6 +47,11 @@ export function confirmFlowDefects(id, defectIds, comment = '') {
   })
 }
 
+// B4：待确认缺陷清单
+export function getFlowDefects(id) {
+  return request({ url: `/automation-flow/flows/${id}/defects/`, method: 'get' })
+}
+
 export function generateFinalReport(id) {
   return request({ url: `/automation-flow/flows/${id}/generate-final-report/`, method: 'post' })
 }
