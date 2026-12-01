@@ -12,13 +12,14 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.api_testing.models import Environment as ApiEnvironment, TestSuite as ApiTestSuite
+from apps.defects.models import Defect, DefectComment
 from apps.projects.models import Project
 from apps.testcases.models import TestCase as CoreTestCase
 from apps.ui_automation.models import Element, LocatorStrategy, TestCase as UiTestCase, TestSuite
 
 from ..matcher import match_api_requests_by_description, match_element_by_description, parse_action
 from ..models import AutomationFlowRun, AutomationReport
-from ..services import create_flow, generate_final_report, run_flow
+from ..services import confirm_defects, create_flow, generate_final_report, list_flow_defects, run_flow
 
 User = get_user_model()
 
@@ -302,7 +303,7 @@ class ApiViewTests(TestCase):
 
 
 class FinalReportTests(TestCase):
-    """终版报告骨架。"""
+    """B4 终版报告：仅待确认状态可生成；未决缺陷视为放弃删除。"""
 
     def setUp(self):
         self.user = User.objects.create_user(username='final-user', password='x')
@@ -312,10 +313,32 @@ class FinalReportTests(TestCase):
             source_case_ids=[], allocation={},
         )
 
-    def test_generate_final_report(self):
-        flow = generate_final_report(self.flow, self.user)
+    def test_final_requires_awaiting(self):
+        """非待确认状态生成终版 → ValueError（views 转 400）。"""
+        with self.assertRaises(ValueError):
+            generate_final_report(self.flow, self.user)
+
+    def test_final_dismisses_undecided_and_stats(self):
+        d1 = Defect.objects.create(title='[自动] d1', project=self.project,
+                                   severity='major', status='pending',
+                                   is_auto_generated=True, created_by=self.user)
+        d2 = Defect.objects.create(title='[自动] d2', project=self.project,
+                                   severity='major', status='open',
+                                   is_auto_generated=True, confirmed_by=self.user,
+                                   confirmed_at=timezone.now(), created_by=self.user)
+        self.flow.status = AutomationFlowRun.STATUS_AWAITING_CONFIRMATION
+        self.flow.artifacts = {'defect_ids': [d1.id, d2.id]}
+        self.flow.save()
+        flow = generate_final_report(self.flow, self.user, comment='备注')
         self.assertEqual(flow.status, AutomationFlowRun.STATUS_COMPLETED)
-        self.assertTrue(AutomationReport.objects.filter(flow=flow, version=2).exists())
+        self.assertFalse(Defect.objects.filter(id=d1.id).exists())  # 未决→删除
+        self.assertTrue(Defect.objects.filter(id=d2.id).exists())   # 已确认→保留
+        report = AutomationReport.objects.get(flow=flow, version=2)
+        stats = report.summary['defect_stats']
+        self.assertEqual(stats['auto_total'], 2)
+        self.assertEqual(stats['confirmed'], 1)
+        self.assertEqual(stats['dismissed'], 1)
+        self.assertEqual(report.content['confirm_comment'], '备注')
 
 
 class UiExecutorRegressionTests(TestCase):
@@ -502,3 +525,184 @@ class ApiBranchFlowTests(TestCase):
         self.assertEqual(cm['status'], 'skipped')
         self.assertIn('ApiRequest', cm.get('reason', ''))
         self.assertNotIn('api_suite_id', flow.artifacts)
+
+
+# ---------------------------------------------------------------------------
+# B4 缺陷自动建账 + 确认 + 终版报告（2026-12-01 小方案 D1-D4）
+# ---------------------------------------------------------------------------
+
+class B4ApiDefectFlowTests(TestCase):
+    """B4：接口执行失败 → 自动建账 → awaiting → 确认 → 终版（引擎 mock）。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='b4-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://127.0.0.1:8000')
+        self.env = ApiEnvironment.objects.create(
+            name='B4全局环境', scope='GLOBAL', is_active=True, created_by=self.user)
+        self.login_req = _mk_api_request(self.project, name='用户登录接口', url='/api/user/login')
+
+    @staticmethod
+    def _fake_engine_fail_result(test_suite, executed_by, execution=None, environment=None):
+        """接口失败桩：1 条请求断言失败（status_code 500 ≠ 200）。"""
+        from apps.api_testing.models import TestExecution as ApiTestExecution
+        ex = ApiTestExecution.objects.create(
+            test_suite=test_suite, status='FAILED',
+            start_time=timezone.now(), end_time=timezone.now(),
+            total_requests=1, passed_requests=0, failed_requests=1,
+            executed_by=executed_by,
+            results=[{
+                'name': '用户登录接口', 'method': 'POST', 'url': '/api/user/login',
+                'status_code': 500, 'response_time': 12.0, 'passed': False,
+                'error': 'Assertion failed: status_code equals 200 (got 500)',
+                'assertions_results': [{'name': 'status_code', 'type': 'equals',
+                                        'passed': False, 'error': 'expected 200 got 500'}],
+                'extracted_variables': {}, 'extractor_results': [],
+            }],
+        )
+        return {'success': False, 'execution': ex, 'results': ex.results,
+                'passed_count': 0, 'failed_count': 1, 'total_count': 1,
+                'context_snapshot': {}}
+
+    def _mk_failed_api_flow(self):
+        case = _mk_core_case(self.project, title='用户登录接口校验',
+                             steps='调用用户登录接口 /api/user/login', test_type='api')
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[case.id], allocation={str(case.id): 'api'},
+            api_environment=self.env,
+        )
+        return case, flow
+
+    def _run_failed_flow(self, flow):
+        with mock.patch('apps.api_testing.allure_builder.build_allure_report',
+                        return_value='execution_b4'), \
+             mock.patch('apps.api_testing.execution_engine.ApiExecutionEngine.execute_test_suite',
+                        side_effect=self._fake_engine_fail_result), \
+             mock.patch('apps.automation_flow.services.LongRunningTaskRunner'):
+            run_flow(str(flow.id))
+        flow.refresh_from_db()
+        return flow
+
+    def test_api_fail_creates_pending_defect_and_awaits(self):
+        """D1+D2：失败请求 → pending 缺陷（含源用例 FK），流程挂起待确认。"""
+        case, flow = self._mk_failed_api_flow()
+        self._run_failed_flow(flow)
+
+        self.assertEqual(flow.status, AutomationFlowRun.STATUS_AWAITING_CONFIRMATION)
+        self.assertEqual(len(flow.artifacts['defect_ids']), 1)
+        defect = Defect.objects.get(id=flow.artifacts['defect_ids'][0])
+        self.assertEqual(defect.status, 'pending')
+        self.assertTrue(defect.is_auto_generated)
+        self.assertEqual(defect.testcase_id, case.id)
+        self.assertEqual(defect.project_id, self.project.id)
+        self.assertEqual(defect.severity, 'major')
+        dmap = flow.artifacts['defect_map'][str(defect.id)]
+        self.assertEqual(dmap['kind'], 'api')
+        self.assertEqual(dmap['source_case_id'], case.id)
+        # 清单接口（views defects action 的数据源）
+        rows = list_flow_defects(flow)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['id'], defect.id)
+        self.assertEqual(rows[0]['kind'], 'api')
+
+    def test_confirm_then_final_records_comment_and_stats(self):
+        """D3+D4：确认→open+confirmed_by/at+评论；终版 v2 记录统计与备注。"""
+        case, flow = self._mk_failed_api_flow()
+        self._run_failed_flow(flow)
+        defect_id = flow.artifacts['defect_ids'][0]
+
+        result = confirm_defects(flow, self.user, defect_ids=[defect_id],
+                                 comment='确认为有效缺陷')
+        self.assertEqual(result['confirmed'], 1)
+        defect = Defect.objects.get(id=defect_id)
+        self.assertEqual(defect.status, 'open')
+        self.assertEqual(defect.confirmed_by, self.user)
+        self.assertIsNotNone(defect.confirmed_at)
+        self.assertTrue(DefectComment.objects.filter(
+            defect_id=defect_id, author=self.user, content='确认为有效缺陷').exists())
+        flow.refresh_from_db()
+        self.assertEqual(flow.status, AutomationFlowRun.STATUS_AWAITING_CONFIRMATION)  # 留待终版
+
+        flow2 = generate_final_report(flow, self.user, comment='终版备注')
+        self.assertEqual(flow2.status, AutomationFlowRun.STATUS_COMPLETED)
+        report = AutomationReport.objects.get(flow=flow2, version=2)
+        stats = report.summary['defect_stats']
+        self.assertEqual(stats['auto_total'], 1)
+        self.assertEqual(stats['confirmed'], 1)
+        self.assertEqual(stats['dismissed'], 0)
+        self.assertEqual(report.content['confirm_comment'], '终版备注')
+        self.assertEqual(report.content['defects'][0]['id'], defect_id)
+
+    def test_final_dismisses_undecided_defect(self):
+        """D3 反向：不勾选直接生成终版 → 未决缺陷删除（放弃）。"""
+        case, flow = self._mk_failed_api_flow()
+        self._run_failed_flow(flow)
+        defect_id = flow.artifacts['defect_ids'][0]
+
+        generate_final_report(flow, self.user)
+        self.assertFalse(Defect.objects.filter(id=defect_id).exists())
+        report = AutomationReport.objects.get(flow=flow, version=2)
+        stats = report.summary['defect_stats']
+        self.assertEqual(stats['confirmed'], 0)
+        self.assertEqual(stats['dismissed'], 1)
+
+    def test_confirm_rejects_foreign_defect(self):
+        """红线：不能借道确认非本编排登记的缺陷。"""
+        case, flow = self._mk_failed_api_flow()
+        self._run_failed_flow(flow)
+        foreign = Defect.objects.create(title='别人的缺陷', project=self.project,
+                                        severity='minor', status='pending',
+                                        is_auto_generated=True, created_by=self.user)
+        with self.assertRaises(ValueError):
+            confirm_defects(flow, self.user, defect_ids=[foreign.id])
+        self.assertTrue(Defect.objects.filter(id=foreign.id, status='pending').exists())
+
+
+class B4UiDefectUnitTests(TestCase):
+    """B4：UI 失败行建账（不经执行器：直接构造 TestCaseExecution 与 artifacts）。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='b4ui-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://u')
+        self.case = _mk_core_case(self.project)
+        self.ui_case = UiTestCase.objects.create(
+            name='生成UI用例', project=self.project, status='draft', created_by=self.user)
+        self.suite = TestSuite.objects.create(project=self.project, name='编排-b4ui-ui')
+        self.flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[self.case.id], allocation={str(self.case.id): 'ui'},
+            artifacts={
+                'ui_suite_id': self.suite.id,
+                'ui_case_ids': [self.ui_case.id],
+                'case_map': {str(self.case.id): {
+                    'status': 'generated', 'ui_case_id': self.ui_case.id,
+                    'steps': 2, 'needs_binding': 0}},
+                'executions': [{'source': 'ui', 'id': 999999, 'status': 'FAILED',
+                                'passed': 0, 'failed': 1, 'total': 1,
+                                'suite_id': self.suite.id}],
+            })
+        from apps.ui_automation.models import TestCaseExecution
+        TestCaseExecution.objects.create(
+            test_case=self.ui_case, project=self.project, test_suite=self.suite,
+            execution_source='suite', status='failed',
+            error_message='元素未找到: 登录按钮', created_by=self.user)
+
+    def test_ui_failed_row_creates_defect(self):
+        from ..services import _auto_create_defects
+        _auto_create_defects(self.flow)
+        self.flow.refresh_from_db()
+        self.assertEqual(len(self.flow.artifacts['defect_ids']), 1)
+        defect = Defect.objects.get(id=self.flow.artifacts['defect_ids'][0])
+        self.assertEqual(defect.status, 'pending')
+        self.assertEqual(defect.testcase_id, self.case.id)  # 反查到源核心用例
+        self.assertIn('UI 用例执行失败', defect.title)
+        self.assertEqual(self.flow.artifacts['defect_map'][str(defect.id)]['kind'], 'ui')
+
+    def test_passing_flow_creates_no_defects(self):
+        """无失败行 → 不建账（run_flow 端到端走 COMPLETED 分支）。"""
+        from ..services import _auto_create_defects
+        from apps.ui_automation.models import TestCaseExecution
+        TestCaseExecution.objects.all().delete()
+        _auto_create_defects(self.flow)
+        self.flow.refresh_from_db()
+        self.assertNotIn('defect_ids', self.flow.artifacts)
