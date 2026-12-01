@@ -3,6 +3,8 @@
 
 B1：状态机骨架 + 触发 + 空跑（API 分支跳过，只走 UI 分支逻辑）
 B2：UI 脚本生成（match_element_by_description 主路径）+ 子进程批量执行
+B3：接口分支实装（match_api_requests_by_description 匹配 + 去重组装临时套件
+    + 引擎同步执行 + Allure 补调；方案 docs/AI用例采纳后自动化编排_B3接口侧小方案_2026-12-01.md）
 
 铁律：
 - 阶段产物幂等：已存在则跳过
@@ -10,6 +12,7 @@ B2：UI 脚本生成（match_element_by_description 主路径）+ 子进程批�
 - 取消 = 协作式哨兵，阶段边界检查 + 子进程 CANCEL
 - 心跳每阶段边界刷新（mark_zombie 判据用 last_heartbeat）
 """
+import copy
 import logging
 import subprocess
 import sys
@@ -30,7 +33,7 @@ from apps.core.ws_protocol import push_log, push_progress, push_status
 from apps.requirement_analysis.case_parser import split_steps_text
 from apps.testcases.models import TestCase as CoreTestCase
 
-from .matcher import match_element_by_description, parse_action
+from .matcher import match_api_requests_by_description, match_element_by_description, parse_action
 from .models import AutomationFlowRun
 
 logger = logging.getLogger(__name__)
@@ -240,12 +243,17 @@ def retry_flow(flow, user):
 def _clean_own_artifacts(flow):
     """只删 artifacts 里记录的、本 flow 自己创建的对象（用户铁律：禁止捞现存记录后删）。"""
     from apps.ui_automation.models import TestCase as UiTestCase, TestSuite as UiTestSuite
+    from apps.api_testing.models import TestSuite as ApiTestSuite
     from apps.defects.models import Defect
 
     artifacts = flow.artifacts or {}
     ui_suite_id = artifacts.get('ui_suite_id')
     if ui_suite_id:
         UiTestSuite.objects.filter(id=ui_suite_id, name__startswith='编排-').delete()
+    api_suite_id = artifacts.get('api_suite_id')
+    if api_suite_id:
+        # 级联删 TestSuiteRequest 与本 flow 的接口 TestExecution（模型外键均 CASCADE）
+        ApiTestSuite.objects.filter(id=api_suite_id, name__startswith='编排-').delete()
     ui_case_ids = artifacts.get('ui_case_ids') or []
     if ui_case_ids:
         # 只删 case_map 里本 flow 生成的（按创建人=creator 双保险过滤）
@@ -302,6 +310,14 @@ def _get_cases(flow, target):
     return list(CoreTestCase.objects.filter(id__in=[int(i) for i in ids]).order_by('id'))
 
 
+def _api_pool(flow):
+    """项目 HTTP 接口资产池（B3 Stage C 候选；WEBSOCKET 类型保守排除，方案拍板点 3）。"""
+    from apps.api_testing.models import ApiRequest
+    return (ApiRequest.objects
+            .filter(collection__project=flow.project, request_type='HTTP')
+            .order_by('order', 'created_at'))
+
+
 def _stage_allocating(flow):
     """Stage A：分组 + 前置校验（无资产跳过，不失败）。"""
     _check_cancelled(flow)
@@ -329,12 +345,16 @@ def _stage_allocating(flow):
     else:
         allocation_detail['ui'] = {'status': 'empty'}
 
-    # 接口前置：ApiRequest 资产池（B1 阶段整体跳过，B3 实现）
+    # 接口前置：ApiRequest 资产池（B3 实装；无池跳过不失败，对齐 v3 Stage A）
     if api_cases:
-        allocation_detail['api'] = {'status': 'deferred_b3', 'count': len(api_cases)}
-        for c in api_cases:
-            case_map.setdefault(str(c.id), {'status': 'skipped', 'reason': '接口分支 B3 批次实现'})
-        _log(flow, f'接口分组 {len(api_cases)} 条用例暂缓：接口分支将在 B3 批次实现', level='info')
+        pool_count = _api_pool(flow).count()
+        if pool_count == 0:
+            for c in api_cases:
+                case_map[str(c.id)] = {'status': 'skipped', 'reason': '项目无 ApiRequest 资产池'}
+            allocation_detail['api'] = {'status': 'skipped', 'reason': '无 ApiRequest 资产池'}
+            _log(flow, f'接口分组 {len(api_cases)} 条用例全部跳过：项目无 ApiRequest 资产池', level='warning')
+        else:
+            allocation_detail['api'] = {'status': 'ok', 'count': len(api_cases), 'pool': pool_count}
     else:
         allocation_detail['api'] = {'status': 'empty'}
 
@@ -425,23 +445,137 @@ def _stage_generating_ui(flow):
 
 
 def _stage_generating_api(flow):
-    """Stage C：B1 范围直接跳过（B3 实现匹配+组装）。"""
+    """Stage C：核心用例 → 匹配 ApiRequest + 去重组装临时套件（B3，方案 v3 3.5）。"""
     _check_cancelled(flow)
+    artifacts = flow.artifacts or {}
+    if artifacts.get('api_suite_id'):
+        _log(flow, '接口套件已存在，幂等跳过')
+        _transition(flow, AutomationFlowRun.STATUS_EXECUTING, stage='executing', progress=45)
+        return
+
+    case_map = artifacts.get('case_map') or {}
+    api_cases = [c for c in _get_cases(flow, 'api')
+                 if (case_map.get(str(c.id)) or {}).get('status') != 'skipped']
+    if api_cases:
+        generate_api_scripts(flow, api_cases)
+    else:
+        _log(flow, '接口分组为空或已跳过，跳过接口组装')
+
     _transition(flow, AutomationFlowRun.STATUS_EXECUTING, stage='executing', progress=45)
 
 
+def generate_api_scripts(flow, cases):
+    """核心用例 → 匹配 ApiRequest + 去重组装临时套件（B3 核心实现，方案 v3 3.5 Stage C）。
+
+    红线：
+    - 不修改用户已有 ApiRequest，断言/提取器只写新建 TestSuiteRequest 覆盖层
+    - 匹配不到 → case_map 标 unmatched，不凭空造 URL/method
+
+    Returns: bool 是否产出了接口套件
+    """
+    from apps.api_testing.models import TestSuite as ApiTestSuite, TestSuiteRequest
+
+    artifacts = flow.artifacts or {}
+    case_map = artifacts.get('case_map') or {}
+
+    # 1. 逐用例保守匹配（宁缺勿错）
+    per_case_requests = {}
+    unmatched = 0
+    for case in cases:
+        _check_cancelled(flow)
+        case_text = ' '.join(filter(None, [case.title, case.steps, case.expected_result]))
+        hits = match_api_requests_by_description(flow.project, case_text)
+        if not hits:
+            case_map[str(case.id)] = {
+                'status': 'unmatched',
+                'api_request_ids': [],
+                'reason': '资产池无足够置信匹配的接口请求',
+            }
+            unmatched += 1
+            continue
+        per_case_requests[case.id] = [req for req, _score in hits]
+        case_map[str(case.id)] = {
+            'status': 'generated',
+            'api_request_ids': [req.id for req in per_case_requests[case.id]],
+        }
+
+    if not per_case_requests:
+        artifacts['case_map'] = case_map
+        artifacts['api_matched'] = 0
+        artifacts['api_unmatched'] = unmatched
+        flow.artifacts = artifacts
+        flow.save(update_fields=['artifacts'])
+        _log(flow, f'接口组装完成：0 条用例匹配（unmatched {unmatched} 条），未创建套件')
+        return False
+
+    # 2. 跨用例去重合并（P1-4：TestSuiteRequest unique_together ['test_suite','request']，
+    #    多条用例命中同一 ApiRequest 时只建一条关联，来源记入 api_request_sources）
+    merged = {}
+    order = 0
+    for case_id, reqs in per_case_requests.items():
+        for req in reqs:
+            entry = merged.get(req.id)
+            if entry is None:
+                entry = merged[req.id] = {'request': req, 'order': order, 'sources': []}
+                order += 1
+            entry['sources'].append(case_id)
+
+    # 3. 建临时套件 + 覆盖层（断言/提取器深拷贝自资产；continue_on_failure=True
+    #    保证首败不断、B4 能拿到全量失败清单）
+    suite = ApiTestSuite.objects.create(
+        project=flow.project,
+        name=f'编排-{str(flow.id)[:8]}-api',
+        description=f'自动化编排生成（flow {flow.id}）',
+        environment=flow.api_environment,
+        continue_on_failure=True,
+        created_by=flow.creator,
+    )
+    TestSuiteRequest.objects.bulk_create([
+        TestSuiteRequest(
+            test_suite=suite,
+            request=info['request'],
+            order=info['order'],
+            assertions=copy.deepcopy(info['request'].assertions or []),
+            extractors=copy.deepcopy(getattr(info['request'], 'extractors', []) or []),
+            enabled=True,
+        )
+        for info in merged.values()
+    ])
+
+    artifacts['api_suite_id'] = suite.id
+    artifacts['api_request_sources'] = {
+        str(req_id): info['sources'] for req_id, info in merged.items()
+    }
+    artifacts['case_map'] = case_map
+    artifacts['api_matched'] = len(per_case_requests)
+    artifacts['api_unmatched'] = unmatched
+    flow.artifacts = artifacts
+    flow.save(update_fields=['artifacts'])
+    _log(flow, f'接口组装完成：{len(per_case_requests)} 条用例匹配，'
+               f'{len(merged)} 个去重请求入套件（unmatched {unmatched} 条）')
+    return True
+
+
 def _stage_executing(flow):
-    """Stage D：UI 套件子进程批量执行（不走视图线程 join，方案 v3）。"""
+    """Stage D：UI 子进程执行 + 接口引擎同步执行（B3；两类串行，solo worker）。"""
+    _check_cancelled(flow)
+    flow = _execute_ui_branch(flow)
+    _execute_api_branch(flow)
+    _transition(flow, AutomationFlowRun.STATUS_REPORTING_INITIAL, stage='reporting_initial', progress=80)
+
+
+def _execute_ui_branch(flow):
+    """Stage D-UI：UI 套件子进程批量执行（不走视图线程 join，方案 v3）。"""
     _check_cancelled(flow)
     artifacts = flow.artifacts or {}
     if artifacts.get('ui_execution_id'):
         _log(flow, 'UI 执行记录已存在，幂等跳过')
-        return
+        return flow
 
     ui_case_ids = artifacts.get('ui_case_ids') or []
     if not ui_case_ids:
-        _log(flow, '无可执行的 UI 用例，跳过执行阶段')
-        return
+        _log(flow, '无可执行的 UI 用例，跳过 UI 执行阶段')
+        return flow
 
     from apps.ui_automation.models import TestSuite, TestSuiteTestCase
 
@@ -500,7 +634,67 @@ def _stage_executing(flow):
     else:
         _log(flow, '未找到 UI 执行记录（子进程可能未产出）', level='warning')
 
-    _transition(flow, AutomationFlowRun.STATUS_REPORTING_INITIAL, stage='reporting_initial', progress=80)
+    return flow
+
+
+def _execute_api_branch(flow):
+    """Stage D-接口：同步执行编排临时套件 + Allure 补调（B3，方案 v3 Stage D）。
+
+    已知限制（按 v3 直接调用设计）：引擎同步执行期间无心跳刷新，取消仅在阶段边界生效，
+    引擎内部不可中断；套件 continue_on_failure=True 保证全量结果供 B4 建缺陷。
+    """
+    artifacts = flow.artifacts or {}
+    if artifacts.get('api_execution_id'):
+        _log(flow, '接口执行记录已存在，幂等跳过')
+        return flow
+
+    suite_id = artifacts.get('api_suite_id')
+    if not suite_id:
+        return flow  # 无接口产物（空分组/全部 unmatched），如实跳过
+
+    from apps.api_testing.models import TestSuite as ApiTestSuite
+    from apps.api_testing.execution_engine import ApiExecutionEngine
+    from apps.api_testing.allure_builder import build_allure_report
+
+    suite = ApiTestSuite.objects.filter(id=suite_id, name__startswith='编排-').first()
+    if not suite:
+        _log(flow, '接口套件不存在（可能已被清理），跳过接口执行', level='warning')
+        return flow
+
+    env = flow.api_environment or suite.environment
+    if not env:
+        _log(flow, '接口环境缺失，跳过接口执行', level='warning')
+        return flow
+
+    _log(flow, f'启动接口套件同步执行（{suite.testsuiterequest_set.count()} 个请求，环境 {env.name}）')
+    result = ApiExecutionEngine().execute_test_suite(
+        test_suite=suite,
+        executed_by=flow.creator,
+        environment=env,
+    )
+    execution = result['execution']
+
+    artifacts = flow.artifacts or {}
+    artifacts['api_execution_id'] = execution.id
+    artifacts['api_execution_stats'] = {
+        'total': execution.total_requests,
+        'passed': execution.passed_requests,
+        'failed': execution.failed_requests,
+        'status': execution.status,
+    }
+
+    # Allure 补调（API 侧不补调则无报告，v3 风险表）；失败不阻断主流程
+    try:
+        artifacts['api_allure_report'] = build_allure_report(execution)
+    except Exception as exc:
+        logger.warning('flow %s 接口 Allure 报告生成失败: %s', flow.id.hex[:8], exc)
+        _log(flow, f'接口 Allure 报告生成失败（不阻断）: {exc}', level='warning')
+
+    flow.artifacts = artifacts
+    flow.save(update_fields=['artifacts'])
+    _log(flow, f'接口执行完成：{execution.status}，'
+               f'通过 {execution.passed_requests} / 失败 {execution.failed_requests}')
+    return flow
 
 
 def _stage_reporting_initial(flow):
@@ -524,12 +718,31 @@ def _stage_reporting_initial(flow):
                 'suite_id': artifacts.get('ui_suite_id'),
             })
 
+    api_exec_id = artifacts.get('api_execution_id')
+    if api_exec_id:
+        from apps.api_testing.models import TestExecution as ApiExecution
+        api_exec = ApiExecution.objects.filter(id=api_exec_id).first()
+        if api_exec:
+            executions.append({
+                'source': 'api',
+                'id': api_exec.id,
+                'status': api_exec.status,
+                'passed': api_exec.passed_requests,
+                'failed': api_exec.failed_requests,
+                'total': api_exec.total_requests,
+                'suite_id': artifacts.get('api_suite_id'),
+                'count_unit': 'request',  # 口径：API 侧为请求级（UI 侧为用例级）
+                'allure': artifacts.get('api_allure_report', ''),
+            })
+
     case_map = artifacts.get('case_map') or {}
     summary = {
         'generated': sum(1 for v in case_map.values() if v.get('status') == 'generated'),
         'skipped': sum(1 for v in case_map.values() if v.get('status') == 'skipped'),
         'unmatched': sum(1 for v in case_map.values() if v.get('status') == 'unmatched'),
         'needs_manual_binding': artifacts.get('needs_manual_binding', 0),
+        'api_matched': artifacts.get('api_matched', 0),
+        'api_unmatched': artifacts.get('api_unmatched', 0),
         'executions': executions,
     }
 

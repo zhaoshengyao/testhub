@@ -37,27 +37,29 @@ _STOPWORDS = {
 CONFIDENCE_THRESHOLD = 0.34
 
 
-def _extract_keywords(text):
-    """从步骤文本提取关键词：中文按 2-gram，英文/数字按词。"""
+def _extract_keywords(text, stopwords=None):
+    """从文本提取关键词：中文按 2-gram，英文/数字按词；stopwords 缺省为 UI 侧停用词表。"""
+    if stopwords is None:
+        stopwords = _STOPWORDS
     if not text:
         return set()
     words = set()
     # 英文/数字词
     for w in re.findall(r'[A-Za-z0-9_]{2,}', text):
         lw = w.lower()
-        if lw not in _STOPWORDS:
+        if lw not in stopwords:
             words.add(lw)
     # 中文 2-gram
     cn = re.findall(r'[\u4e00-\u9fa5]+', text)
     for seg in cn:
         seg = seg.strip()
         if len(seg) == 1:
-            if seg not in _STOPWORDS:
+            if seg not in stopwords:
                 words.add(seg)
         else:
             for i in range(len(seg) - 1):
                 gram = seg[i:i + 2]
-                if gram not in _STOPWORDS:
+                if gram not in stopwords:
                     words.add(gram)
     return words
 
@@ -114,3 +116,73 @@ def match_element_by_description(project, step_text, page_hint=None):
     if best_score < CONFIDENCE_THRESHOLD:
         return None, best_score
     return best, round(best_score, 3)
+
+
+# ---------------------------------------------------------------------------
+# 接口请求匹配器（方案 v3 B3 Stage C；与 UI 匹配器同哲学：宁缺勿错）
+# ---------------------------------------------------------------------------
+
+# API 侧停用词：在 UI 侧基础上补充接口领域高频通用词
+_API_STOPWORDS = _STOPWORDS | {
+    '接口', '请求', '返回', '响应', '调用', '发送', '数据', '参数', '结果',
+    '新增', '删除', '修改', '查询', '用户', '信息', '管理', '成功', '失败',
+    'get', 'post', 'put', 'delete', 'patch', 'head', 'options',
+    'http', 'https', 'api', 'com', 'cn', 'www', 'json',
+}
+
+# 置信度阈值：低于此值视为弱匹配，宁可不匹配（与 UI 侧 CONFIDENCE_THRESHOLD 同值）
+API_CONFIDENCE_THRESHOLD = 0.34
+
+# 单条核心用例最多匹配的请求数
+API_MATCH_LIMIT = 3
+
+
+def match_api_requests_by_description(project, case_text, limit=API_MATCH_LIMIT):
+    """核心用例文本 → 项目 HTTP ApiRequest 资产池的保守匹配器。
+
+    Args:
+        project: projects.Project
+        case_text: 核心用例「标题 + 步骤 + 预期」拼接文本
+        limit: 单用例最多返回的请求数（按得分降序）
+
+    Returns:
+        list[(ApiRequest, confidence)]，按得分降序；空列表 = 无足够置信匹配，
+        调用方必须标 unmatched，禁止凭空造 URL/method。
+
+    红线（v3 风险表）：
+    - 只匹配 request_type='HTTP'（WEBSOCKET 引擎套件执行支持度未验证，保守排除）
+    - 只读：不修改任何 ApiRequest 资产
+    """
+    case_kw = _extract_keywords(case_text, _API_STOPWORDS)
+    if not case_kw:
+        return []
+
+    from apps.api_testing.models import ApiRequest
+
+    scored = []
+    for req in (ApiRequest.objects
+                .filter(collection__project=project, request_type='HTTP')
+                .order_by('order', 'created_at').iterator()):
+        candidate_text = f'{req.name or ""} {req.description or ""} {req.url or ""}'
+        req_kw = _extract_keywords(candidate_text, _API_STOPWORDS)
+        if not req_kw:
+            continue
+        overlap = case_kw & req_kw
+        if not overlap:
+            continue
+        # 得分：重叠词数 / 用例关键词数（对齐 UI 匹配器口径）；名称精确命中加分
+        score = len(overlap) / len(case_kw)
+        req_name = (req.name or '').strip()
+        if len(req_name) >= 2 and req_name in (case_text or ''):
+            score = min(1.0, score + 0.3)
+        scored.append((score, req.id, req))
+
+    scored.sort(key=lambda t: (-t[0], t[1]))
+    results = []
+    for score, _rid, req in scored:
+        if score < API_CONFIDENCE_THRESHOLD:
+            break
+        results.append((req, round(score, 3)))
+        if len(results) >= limit:
+            break
+    return results
