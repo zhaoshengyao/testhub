@@ -47,6 +47,8 @@ MODULE_CONFIG = OrderedDict([
     ('perf', ('perf_testing', 'PerfTestRun', 'perf', '性能测试')),
     ('security', ('security_testing', 'ScanRun', 'security', '安全扫描')),
     ('pipeline', ('pipeline', 'PipelineRun', 'pipeline', '流水线')),
+    ('automation_flow', ('automation_flow', 'AutomationFlowRun',
+                         'automation_flow_flow', '自动化编排')),
 ])
 
 #: pending 未被领取时的排查提示（各模块 worker 不同）
@@ -54,15 +56,18 @@ PENDING_HINTS = {
     'perf': '（manage.py check_external_tools --check-longrun）',
     'security': '（manage.py check_external_tools --check-longrun）',
     'pipeline': '（确认 Celery worker 已启动：manage.py check_external_tools）',
+    'automation_flow': '（确认 Celery worker 已启动：manage.py check_external_tools）',
 }
 
 #: pending 判据用的时间戳字段。
 #: pipeline 必须用 last_heartbeat 而非 created_at —— retry 重跑时 created_at 还是
 #: 很久以前的老值（状态才刚翻成 queued），用 created_at 会把刚入队的 run 立刻误判。
+#: automation_flow 同理由（retry_flow 会刷新 last_heartbeat）。
 PENDING_TIMESTAMP = {
     'perf': 'created_at',
     'security': 'created_at',
     'pipeline': 'last_heartbeat',
+    'automation_flow': 'last_heartbeat',
 }
 
 

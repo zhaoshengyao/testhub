@@ -88,6 +88,9 @@ def _check_cancelled(flow):
 def _transition(flow, status, stage='', progress=None):
     """条件更新状态（乐观并发：仅当当前状态符合预期才推进）。"""
     _set_status(flow, status, stage=stage, progress=progress)
+    if progress is not None:
+        # B5：进度实时推送（WS；详情页进度条不再只靠轮询）
+        push_progress(MODULE, str(flow.id), progress, stage)
     _beat(flow)
 
 
@@ -234,6 +237,9 @@ def retry_flow(flow, user):
     flow.started_at = None
     flow.completed_at = None
     flow.stage_logs = []
+    # B5：重跑即刷新心跳 —— pending 僵尸判据用 last_heartbeat（同 pipeline 的理由，
+    # created_at 是老值会把刚入队的 run 误判）
+    flow.last_heartbeat = timezone.now()
     flow.save()
     run_dir = ensure_run_dir(MODULE, str(flow.id))
     clear_cancel_flag(run_dir)
@@ -754,6 +760,16 @@ def _execute_ui_branch(flow):
     if not ui_case_ids:
         _log(flow, '无可执行的 UI 用例，跳过 UI 执行阶段')
         return flow
+
+    # B5：冻结值防漂移 —— 执行器实时读 project.ui_base_url，这里先比对触发时冻结的
+    # 值；项目配置被改过就立即失败，绝不能静默跑在另一个地址上
+    from apps.projects.models import Project
+    current_url = Project.objects.filter(
+        id=flow.project_id).values_list('ui_base_url', flat=True).first()
+    if (current_url or '') != (flow.ui_base_url or ''):
+        raise RuntimeError(
+            f'项目 UI 基础地址已变更（触发时冻结值 {flow.ui_base_url or "空"} ≠ '
+            f'当前值 {current_url or "空"}），请确认项目配置后重新发起编排')
 
     from apps.ui_automation.models import TestSuite, TestSuiteTestCase
 

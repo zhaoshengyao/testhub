@@ -35,6 +35,15 @@ class AutomationFlowViewSet(viewsets.ModelViewSet):
         return qs.filter(
             project__members=self.request.user) | qs.filter(creator=self.request.user)
 
+    def retrieve(self, request, *args, **kwargs):
+        """详情：附加 can_operate（创建人/管理员，B5 D4）供前端收敛操作按钮。"""
+        flow = self.get_object()
+        data = AutomationFlowRunSerializer(flow, context={'request': request}).data
+        data['can_operate'] = (
+            flow.creator_id == request.user.id
+            or request.user.is_staff or request.user.is_superuser)
+        return Response(data)
+
     def create(self, request, *args, **kwargs):
         serializer = AutomationFlowCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

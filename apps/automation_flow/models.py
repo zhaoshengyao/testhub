@@ -44,6 +44,14 @@ class AutomationFlowRun(models.Model):
     # 可重跑的终态（方案 3.6）
     RERUNNABLE_STATUSES = [STATUS_FAILED, STATUS_CANCELLED, STATUS_COMPLETED]
 
+    # B5：僵尸巡检判据 —— 6 个运行态（不含 awaiting_confirmation：合法挂起等人工，
+    # 绝不能判死；不含 queued/created：走 mark_zombie_runs 的 pending 未领取判据）
+    STATUS_RUNNING = (
+        STATUS_ALLOCATING, STATUS_GENERATING_UI, STATUS_GENERATING_API,
+        STATUS_EXECUTING, STATUS_REPORTING_INITIAL, STATUS_REPORTING_FINAL,
+    )
+    STATUS_PENDING = STATUS_QUEUED
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey(
         'projects.Project', on_delete=models.CASCADE, related_name='automation_flows', verbose_name='所属项目')
