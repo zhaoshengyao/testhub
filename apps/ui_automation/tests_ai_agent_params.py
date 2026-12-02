@@ -711,7 +711,9 @@ class StructuredPageContentTests(SimpleTestCase):
 
         src = inspect.getsource(ai_agent.run_full_process_sync)
         self.assertIn('return_structured=False', src, '必须保持向后兼容（默认不结构化）')
-        self.assertIn('extract_structured_page_content(history)', src)
+        self.assertIn('extract_structured_page_content(history', src)
+        self.assertIn("page_texts=getattr(agent, 'page_texts', None)", src,
+                      '批次5：必须把钩子采集的 page_texts 传给抽取函数')
         self.assertIn("structured['history'] = history", src, '必须保留原始 history 供兜底')
 
     def test_access_page_uses_structured_and_configurable_limit(self):
@@ -722,7 +724,184 @@ class StructuredPageContentTests(SimpleTestCase):
         src = inspect.getsource(ra_services.AIService.access_and_analyze_page)
         self.assertIn('return_structured=True', src)
         self.assertIn("AI_PAGE_CONTENT_LIMIT", src)
+        self.assertIn('collect_page_text=True', src, '批次5：access_and_analyze_page 必须开启确定性正文采集')
         self.assertNotIn("result_str[:1000]", src, '不得再写死 1000 字动作日志截断')
+
+
+class PageTextCaptureTests(SimpleTestCase):
+    """批次5（2026-12-01）修法 A：确定性采集页面正文。
+
+    根因：AgentHistory.state 没有 DOM 文本，extracted_content 只在 LLM 主动调 extract_content
+    时才有，真实跑时几乎必然为空 → Stage 1.5 拿到的是 model_thoughts 的「Navigated/Typed/Clicked」
+    动作日志 → business_model 0 规则/0 状态机。
+    这里锁死：page_texts 优先于 extracted/thoughts；去重与单页截断；capture_page_text 对
+    browser-use 的箭头函数契约与容错；collect_page_text 开关在整条链上透传。
+    """
+
+    def test_page_texts_take_precedence(self):
+        from apps.ui_automation.ai_agent import extract_structured_page_content
+
+        history = SimpleNamespace(
+            extracted_content=['这是 extract_content 的旧文本'],
+            model_thoughts=[SimpleNamespace(memory='Navigated to /login', next_goal='')],
+            final_result=None,
+        )
+        page_texts = [
+            {'url': 'http://fin/list', 'title': '合同台账', 'text': '合同编号\n状态：待审批'},
+            {'url': 'http://fin/detail', 'title': '合同详情', 'text': '审批人：张三'},
+        ]
+        out = extract_structured_page_content(history, page_texts=page_texts)
+        self.assertEqual(out['source'], 'page_texts')
+        self.assertEqual(out['page_text_count'], 2)
+        self.assertIn('【页面 http://fin/list】 合同台账', out['page_content'])
+        self.assertIn('状态：待审批', out['page_content'])
+        self.assertIn('【页面 http://fin/detail】 合同详情', out['page_content'])
+        self.assertNotIn('extract_content 的旧文本', out['page_content'])
+        self.assertNotIn('Navigated', out['page_content'])
+
+    def test_page_texts_dedupe_and_cap(self):
+        from apps.ui_automation.ai_agent import (
+            AI_PAGE_TEXT_PER_PAGE_LIMIT, extract_structured_page_content,
+        )
+
+        long_text = '甲' * (AI_PAGE_TEXT_PER_PAGE_LIMIT + 500)
+        page_texts = [
+            {'url': 'u1', 'title': 't', 'text': '重复正文'},
+            {'url': 'u1', 'title': 't', 'text': '重复正文'},
+            {'url': 'u2', 'title': '', 'text': long_text},
+            {'url': 'u3', 'title': '空文本', 'text': '   '},
+            'not-a-dict',
+        ]
+        out = extract_structured_page_content(None, page_texts=page_texts)
+        self.assertEqual(out['source'], 'page_texts')
+        self.assertEqual(out['page_content'].count('重复正文'), 1, '同 URL 同文本应去重')
+        self.assertIn('…（本页正文超长已截断）', out['page_content'])
+        self.assertNotIn('空文本', out['page_content'])
+        self.assertEqual(out['page_text_count'], 3, '空白文本与非法项不计入')
+
+    def test_empty_page_texts_fall_back_to_extracted(self):
+        from apps.ui_automation.ai_agent import extract_structured_page_content
+
+        history = SimpleNamespace(
+            extracted_content=['单据编号：FK-001'],
+            model_thoughts=[SimpleNamespace(memory='不该被用', next_goal='')],
+            final_result=None,
+        )
+        out = extract_structured_page_content(history, page_texts=[])
+        self.assertEqual(out['source'], 'extracted')
+        self.assertIn('单据编号：FK-001', out['page_content'])
+        self.assertEqual(out['page_text_count'], 0)
+
+    def test_source_field_for_thoughts_and_empty(self):
+        from apps.ui_automation.ai_agent import extract_structured_page_content
+
+        thoughts = SimpleNamespace(
+            extracted_content=[],
+            model_thoughts=[SimpleNamespace(memory='当前页面是审批列表', next_goal='查看待审单据')],
+            final_result=None,
+        )
+        self.assertEqual(extract_structured_page_content(thoughts)['source'], 'thoughts')
+        empty = extract_structured_page_content(SimpleNamespace())
+        self.assertEqual(empty['source'], '')
+        self.assertEqual(empty['page_content'], '')
+        # history 为 None 且 page_texts 为空：早退，但仍带新字段
+        self.assertEqual(extract_structured_page_content(None)['source'], '')
+
+    def test_capture_page_text_helper(self):
+        import asyncio
+
+        from apps.ui_automation.ai_base import capture_page_text
+
+        seen_js = []
+
+        class _Page:
+            async def get_url(self):
+                return 'http://fin/list'
+
+            async def get_title(self):
+                return '合同台账'
+
+            async def evaluate(self, js):
+                seen_js.append(js)
+                return '  合同编号\n状态：待审批  '
+
+        class _Session:
+            async def get_current_page(self):
+                return _Page()
+
+        agent = SimpleNamespace(browser_session=_Session())
+        out = asyncio.run(capture_page_text(agent))
+        self.assertEqual(out, {'url': 'http://fin/list', 'title': '合同台账',
+                               'text': '合同编号\n状态：待审批'})
+        self.assertEqual(len(seen_js), 1)
+        # browser-use actor Page.evaluate 契约：必须是箭头函数字符串
+        self.assertTrue(seen_js[0].strip().startswith('('), seen_js[0])
+        self.assertIn('=>', seen_js[0])
+        self.assertIn('innerText', seen_js[0])
+
+    def test_capture_page_text_tolerates_failures(self):
+        import asyncio
+
+        from apps.ui_automation.ai_base import capture_page_text
+
+        class _NoPageSession:
+            async def get_current_page(self):
+                return None
+
+        class _BoomSession:
+            async def get_current_page(self):
+                raise RuntimeError('Target closed')
+
+        class _EmptyPage:
+            async def get_url(self):
+                raise RuntimeError('navigating')
+
+            async def get_title(self):
+                return None
+
+            async def evaluate(self, js):
+                return ''
+
+        class _EmptySession:
+            async def get_current_page(self):
+                return _EmptyPage()
+
+        self.assertIsNone(asyncio.run(capture_page_text(SimpleNamespace())))
+        self.assertIsNone(asyncio.run(capture_page_text(SimpleNamespace(browser_session=None))))
+        self.assertIsNone(asyncio.run(capture_page_text(SimpleNamespace(browser_session=_NoPageSession()))))
+        self.assertIsNone(asyncio.run(capture_page_text(SimpleNamespace(browser_session=_BoomSession()))))
+        self.assertIsNone(asyncio.run(capture_page_text(SimpleNamespace(browser_session=_EmptySession()))),
+                         '正文为空时返回 None，不产生空页头')
+
+    def test_run_task_wires_collect_page_text(self):
+        import inspect
+
+        from apps.ui_automation import ai_base
+
+        run_task_src = inspect.getsource(ai_base.BaseBrowserAgent.run_task)
+        self.assertIn('collect_page_text=False', run_task_src, '默认关闭，旧调用方不受影响')
+        self.assertIn('await capture_page_text(agent_instance)', run_task_src)
+        self.assertIn('self.page_texts.append(captured)', run_task_src)
+        # 采集必须在 should_stop / done 的 raise 之前，否则最后一步页面丢失
+        capture_pos = run_task_src.index('await capture_page_text(agent_instance)')
+        self.assertLess(capture_pos, run_task_src.index('raise KeyboardInterrupt("User requested stop")'))
+        self.assertLess(capture_pos, run_task_src.index('raise KeyboardInterrupt("Done")'))
+
+        full_src = inspect.getsource(ai_base.BaseBrowserAgent.run_full_process)
+        self.assertIn('collect_page_text=collect_page_text', full_src, 'run_full_process 必须透传')
+
+        init_src = inspect.getsource(ai_base.BaseBrowserAgent.__init__)
+        self.assertIn('self.page_texts = []', init_src, '实例属性必须初始化，测试替身/子类可读')
+
+    def test_run_full_process_sync_wires_collect_page_text(self):
+        import inspect
+
+        from apps.ui_automation import ai_agent
+
+        src = inspect.getsource(ai_agent.run_full_process_sync)
+        self.assertIn('collect_page_text=False', src, '默认关闭，旧调用方不受影响')
+        self.assertIn('collect_page_text=collect_page_text', src, '必须透传到 run_full_process')
+        self.assertIn("page_texts=getattr(agent, 'page_texts', None)", src)
 
 
 class AccessPageCredentialInjectionTests(SimpleTestCase):
