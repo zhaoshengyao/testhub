@@ -981,3 +981,35 @@ class PipelineHeartbeatTests(TestCase):
         # 终态不得混进 running 集合，否则会把已完成的 run 判死
         self.assertNotIn('completed', PipelineRun.STATUS_RUNNING)
         self.assertNotIn('failed', PipelineRun.STATUS_RUNNING)
+
+    # ── 执行期后台心跳（2026-12-02 财务系统误杀修复）──────────
+
+    def test_heartbeat_tick_running_beats_and_continues(self):
+        """运行态：刷新心跳并返回 True（线程继续跑）。"""
+        from apps.pipeline.services import _heartbeat_tick
+        from apps.pipeline.models import PipelineRun
+        run = self._make_run(status='analyzing')
+        PipelineRun.objects.filter(id=run.id).update(last_heartbeat=None)
+        run.refresh_from_db()
+        self.assertIsNone(run.last_heartbeat)
+        self.assertTrue(_heartbeat_tick(run))
+        run.refresh_from_db()
+        self.assertIsNotNone(run.last_heartbeat)
+
+    def test_heartbeat_tick_terminal_status_stops_thread(self):
+        """已被外部改判 failed：返回 False（线程退出），且不再刷新心跳。"""
+        from apps.pipeline.services import _heartbeat_tick
+        from apps.pipeline.models import PipelineRun
+        run = self._make_run(status='failed')
+        PipelineRun.objects.filter(id=run.id).update(last_heartbeat=None)
+        run.refresh_from_db()
+        self.assertFalse(_heartbeat_tick(run))
+        run.refresh_from_db()
+        self.assertIsNone(run.last_heartbeat)
+
+    def test_heartbeat_tick_missing_row_stops_thread(self):
+        """run 记录消失（极端清理）：返回 False，不抛异常。"""
+        from apps.pipeline.services import _heartbeat_tick
+        run = self._make_run(status='analyzing')
+        run.pk = '00000000-0000-0000-0000-000000000000'
+        self.assertFalse(_heartbeat_tick(run))

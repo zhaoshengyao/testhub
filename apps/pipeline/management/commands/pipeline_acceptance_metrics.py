@@ -205,6 +205,9 @@ class Command(BaseCommand):
             'name': run.name,
             'status': run.status,
             'source': run.source,
+            'error_message': getattr(run, 'error_message', '') or '',
+            'failed_stage': artifacts.get('failed_stage') or '',
+            'reaped_by': artifacts.get('reaped_by') or '',
             'project': str(run.project_id),
             'page_text_source': source,
             'business_model': {
@@ -247,6 +250,10 @@ class Command(BaseCommand):
         for run in report['runs']:
             w('=' * 78)
             w(f"流水线：{run['name']}  [{run['status']} / {run['source']}]  id={run['run_id']}")
+            if run.get('error_message') or run.get('reaped_by'):
+                w(f"失败信息：{run.get('error_message') or '（无 error_message）'}"
+                  + (f"  ── 由 {run.get('reaped_by')} 外部改判（改判时阶段：{run.get('failed_stage') or '?'}）"
+                     if run.get('reaped_by') else ''))
             w(f"页面正文来源：{run['page_text_source']}")
             bm = run['business_model']
             w(f"业务模型：实体 {bm['entities']}  规则 {bm['business_rules']}  状态机 {bm['state_machines']}")

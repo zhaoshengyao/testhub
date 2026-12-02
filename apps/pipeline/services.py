@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from django.utils import timezone
@@ -900,6 +901,40 @@ def _beat(run):
         logger.warning(f'刷新心跳失败（忽略）: {e}')
 
 
+def _heartbeat_tick(run) -> bool:
+    """执行期后台心跳的单次节拍。
+
+    DB 状态仍处运行态 → 刷新心跳并返回 True（线程继续）；
+    已进入终态（completed/failed/cancelled…）或记录消失 → 返回 False（线程退出）。
+    以 DB 终态为退出条件，意味着 execute_pipeline 无论从哪条路径收尾
+    （正常完成 / _fail_run / Celery 兕底 / 外部改判），线程都会自行结束，
+    不需要在中途的每个 raise 点显式清理。
+    """
+    try:
+        from .models import PipelineRun
+        status = (PipelineRun.objects.filter(pk=run.pk)
+                  .values_list('status', flat=True).first())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f'心跳线程读取状态失败（退出）: {e}')
+        return False
+    if status not in PipelineRun.STATUS_RUNNING:
+        return False
+    _beat(run)
+    return True
+
+
+def _beat_loop(run, interval: float = 60):
+    """执行期后台心跳线程入口。
+
+    2026-12-02 财务系统事故：ai_recognition 的 Stage1（浏览器探索 + writer 生成）
+    全程无阶段边界，30+ 分钟不刷心跳，被 mark_zombie_runs 误判为僵尸改判 failed，
+    而当时 worker 明明还在正常调 LLM。此线程保证只要 worker 进程活着，
+    心跳就一直新鲜；进程死亡 → daemon 线程随之消失 → 心跳停 → 僵尸判定按原设计回收。
+    """
+    while _heartbeat_tick(run):
+        time.sleep(interval)
+
+
 def _check_cancelled(run):
     """阶段边界检查强制终止标志 + 刷新心跳。
 
@@ -1477,6 +1512,14 @@ def run_phase1(pipeline_run_id, api_credentials=None):
         logger.warning(f'Pipeline {run.id} 已存在产物，跳过重复执行')
         return run
 
+    # 执行期后台心跳（见 _beat_loop docstring）：Stage1 浏览器探索 + writer 生成
+    # 可达 40 分钟以上且全程无阶段边界，缺心跳会被 mark_zombie_runs 误杀。
+    # 线程以 DB 终态为退出条件（_heartbeat_tick），任何收尾路径都无需显式清理。
+    threading.Thread(
+        target=_beat_loop, args=(run,),
+        name=f'pipeline-heartbeat-{run.pk}', daemon=True,
+    ).start()
+
     cfg = run.input_config
     # 提前初始化，避免 auto_review=False 时下方 logger 引用未赋值变量
     api_scan_cfg = (run.input_config or {}).get('api_scan') or {}
@@ -1923,6 +1966,20 @@ def run_phase1(pipeline_run_id, api_credentials=None):
         run.artifacts['token_usage'] = {'segments': [], 'totals': None, 'collected': False}
 
     # ── 统一收尾 ──
+    # 复活竞态防护：执行期间 run 可能已被外部改判 failed（mark_zombie_runs 回收 /
+    # 强制终止兜底落库）。worker 无视外部终态硬写 completed 会把用户已看到的失败
+    # “复活”，前端状态来回跳。检测到外部 failed 时保留该状态并停止收尾。
+    _external_status = None
+    try:
+        _external_status = (PipelineRun.objects.filter(pk=run.pk)
+                            .values_list('status', flat=True).first())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f'收尾前读取外部状态失败（继续正常收尾）: {e}')
+    if _external_status == 'failed':
+        logger.warning(
+            f'Pipeline {run.id} 执行期间已被外部改判 failed（僵尸回收或强制终止），'
+            '不覆盖为 completed；已产出的用例保留，详情见 artifacts。')
+        return run
     run.status = 'completed'
     run.current_stage = '已完成'
     run.progress = 100
