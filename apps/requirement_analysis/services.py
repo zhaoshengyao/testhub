@@ -149,6 +149,12 @@ class AIService:
 
             # 构建任务描述
             task_description = f"{instruction}\n\n请访问以下URL并分析页面内容：{url}"
+            # 批次5（修法 B 附带）：页面正文由 run_task 的 on_step_end 钩子确定性采集（修法 A），
+            # 这句只是零成本的补充提示，不是主路径。
+            task_description += (
+                "\n采集要求：每个业务页面到达后，如需记录页面内容请调用 extract_content 输出页面正文；"
+                "重点浏览菜单、列表、表单、详情与状态流转页面。"
+            )
             # 2026-11-23：注入登录凭据。凭据只存在于内存中拼进 agent 任务描述，
             # 不写日志、不落产物（analysis_result 仅回 instruction 原值，不含 task_description）。
             # 语义与浏览器探索阶段一致：先完成登录，再分析登录后的业务页面。
@@ -178,6 +184,7 @@ class AIService:
                     enable_gif=False,
                     should_stop=lambda: time.monotonic() >= deadline,
                     return_structured=True,
+                    collect_page_text=True,  # 批次5：确定性采集 DOM 正文
                 )
 
             # 使用线程池执行器来运行同步/异步混合操作
@@ -211,7 +218,9 @@ class AIService:
                     analysis_summary = analysis_summary or "页面访问成功，但未抽取到结构化页面内容"
                 else:
                     logger.info(
-                        f"结构化页面内容抽取成功：extracted={result.get('extracted_count', 0)} "
+                        f"结构化页面内容抽取成功：source={result.get('source', '')} "
+                        f"page_texts={result.get('page_text_count', 0)} "
+                        f"extracted={result.get('extracted_count', 0)} "
                         f"thoughts={result.get('thought_count', 0)} len={len(page_content)}"
                     )
             elif isinstance(result, dict):

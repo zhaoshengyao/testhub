@@ -14,6 +14,17 @@ from django.db import transaction
 
 logger = logging.getLogger(__name__)
 
+# ──────────────────────────────────────────────
+# 结构化页面内容在 generation_log 中的定界符（批次5，2026-12-01）
+# ──────────────────────────────────────────────
+# 起始标记与历史格式完全一致，保证旧 task 的日志仍能被识别；
+# 结束标记是新增的：_extract_structured_page_text 靠它取回含空行的完整正文，
+# 而不是只取第一个空行前的首段。
+STRUCTURED_PAGE_START = '[STRUCTURED_PAGE_CONTENT]\n'
+STRUCTURED_PAGE_END = '\n[/STRUCTURED_PAGE_CONTENT]\n'
+# 与 requirement_analysis.services.access_and_analyze_page 同源（settings.AI_PAGE_CONTENT_LIMIT，默认 12000）
+AI_PAGE_CONTENT_LIMIT = 12000
+
 
 # ──────────────────────────────────────────────
 # storage_state 加密持久化与免密重跑（P3-1 闭环）
@@ -143,10 +154,16 @@ def _run_generation(task, usage_holder=None, credentials=None):
             if isinstance(page_content, dict):
                 page_text = page_content.get('page_content') or ''
             if page_text:
-                marker = '[STRUCTURED_PAGE_CONTENT]\n'
+                from django.conf import settings as _settings
+                content_limit = int(getattr(_settings, 'AI_PAGE_CONTENT_LIMIT', AI_PAGE_CONTENT_LIMIT))
+                marker = STRUCTURED_PAGE_START
                 old_log = task.generation_log or ''
                 if marker not in old_log:
-                    task.generation_log = marker + page_text[:12000] + '\n\n' + old_log
+                    # 批次5：补结束标记，_extract_structured_page_text 才能取回含空行的完整正文
+                    task.generation_log = (
+                        marker + page_text[:content_limit]
+                        + STRUCTURED_PAGE_END + '\n\n' + old_log
+                    )
 
             full_content = loop.run_until_complete(
                 AIModelService.generate_test_cases_from_page_content(
@@ -180,6 +197,26 @@ def _run_generation(task, usage_holder=None, credentials=None):
     return task
 
 
+def _extract_structured_page_text(log: str) -> str:
+    """从 generation_log 中取回 _run_generation 暂存的结构化页面正文。
+
+    批次5（2026-12-01）修复：
+    - 新格式（带结束标记）：取两标记之间的**全部**文本。旧逻辑 `.split('\\n\\n', 1)[0]`
+      只取第一个空行前的首段，而真实页面正文几乎必含段落空行，Stage 1.5 于是只拿到一小截，
+      规则/状态机提取接近 0。
+    - 旧格式（只有起始标记，历史 task）：保持首段行为，不改变已跑过流水线的幂等结果。
+    - 无标记：返回空串，由调用方跳过 Stage 1.5。
+    """
+    log = log or ''
+    if STRUCTURED_PAGE_START not in log:
+        return ''
+    body = log.split(STRUCTURED_PAGE_START, 1)[1]
+    if STRUCTURED_PAGE_END in body:
+        return body.split(STRUCTURED_PAGE_END, 1)[0].strip()
+    # 兼容旧格式：只有起始标记，没有结束标记
+    return body.split('\n\n', 1)[0].strip()
+
+
 def _extract_and_store_business_model(run, task, extra_model=None):
     """Stage 1.5：从需求/页面文本提取业务模型，写入 run.artifacts。
 
@@ -199,10 +236,8 @@ def _extract_and_store_business_model(run, task, extra_model=None):
     source_label = '需求文档'
     text = task.requirement_text or ''
     if not text.strip():
-        log = task.generation_log or ''
-        marker = '[STRUCTURED_PAGE_CONTENT]\n'
-        if marker in log:
-            text = log.split(marker, 1)[1].split('\n\n', 1)[0]
+        text = _extract_structured_page_text(task.generation_log or '')
+        if text.strip():
             source_label = 'AI 识别页面内容'
 
     if not text.strip():

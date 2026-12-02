@@ -50,9 +50,41 @@ def _history_field(history, name):
     return value
 
 
-def extract_structured_page_content(history) -> Dict:
+AI_PAGE_TEXT_PER_PAGE_LIMIT = 4000  # 与 ai_base 同值；此处再定义一次避免循环导入
+
+
+def _format_page_texts(page_texts) -> str:
+    """把逐步采集的 page_texts 拼成带页头的正文，按 (url, text) 去重保序，单页截断。"""
+    seen = set()
+    parts = []
+    for item in page_texts or []:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get('url') or '').strip()
+        title = str(item.get('title') or '').strip()
+        text = str(item.get('text') or '').strip()
+        if not text:
+            continue
+        key = (url, text)
+        if key in seen:
+            continue
+        seen.add(key)
+        if len(text) > AI_PAGE_TEXT_PER_PAGE_LIMIT:
+            text = text[:AI_PAGE_TEXT_PER_PAGE_LIMIT] + '\n…（本页正文超长已截断）'
+        header = f"【页面 {url}】" + (f" {title}" if title else '')
+        parts.append(f"{header}\n{text}")
+    return '\n\n'.join(parts)
+
+
+def extract_structured_page_content(history, page_texts=None) -> Dict:
     """
     从 browser-use 的 AgentHistoryList 中抽取结构化页面内容。
+
+    优先级（2026-12-01 批次5 起）：
+      1. page_texts —— run_task 的 on_step_end 钩子逐步读 document.body.innerText 的
+         真实 DOM 正文（确定性采集，不依赖 LLM 是否调用 extract_content）
+      2. extracted_content —— Agent 主动调 extract_content 动作时才有
+      3. model_thoughts 的 memory/next_goal —— 仍比 str(history) 的动作日志接近业务语义
 
     背景（2026-11-23）：此前 access_and_analyze_page 对非 dict 返回值统一走
     str(history)[:1000]，拿到的是「浏览器动作日志」（点击了什么、元素匹配等），
@@ -63,41 +95,61 @@ def extract_structured_page_content(history) -> Dict:
       - final_result(): 最后一步抽取内容
       - model_thoughts(): 每步 current_state（含 next_goal / memory 等）
 
-    本函数优先聚合 extracted_content，其次用 model_thoughts 的 memory 文本补充；
     全程容错，任何字段缺失/异常都返回空内容，由调用方降级。
 
     Returns:
-        {'page_content': str, 'summary': str, 'extracted_count': int, 'thought_count': int}
+        {'page_content': str, 'summary': str, 'extracted_count': int, 'thought_count': int,
+         'source': 'page_texts'|'extracted'|'thoughts'|'', 'page_text_count': int}
     """
-    result = {'page_content': '', 'summary': '', 'extracted_count': 0, 'thought_count': 0}
-    if history is None:
+    result = {'page_content': '', 'summary': '', 'extracted_count': 0, 'thought_count': 0,
+              'source': '', 'page_text_count': 0}
+    if history is None and not page_texts:
         return result
 
     try:
-        chunks = []
-        extracted = list(_history_field(history, 'extracted_content') or [])
-        chunks.extend(str(c).strip() for c in extracted if c and str(c).strip())
-        result['extracted_count'] = len(extracted)
+        # 1) 确定性采集的 DOM 正文优先
+        formatted = _format_page_texts(page_texts)
+        result['page_text_count'] = len([
+            i for i in (page_texts or []) if isinstance(i, dict) and str(i.get('text') or '').strip()
+        ])
+        if formatted:
+            result['page_content'] = formatted
+            result['source'] = 'page_texts'
 
-        # extracted_content 为空时，退而求其次用 model_thoughts 的 memory/next_goal
-        # （仍比 str(history) 的动作日志更接近业务语义）
-        thoughts = list(_history_field(history, 'model_thoughts') or [])
-        if not chunks:
+        # 2) extracted_content（Agent 主动抽取）
+        if not result['page_content']:
+            extracted = list(_history_field(history, 'extracted_content') or [])
+            chunks = [str(c).strip() for c in extracted if c and str(c).strip()]
+            result['extracted_count'] = len(extracted)
+            if chunks:
+                seen = set()
+                unique = []
+                for c in chunks:
+                    if c not in seen:
+                        seen.add(c)
+                        unique.append(c)
+                result['page_content'] = '\n'.join(unique)
+                result['source'] = 'extracted'
+
+        # 3) model_thoughts 的 memory/next_goal（动作日志语义，最后卷底）
+        if not result['page_content']:
+            thoughts = list(_history_field(history, 'model_thoughts') or [])
+            chunks = []
             for thought in thoughts:
                 for attr in ('memory', 'next_goal'):
                     val = getattr(thought, attr, None)
                     if val and str(val).strip():
                         chunks.append(f"{attr}: {str(val).strip()}")
             result['thought_count'] = len(thoughts)
-
-        # 去重保序
-        seen = set()
-        unique = []
-        for c in chunks:
-            if c not in seen:
-                seen.add(c)
-                unique.append(c)
-        result['page_content'] = '\n'.join(unique)
+            if chunks:
+                seen = set()
+                unique = []
+                for c in chunks:
+                    if c not in seen:
+                        seen.add(c)
+                        unique.append(c)
+                result['page_content'] = '\n'.join(unique)
+                result['source'] = 'thoughts'
 
         final = _history_field(history, 'final_result')
         if final:
@@ -108,16 +160,16 @@ def extract_structured_page_content(history) -> Dict:
     return result
 
 
-def run_full_process_sync(task_description: str, analysis_callback=None, step_callback=None, should_stop=None, execution_mode='text', enable_gif=True, case_name=None, return_structured=False):
+def run_full_process_sync(task_description: str, analysis_callback=None, step_callback=None, should_stop=None, execution_mode='text', enable_gif=True, case_name=None, return_structured=False, collect_page_text=False):
     logger.info(f"DEBUG: Entering run_full_process_sync with execution_mode=text, enable_gif={enable_gif}")
 
     agent = BrowserAgent(execution_mode='text', enable_gif=enable_gif, case_name=case_name)
 
     logger.info(f"DEBUG: Agent created successfully ({type(agent).__name__}), starting asyncio.run")
-    history = asyncio.run(agent.run_full_process(task_description, analysis_callback, step_callback, should_stop))
+    history = asyncio.run(agent.run_full_process(task_description, analysis_callback, step_callback, should_stop, collect_page_text=collect_page_text))
 
     if return_structured:
-        structured = extract_structured_page_content(history)
+        structured = extract_structured_page_content(history, page_texts=getattr(agent, 'page_texts', None))
         structured['history'] = history  # 保留原始对象，供调用方兜底
         return structured
     return history

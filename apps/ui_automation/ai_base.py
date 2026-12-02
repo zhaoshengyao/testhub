@@ -1037,11 +1037,61 @@ def _numbered_task_lines(text: str):
     return lines
 
 
+# 单页正文上限：约 3 页可完整进入 AI_PAGE_CONTENT_LIMIT(12000)；
+# 超出部分截断，避免单个长列表页（台账/明细）挤掉其他业务页。
+AI_PAGE_TEXT_PER_PAGE_LIMIT = 4000
+
+
+async def capture_page_text(agent_instance) -> dict | None:
+    """从 browser-use agent 当前所在页面确定性采集正文（批次5 修法 A）。
+
+    背景：AgentHistory 的 state 只含 page_info/interacted_element/screenshot，没有 DOM 文本；
+    而 extracted_content 只在 LLM 主动调 extract_content 动作时才有——真实跑时几乎必然为空，
+    Stage 1.5 于是退到 model_thoughts 的「Navigated/Typed/Clicked」动作日志，
+    导致 business_model 出现 0 规则/0 状态机。
+
+    这里在每步结束时直接读 document.body.innerText，不依赖 LLM 工具选择。
+    browser-use actor Page.evaluate 要求传入箭头函数字符串（"() => ..."），
+    返回 str；任何异常（页面跳转中、target 已关闭等）都返回 None，不影响主流程。
+    """
+    try:
+        session = getattr(agent_instance, 'browser_session', None)
+        if session is None:
+            return None
+        page = await session.get_current_page()
+        if page is None:
+            return None
+        url = ''
+        title = ''
+        try:
+            url = str(await page.get_url() or '')
+        except Exception:
+            url = ''
+        try:
+            title = str(await page.get_title() or '')
+        except Exception:
+            title = ''
+        text = await page.evaluate(
+            '() => (document.body && document.body.innerText || "")'
+        )
+        text = str(text or '').strip()
+        if not text:
+            return None
+        return {'url': url, 'title': title, 'text': text}
+    except Exception as e:
+        logger.debug(f"capture_page_text 跳过本步（页面可能正在跳转）: {e}")
+        return None
+
+
 class BaseBrowserAgent:
     def __init__(self, execution_mode='text', enable_gif=True, case_name=None):
         self.execution_mode = 'text'
         self.enable_gif = enable_gif  # GIF录制开关
         self.case_name = case_name or "Adhoc Task"  # 用例名称
+        # 2026-12-01（批次5）：run_task 的 on_step_end 钩子逐步采集的真实页面正文
+        # [{'url','title','text'}]，供 extract_structured_page_content 优先使用。
+        # 初始化在 __init__ 而不是 run_task，是为了让测试替身/子类也能读到空列表。
+        self.page_texts = []
 
         # Load Config from DB
         from apps.requirement_analysis.models import AIModelConfig
@@ -1340,9 +1390,13 @@ class BaseBrowserAgent:
             enable_default_extensions=False
         )
 
-    async def run_task(self, task_description: str, planned_tasks=None, callback=None, should_stop=None):
+    async def run_task(self, task_description: str, planned_tasks=None, callback=None, should_stop=None,
+                       collect_page_text=False):
         # Cleanup potential zombie processes before starting
         self._cleanup_zombie_chrome()
+
+        # 批次5：采集开关按次重置，避免同一实例多次 run_task 累积旧页面
+        self.page_texts = []
 
         try:
             loop = asyncio.get_running_loop()
@@ -1442,6 +1496,12 @@ class BaseBrowserAgent:
 
         async def on_step_end(agent_instance):
             nonlocal last_processed_step, last_marked_task_id
+
+            # 批次5 修法 A：在 should_stop/done 的 raise 之前采集，保证最后一步所在页面也能被读到。
+            if collect_page_text:
+                captured = await capture_page_text(agent_instance)
+                if captured:
+                    self.page_texts.append(captured)
 
             if should_stop:
                 do_stop = await should_stop() if asyncio.iscoroutinefunction(should_stop) else should_stop()
@@ -1599,7 +1659,7 @@ class BaseBrowserAgent:
         }
 
     async def run_full_process(self, task_description: str, analysis_callback=None, step_callback=None,
-                               should_stop=None):
+                               should_stop=None, collect_page_text=False):
         planned_tasks = await self.analyze_task(task_description)
         if analysis_callback:
             if asyncio.iscoroutinefunction(analysis_callback):
@@ -1607,4 +1667,5 @@ class BaseBrowserAgent:
             else:
                 analysis_callback(planned_tasks)
 
-        return await self.run_task(task_description, planned_tasks, step_callback, should_stop)
+        return await self.run_task(task_description, planned_tasks, step_callback, should_stop,
+                                  collect_page_text=collect_page_text)
