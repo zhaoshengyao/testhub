@@ -5,6 +5,7 @@ Selenium自动化测试执行引擎
 import base64
 import time
 from apps.core.variable_resolver import resolve_variables
+from .self_heal import SelfHealMixin
 from .step_executor_utils import (
     is_dropdown_option, is_el_select_trigger, compute_timeout,
     format_click_log_success, format_fill_log_success, format_get_text_log_success,
@@ -30,7 +31,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-class SeleniumTestEngine:
+class SeleniumTestEngine(SelfHealMixin):
     """Selenium测试执行引擎"""
 
     def __init__(self, browser_type='chrome', headless=True,
@@ -70,6 +71,7 @@ class SeleniumTestEngine:
         self.heal_config = heal_config
         self._self_heal_count = 0  # 自愈成功计数（兼作节流计数）
         self._self_heal_attempts = 0  # D3 观测：自愈触发（含失败）累计数
+        self._self_heal_successes = 0  # D3 观测：自愈成功累计数（D6-④ 与 TestExecutor 口径对齐）
 
     @staticmethod
     def check_browser_available(browser_type='chrome'):
@@ -402,87 +404,20 @@ class SeleniumTestEngine:
         return choose_locator(strategy, value, backups, count_fn)
 
     # ----- 动态自愈定位（P0）-----
-    # 自愈 LLM 配置解析回退链：优先专用 ui_self_heal 角色；
-    # 若不存在则自动跟随 browser_use_text（UI/浏览器场景模型）。
-    _HEAL_ROLE_FALLBACK = ['ui_self_heal', 'browser_use_text']
-
-    def _resolve_heal_config(self):
-        """按需解析自愈 LLM 配置：优先用传入实例，否则按回退链取激活配置。
-
-        回退链见 _HEAL_ROLE_FALLBACK：ui_self_heal（可选专用）→ browser_use_text
-        （自动跟随用户已有的浏览器模型配置）。两者皆无则自愈关闭（None）。
-        """
-        if getattr(self, 'heal_config', None) is not None:
-            return self.heal_config
-        try:
-            from apps.requirement_analysis.models import AIModelConfig
-            cfg = None
-            for role in self._HEAL_ROLE_FALLBACK:
-                cfg = AIModelConfig.objects.filter(role=role, is_active=True).first()
-                if cfg:
-                    break
-            self.heal_config = cfg
-            return cfg
-        except Exception as e:
-            logger.warning(f"⚠️ 解析自愈 LLM 配置失败: {e}")
-            return None
-
-    def _can_self_heal(self):
-        if not getattr(self, 'enable_self_heal', False):
-            return False
-        cfg = getattr(self, 'heal_config', None)
-        if cfg is None:
-            cfg = self._resolve_heal_config()
-        return cfg is not None and getattr(self, '_self_heal_count', 0) < getattr(self, 'max_self_heal', 3)
-
-    def _do_self_heal(self, element_name, action_type, backups, locator_strategy, locator_value, element=None):
-        """调用 self_heal 模块；成功返回 (new_strategy, new_value) 并计数（D3），失败返回 None。
-
-        element 为触发自愈的 Element 实例时，成功会把新定位器沉淀回
-        element.backup_locators（D2 沉淀，减少后续 LLM 调用）。
-        """
-        self._self_heal_attempts += 1
-        from .self_heal import self_heal_locator
-        original = [{'strategy': locator_strategy, 'value': locator_value}] + list(backups or [])
-        try:
-            result = self_heal_locator(self.driver, element_name, action_type, original, self.heal_config)
-        except Exception as e:
-            logger.warning(f"⚠️ 自愈异常: {e}")
-            return None
-        if result:
-            self._self_heal_count += 1
-            logger.info(f"✅ 自愈定位成功：{locator_strategy}={locator_value} → {result[0]}={result[1]}")
-            self._writeback_healed_locator(element, result)
-        return result
-
-    def _writeback_healed_locator(self, element, healed):
-        """自愈成功后把新定位器沉淀回 Element.backup_locators（D2 沉淀，减少后续 LLM 调用）。
-
-        去重；用 try/except 包裹，任何异常只告警不阻断执行。
-        """
-        try:
-            if element is None or not hasattr(element, 'backup_locators'):
-                return
-            backups = list(element.backup_locators or [])
-            new = {'strategy': healed[0], 'value': healed[1]}
-            if any(b.get('strategy') == new['strategy'] and b.get('value') == new['value'] for b in backups):
-                return
-            backups.append(new)
-            element.backup_locators = backups
-            element.save(update_fields=['backup_locators'])
-            logger.info(f"📝 自愈定位已沉淀回 Element#{getattr(element, 'id', '?')} 的 backup_locators")
-        except Exception as e:
-            logger.warning(f"⚠️ 自愈定位回写 backup_locators 失败(不影响执行): {e}")
+    # D6-④：自愈 LLM 配置解析（_resolve_heal_config）/ 触发判定（_can_self_heal）/
+    # LLM 兜底包装（原 _do_self_heal → _heal_via_llm）/ D2 沉淀回写已上移 SelfHealMixin
+    # （apps/ui_automation/self_heal.py），本类通过继承获得同名方法。
 
     def get_self_heal_stats(self):
         """D3 观测：返回本次执行的自愈触发/成功统计。"""
         _count = getattr(self, '_self_heal_count', 0)
         _attempts = getattr(self, '_self_heal_attempts', 0)
+        _successes = getattr(self, '_self_heal_successes', _count)
         return {
             'enabled': bool(getattr(self, 'enable_self_heal', False)),
             'attempts': _attempts,
-            'successes': _count,
-            'success_rate': round(_count / _attempts * 100, 1) if _attempts else 0.0,
+            'successes': _successes,
+            'success_rate': round(_successes / _attempts * 100, 1) if _attempts else 0.0,
         }
 
     def _make_locator_fn(self, by_type, by_value, action_type, element_name):
@@ -510,8 +445,10 @@ class SeleniumTestEngine:
             return wait.until(locator_fn), None
         except (NoSuchElementException, ElementNotInteractableException, TimeoutException):
             if self._can_self_heal():
-                healed = self._do_self_heal(element_name, action_type, backups, locator_strategy, locator_value,
-                                           element=step)
+                # 修复：原实现误传 element=step（step 不在本方法作用域，自愈触发即 NameError）。
+                # 本路径拿不到 Element 实例，element_ref 缺省 None → 跳过 D2 回写。
+                healed = self._heal_via_llm(self.driver, element_name, action_type, locator_strategy,
+                                            locator_value, backups)
                 if healed:
                     new_strategy, new_value = healed
                     new_by, new_val = self._get_locator(new_strategy, new_value)

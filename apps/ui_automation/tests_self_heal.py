@@ -290,6 +290,38 @@ class SelfHealEngineThrottleTests(SimpleTestCase):
         engine = SeleniumTestEngine(enable_self_heal=False, max_self_heal=3, heal_config=_cfg())
         self.assertFalse(engine._can_self_heal())
 
+    def test_heal_via_llm_success_counts_and_writes_back(self):
+        """D6-④ Mixin 统一包装：成功时 attempts/count/successes 计数并回写（D2）。"""
+
+        class _FakeEl:
+            def __init__(self):
+                self.id = 42
+                self.backup_locators = []
+                self.saved = False
+
+            def save(self, update_fields=None):
+                self.saved = True
+
+        el = _FakeEl()
+        engine = SeleniumTestEngine(enable_self_heal=True, max_self_heal=3, heal_config=_cfg())
+        with patch.object(self_heal, 'self_heal_locator', return_value=('css', '.new-btn')):
+            result = engine._heal_via_llm(object(), '登录按钮', 'click', 'css', '.old-btn', [], element_ref=el)
+        self.assertEqual(result, ('css', '.new-btn'))
+        self.assertEqual(engine._self_heal_attempts, 1)
+        self.assertEqual(engine._self_heal_count, 1)
+        self.assertEqual(engine._self_heal_successes, 1)
+        self.assertEqual(el.backup_locators, [{'strategy': 'css', 'value': '.new-btn'}])
+        self.assertTrue(el.saved)
+
+    def test_heal_via_llm_exception_returns_none(self):
+        """D6-④ Mixin 统一包装：self_heal_locator 抛异常时吞掉异常返回 None（不阻断执行）。"""
+        engine = SeleniumTestEngine(enable_self_heal=True, max_self_heal=3, heal_config=_cfg())
+        with patch.object(self_heal, 'self_heal_locator', side_effect=RuntimeError('boom')):
+            result = engine._heal_via_llm(object(), '登录按钮', 'click', 'css', '.x', [])
+        self.assertIsNone(result)
+        self.assertEqual(engine._self_heal_attempts, 1)
+        self.assertEqual(engine._self_heal_count, 0)
+
 
 # ---------------------------------------------------------------------------
 # 自愈 LLM 配置解析回退链：ui_self_heal -> browser_use_text

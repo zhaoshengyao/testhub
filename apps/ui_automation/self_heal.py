@@ -362,3 +362,105 @@ def self_heal_locator(page_or_driver, element_desc, action_type,
         logger.warning(f"⚠️ 自愈 LLM 返回了列表外编号 {idx}，放弃自愈")
         return None
     return _element_to_locator(target)
+
+
+# ---------------------------------------------------------------------------
+# D6-④ SelfHealMixin：TestExecutor / SeleniumTestEngine 共用的自愈公共能力
+# （原两处近似逐字重复的 _resolve_heal_config / _can_self_heal / 自愈包装 /
+#   _writeback_healed_locator 收敛于此，宿主类通过继承获得。）
+# ---------------------------------------------------------------------------
+HEAL_ROLE_FALLBACK = ['ui_self_heal', 'browser_use_text']
+
+
+class SelfHealMixin:
+    """UI 自愈公共能力：配置解析回退链 / 触发判定 / LLM 兜底包装 / D2 沉淀回写。
+
+    宿主类需在 __init__ 提供：
+    - enable_self_heal / max_self_heal / heal_config 属性；
+    - _self_heal_count / _self_heal_attempts 计数（_self_heal_successes 可选，
+      有则 D3 成功数独立累计，无则统计层回退用 count）。
+    """
+
+    def _resolve_heal_config(self):
+        """按需解析自愈 LLM 配置：优先用传入实例，否则按 HEAL_ROLE_FALLBACK 取激活配置。
+
+        回退链：ui_self_heal（可选专用）→ browser_use_text（自动跟随用户已有的
+        浏览器模型配置）。两者皆无则自愈关闭（None）。
+        """
+        if getattr(self, 'heal_config', None) is not None:
+            return self.heal_config
+        try:
+            from apps.requirement_analysis.models import AIModelConfig
+            cfg = None
+            for role in HEAL_ROLE_FALLBACK:
+                cfg = AIModelConfig.objects.filter(role=role, is_active=True).first()
+                if cfg:
+                    break
+            self.heal_config = cfg
+            return cfg
+        except Exception as e:
+            logger.warning(f"⚠️ 解析自愈 LLM 配置失败: {e}")
+            return None
+
+    def _can_self_heal(self):
+        """触发判定：总开关开启 且 LLM 配置可用 且 未达每用例上限。"""
+        if not getattr(self, 'enable_self_heal', False):
+            return False
+        cfg = getattr(self, 'heal_config', None)
+        if cfg is None:
+            cfg = self._resolve_heal_config()
+        return cfg is not None and getattr(self, '_self_heal_count', 0) < getattr(self, 'max_self_heal', 3)
+
+    def _register_heal_attempt(self):
+        """D3 观测：自愈触发（含失败）计数。"""
+        self._self_heal_attempts = getattr(self, '_self_heal_attempts', 0) + 1
+
+    def _register_heal_success(self):
+        """D3 观测：自愈成功计数（宿主无 _self_heal_successes 时只累计 count）。"""
+        self._self_heal_count = getattr(self, '_self_heal_count', 0) + 1
+        if hasattr(self, '_self_heal_successes'):
+            self._self_heal_successes = getattr(self, '_self_heal_successes', 0) + 1
+
+    def _heal_via_llm(self, runtime, element_name, action_type, locator_strategy, locator_value,
+                      backups, element_ref=None):
+        """统一自愈包装：计数 → self_heal_locator → 成功则日志 + D2 回写。
+
+        runtime: Selenium WebDriver 或 Playwright Page；element_ref: Element 实例
+        或其 id（None 则跳过回写）。返回 (new_strategy, new_value) 或 None。
+        """
+        self._register_heal_attempt()
+        original = [{'strategy': locator_strategy, 'value': locator_value}] + list(backups or [])
+        try:
+            result = self_heal_locator(runtime, element_name, action_type, original, self.heal_config)
+        except Exception as e:
+            logger.warning(f"⚠️ 自愈异常: {e}")
+            return None
+        if result:
+            self._register_heal_success()
+            logger.info(f"✅ 自愈定位成功：{locator_strategy}={locator_value} → {result[0]}={result[1]}")
+            self._writeback_healed_locator(element_ref, result)
+        return result
+
+    def _writeback_healed_locator(self, element_or_id, healed):
+        """D2 沉淀：自愈成功后把新定位器回写 Element.backup_locators（减少后续 LLM 调用）。
+
+        element_or_id 接受 Element 实例或其 id；去重后追加；任何异常只告警不阻断执行。
+        """
+        try:
+            el = element_or_id
+            if el is None:
+                return
+            if not hasattr(el, 'backup_locators'):
+                from apps.ui_automation.models import Element
+                el = Element.objects.get(id=el)
+            backups = list(el.backup_locators or [])
+            new = {'strategy': healed[0], 'value': healed[1]}
+            if any(b.get('strategy') == new['strategy'] and b.get('value') == new['value']
+                   for b in backups):
+                return
+            backups.append(new)
+            el.backup_locators = backups
+            el.save(update_fields=['backup_locators'])
+            logger.info(f"📝 自愈定位已沉淀回 Element#{getattr(el, 'id', '?')} 的 backup_locators")
+        except Exception as e:
+            logger.warning(f"⚠️ 自愈定位回写 backup_locators 失败(不影响执行): {e}")

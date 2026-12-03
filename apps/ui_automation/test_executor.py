@@ -42,10 +42,10 @@ from .step_executor_utils import (
 
 
 # 自愈定位使用的 AIModelConfig 角色（与 requirement_analysis 的 AIModelConfig.role 对齐）
-# 自愈 LLM 配置解析回退链：优先专用 ui_self_heal 角色；
-# 若不存在则自动跟随 browser_use_text（UI/浏览器场景模型），免去单独维护。
-# 这样用户更换 LLM 只需改一处（browser_use_text），自愈自动跟随。
-_SELF_HEAL_ROLE_FALLBACK = ['ui_self_heal', 'browser_use_text']
+# D6-④：回退链常量与自愈公共能力已统一收敛到 self_heal 模块（SelfHealMixin），
+# 此处保留别名导出，兼容既有测试的 from-import。
+from .self_heal import HEAL_ROLE_FALLBACK as _SELF_HEAL_ROLE_FALLBACK
+from .self_heal import SelfHealMixin
 
 # Playwright 抛出的超时异常类型（非内置 TimeoutError，需单独导入）
 try:
@@ -54,7 +54,7 @@ except Exception:  # pragma: no cover - Playwright 未安装时降级
     _PWTimeoutError = Exception
 
 
-class TestExecutor:
+class TestExecutor(SelfHealMixin):
     """测试执行器基类"""
 
     def __init__(self, test_suite, engine='playwright', browser='chrome', headless=False,
@@ -719,34 +719,8 @@ class TestExecutor:
         return choose_locator(strategy, value, backups, count_fn)
 
     # ----- 动态自愈定位（P0）-----
-    def _resolve_heal_config(self):
-        """解析自愈 LLM 配置：优先用传入实例，否则按回退链取激活配置。
-
-        回退链见 _SELF_HEAL_ROLE_FALLBACK：ui_self_heal（可选专用）→ browser_use_text
-        （自动跟随用户已有的浏览器模型配置）。两者皆无则自愈关闭（None）。
-        """
-        if getattr(self, 'heal_config', None) is not None:
-            return self.heal_config
-        try:
-            from apps.requirement_analysis.models import AIModelConfig
-            cfg = None
-            for role in _SELF_HEAL_ROLE_FALLBACK:
-                cfg = AIModelConfig.objects.filter(role=role, is_active=True).first()
-                if cfg:
-                    break
-            self.heal_config = cfg
-            return cfg
-        except Exception as e:
-            logger.warning(f"⚠️ 解析自愈 LLM 配置失败: {e}")
-            return None
-
-    def _can_self_heal(self):
-        if not getattr(self, 'enable_self_heal', False):
-            return False
-        cfg = getattr(self, 'heal_config', None)
-        if cfg is None:
-            cfg = self._resolve_heal_config()
-        return cfg is not None and getattr(self, '_self_heal_count', 0) < getattr(self, 'max_self_heal', 3)
+    # D6-④：_resolve_heal_config / _can_self_heal / 自愈包装 / D2 回写已上移
+    # SelfHealMixin（apps/ui_automation/self_heal.py），本类通过继承获得同名方法。
 
     def _by_for_strategy(self, strategy):
         mapping = {
@@ -772,64 +746,6 @@ class TestExecutor:
         if s == 'text':
             return f'text={value} >> nth=0'
         return value
-
-    def _self_heal_selenium(self, driver, element_name, action_type, locator_strategy, locator_value, backups,
-                             element_id=None):
-        """Selenium 自愈：返回 (new_strategy, new_value) 或 None；成功则计数（D3）并沉淀回写（D2）。"""
-        self._self_heal_attempts = getattr(self, '_self_heal_attempts', 0) + 1
-        from apps.ui_automation.self_heal import self_heal_locator
-        original = [{'strategy': locator_strategy, 'value': locator_value}] + list(backups or [])
-        try:
-            result = self_heal_locator(driver, element_name, action_type, original, self.heal_config)
-        except Exception as e:
-            logger.warning(f"⚠️ 自愈异常: {e}")
-            return None
-        if result:
-            self._self_heal_count = getattr(self, '_self_heal_count', 0) + 1
-            self._self_heal_successes = getattr(self, '_self_heal_successes', 0) + 1
-            logger.info(f"✅ 自愈定位成功：{locator_strategy}={locator_value} → {result[0]}={result[1]}")
-            self._writeback_healed_locator(element_id, result)
-        return result
-
-    def _self_heal_playwright(self, page, element_name, action_type, locator_strategy, locator_value, backups,
-                             element_id=None):
-        """Playwright 自愈：返回 (new_strategy, new_value) 或 None；成功则计数（D3）并沉淀回写（D2）。"""
-        self._self_heal_attempts = getattr(self, '_self_heal_attempts', 0) + 1
-        from apps.ui_automation.self_heal import self_heal_locator
-        original = [{'strategy': locator_strategy, 'value': locator_value}] + list(backups or [])
-        try:
-            result = self_heal_locator(page, element_name, action_type, original, self.heal_config)
-        except Exception as e:
-            logger.warning(f"⚠️ 自愈异常: {e}")
-            return None
-        if result:
-            self._self_heal_count = getattr(self, '_self_heal_count', 0) + 1
-            self._self_heal_successes = getattr(self, '_self_heal_successes', 0) + 1
-            logger.info(f"✅ 自愈定位成功：{locator_strategy}={locator_value} → {result[0]}={result[1]}")
-            self._writeback_healed_locator(element_id, result)
-        return result
-
-    def _writeback_healed_locator(self, element_id, healed):
-        """自愈成功后把新定位器沉淀回 Element.backup_locators（D2 沉淀，减少后续 LLM 调用）。
-
-        去重；用 try/except 包裹，任何异常只告警不阻断执行。
-        """
-        try:
-            if not element_id:
-                return
-            from apps.ui_automation.models import Element
-            el = Element.objects.get(id=element_id)
-            backups = list(el.backup_locators or [])
-            new = {'strategy': healed[0], 'value': healed[1]}
-            if any(b.get('strategy') == new['strategy'] and b.get('value') == new['value']
-                   for b in backups):
-                return
-            backups.append(new)
-            el.backup_locators = backups
-            el.save(update_fields=['backup_locators'])
-            logger.info(f"📝 自愈定位已沉淀回 Element#{element_id} 的 backup_locators")
-        except Exception as e:
-            logger.warning(f"⚠️ 自愈定位回写 backup_locators 失败(不影响执行): {e}")
 
     @staticmethod
     def _is_locator_error(exc):
@@ -1117,9 +1033,9 @@ class TestExecutor:
                                 self.current_page.click(selector, timeout=extended_timeout)
                             except Exception as e:
                                 if self._can_self_heal() and self._is_locator_error(e):
-                                    healed = self._self_heal_playwright(
+                                    healed = self._heal_via_llm(
                                         self.current_page, element_name, 'click', locator_strategy, locator_value, backups,
-                                        element_id=step_data.get('id'))
+                                        element_ref=step_data.get('id'))
                                     if healed:
                                         locator_strategy, locator_value = healed
                                         selector = self._pw_selector_for(locator_strategy, locator_value)
@@ -1146,9 +1062,9 @@ class TestExecutor:
                         self.current_page.fill(selector, resolved_value, timeout=fill_timeout)
                     except Exception as e:
                         if self._can_self_heal() and self._is_locator_error(e):
-                            healed = self._self_heal_playwright(
+                            healed = self._heal_via_llm(
                                 self.current_page, element_name, 'input', locator_strategy, locator_value, backups,
-                                element_id=step_data.get('id'))
+                                element_ref=step_data.get('id'))
                             if healed:
                                 locator_strategy, locator_value = healed
                                 selector = self._pw_selector_for(locator_strategy, locator_value)
@@ -2360,9 +2276,9 @@ class TestExecutor:
                                 element_obj = wait.until(EC.element_to_be_clickable((by, locator_value)))
                         except (TimeoutException, ElementNotInteractableException):
                             if self._can_self_heal():
-                                healed = self._self_heal_selenium(
+                                healed = self._heal_via_llm(
                                     driver, element_name, 'click', locator_strategy, locator_value, backups,
-                                    element_id=step_data.get('id'))
+                                    element_ref=step_data.get('id'))
                                 if healed:
                                     locator_strategy, locator_value = healed
                                     by = self._by_for_strategy(locator_strategy)
@@ -2380,9 +2296,9 @@ class TestExecutor:
                             element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
                         except TimeoutException:
                             if self._can_self_heal():
-                                healed = self._self_heal_selenium(
+                                healed = self._heal_via_llm(
                                     driver, element_name, 'input', locator_strategy, locator_value, backups,
-                                    element_id=step_data.get('id'))
+                                    element_ref=step_data.get('id'))
                                 if healed:
                                     locator_strategy, locator_value = healed
                                     by = self._by_for_strategy(locator_strategy)
@@ -2474,7 +2390,7 @@ class TestExecutor:
                         element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
                     except TimeoutException:
                         if self._can_self_heal():
-                            healed = self._self_heal_selenium(
+                            healed = self._heal_via_llm(
                                 driver, element_name, 'input', locator_strategy, locator_value, backups)
                             if healed:
                                 locator_strategy, locator_value = healed
