@@ -313,6 +313,26 @@ class AcceptanceMetricsCommandTests(TestCase):
         self.assertIn('业务模型：实体 1  规则 3  状态机 1', text)
         self.assertIn('[6] 用例总数：3（首批 2 + 第二批 1；business_deep 标签 2，NAV_ 前缀 1）', text)
 
+    def test_nav_jump_titles_filtered_from_entity_cases(self):
+        """批次6 口径优化：「跳转至/跳转到」标题是页面间导航，不计入业务实体用例。"""
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        c_nav = self._mk_case('验证从项目列表点击台账链接跳转至 /finance/ledger', ['business_deep'])
+        c_biz = self._mk_case('报销台账金额计算校验', ['business_deep'])
+        self.run.artifacts.update({'testcase_ids': [c_nav.id, c_biz.id]})
+        self.run.save()
+
+        out = StringIO()
+        call_command('pipeline_acceptance_metrics', '--run', str(self.run.id), stdout=out)
+        text = out.getvalue()
+
+        self.assertIn('[4] 业务实体用例：1', text)
+        self.assertIn('报销台账金额计算校验', text)
+        self.assertNotIn('跳转至 /finance/ledger', text)
+        self.assertIn('本次过滤跳转类 1 条', text)
+
     def test_json_export_and_legacy_source(self):
         import json
         import os

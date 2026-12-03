@@ -102,15 +102,32 @@ def _state_transition_coverage(model: dict, cases) -> dict:
     return {'total': total, 'covered': covered, 'detail': detail}
 
 
+# 跳转类标题标记：标题含「跳转至/跳转到」的用例是页面间导航（如「验证从A点击B跳转至C」），
+# 不属于真实业务操作，不计入「业务实体用例」（批次6 口径优化，验收报告 §五-2）
+NAV_JUMP_MARKERS = ('跳转至', '跳转到')
+
+
+def _keyword_list(keywords) -> list:
+    return [k.strip() for k in keywords.split(',') if k.strip()]
+
+
+def _case_blob(case) -> str:
+    return str(getattr(case, 'title', '') or '') + ' ' + str(getattr(case, 'description', '') or '')
+
+
+def _is_nav_jump_title(case) -> bool:
+    title = str(getattr(case, 'title', '') or '')
+    return not title.upper().startswith('NAV_') and any(m in title for m in NAV_JUMP_MARKERS)
+
+
 def _business_entity_cases(cases, keywords) -> list:
-    kw = [k.strip() for k in keywords.split(',') if k.strip()]
+    kw = _keyword_list(keywords)
     hits = []
     for case in cases:
         title = str(getattr(case, 'title', '') or '')
-        if title.upper().startswith('NAV_'):
+        if title.upper().startswith('NAV_') or any(m in title for m in NAV_JUMP_MARKERS):
             continue
-        blob = title + ' ' + str(getattr(case, 'description', '') or '')
-        if any(k in blob for k in kw):
+        if any(k in _case_blob(case) for k in kw):
             hits.append(case)
     return hits
 
@@ -182,6 +199,11 @@ class Command(BaseCommand):
         state_cov = _state_transition_coverage(model, cases)
         cross_page = [c for c in cases if 'cross_page_candidate' in _tags(c)]
         entity_hits = _business_entity_cases(cases, keywords)
+        # 口径透明：统计「若不过滤会被计入」的跳转类用例（标题含跳转标记且命中关键词）
+        kw_list = _keyword_list(keywords)
+        nav_jump_hits = [c for c in cases
+                         if _is_nav_jump_title(c)
+                         and any(k in _case_blob(c) for k in kw_list)]
 
         # 评审：只有状态，没有数值分
         review_id = artifacts.get('review_id')
@@ -224,6 +246,8 @@ class Command(BaseCommand):
             'cross_page_cases': len(cross_page),
             'business_entity_cases': len(entity_hits),
             'business_entity_titles': [c.title for c in entity_hits[:20]],
+            'nav_jump_filtered': len(nav_jump_hits),
+            'nav_jump_filtered_titles': [c.title for c in nav_jump_hits[:10]],
             'review': review_info,
             'case_counts': {
                 'testcase_ids': len(testcase_ids),
@@ -266,6 +290,7 @@ class Command(BaseCommand):
                 w(f"      {'✓' if d['covered'] else '✗'} {d['entity']}: {d['from']} → {d['to']}")
             w(f"[3] 跨页业务流用例（cross_page_candidate）：{run['cross_page_cases']}（P1 未实施，仅记录）")
             w(f"[4] 业务实体用例：{run['business_entity_cases']}")
+            w(f"    （口径：排除 NAV_ 前缀与「跳转至/跳转到」标题，本次过滤跳转类 {run['nav_jump_filtered']} 条）")
             for t in run['business_entity_titles']:
                 w(f"      · {t}")
             rv = run['review']
