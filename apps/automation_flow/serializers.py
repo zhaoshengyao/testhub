@@ -41,3 +41,5 @@ class AutomationFlowCreateSerializer(serializers.Serializer):
         child=serializers.DictField(), allow_empty=True, required=False, default=list)
     api_environment_id = serializers.IntegerField(required=False, allow_null=True, default=None)
     source_run_id = serializers.IntegerField(required=False, allow_null=True, default=None)
+    # 项目未配置 UI 基础 URL 时的补填值（仅空项目会回写，不覆盖既有配置）
+    ui_base_url = serializers.CharField(required=False, allow_blank=True, default='', trim_whitespace=True)

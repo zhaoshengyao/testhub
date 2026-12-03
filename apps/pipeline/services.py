@@ -1469,6 +1469,27 @@ def _generate_ui_cases_for_page(snap, project, user, writer_model, usage_holder=
     return ui_ids, element_ids
 
 
+def _maybe_backfill_ui_base_url(run) -> bool:
+    """页面识别流水线自动回填项目 UI 基础 URL（仅项目未配置时）。
+
+    用户路径：ai_recognition 模式下 target_url 就是浏览器实际访问的目标站点；
+    若 project.ui_base_url 为空，用例生成后启动「自动化编排」会被
+    create_flow 的环境校验拦下且无处可配（配置死路）。这里在流水线
+    启动时回填（不覆盖用户已配置的值），非法协议不回填。
+    Returns: 是否发生回填
+    """
+    target = ((run.input_config or {}).get('target_url') or '').strip()
+    if not target or not target.startswith(('http://', 'https://')):
+        return False
+    project = run.project
+    if (project.ui_base_url or '').strip():
+        return False
+    project.ui_base_url = target
+    project.save(update_fields=['ui_base_url'])
+    append_stage_log(run, f'已自动回填项目 UI 基础 URL：{target}', 'success')
+    return True
+
+
 def run_phase1(pipeline_run_id, api_credentials=None):
     """主流程：需求分析 → 写用例 → 浏览器探索 → 接口分析 → 自动评审。
 
@@ -1511,6 +1532,11 @@ def run_phase1(pipeline_run_id, api_credentials=None):
     if run.status == 'failed' and run.artifacts.get('testcase_ids'):
         logger.warning(f'Pipeline {run.id} 已存在产物，跳过重复执行')
         return run
+
+    # 页面识别流水线：项目还没配 UI 基础 URL 时，用输入的 target_url 回填，
+    # 避免用例生成后「启动自动化编排」被环境校验卡死（配置死路）
+    if run.source == 'ai_recognition':
+        _maybe_backfill_ui_base_url(run)
 
     # 执行期后台心跳（见 _beat_loop docstring）：Stage1 浏览器探索 + writer 生成
     # 可达 40 分钟以上且全程无阶段边界，缺心跳会被 mark_zombie_runs 误杀。

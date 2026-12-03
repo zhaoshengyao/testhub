@@ -1013,3 +1013,54 @@ class PipelineHeartbeatTests(TestCase):
         run = self._make_run(status='analyzing')
         run.pk = '00000000-0000-0000-0000-000000000000'
         self.assertFalse(_heartbeat_tick(run))
+
+
+# ──────────────────────────────────────────────
+# 页面识别流水线自动回填项目 UI 基础 URL
+# ──────────────────────────────────────────────
+
+class PipelineUiBaseUrlBackfillTests(TestCase):
+    """_maybe_backfill_ui_base_url：修复「编排启动配置死路」。
+
+    ai_recognition 模式的 target_url 就是浏览器实际访问的目标站点；
+    项目 ui_base_url 为空时启动编排会被环境校验拦下，且项目详情的
+    环境管理历史上一度无法添加环境。回填发生在流水线启动时。
+    """
+
+    def setUp(self):
+        from apps.projects.models import Project
+        self.user = User.objects.create_user(username='pl_bf', password='x')
+        self.project = Project.objects.create(name='回填项目', owner=self.user)
+
+    def _make_run(self, target_url='http://fin.example/'):
+        from apps.pipeline.models import PipelineRun
+        return PipelineRun.objects.create(
+            name='回填运行', project=self.project, created_by=self.user,
+            source='ai_recognition',
+            input_config={'source': 'ai_recognition', 'target_url': target_url},
+            status='analyzing',
+        )
+
+    def test_backfills_empty_project(self):
+        from apps.pipeline.services import _maybe_backfill_ui_base_url
+        run = self._make_run()
+        self.assertTrue(_maybe_backfill_ui_base_url(run))
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.ui_base_url, 'http://fin.example/')
+
+    def test_does_not_override_existing(self):
+        """用户已配置的 ui_base_url 不得被覆盖。"""
+        from apps.pipeline.services import _maybe_backfill_ui_base_url
+        self.project.ui_base_url = 'http://already.example/'
+        self.project.save()
+        run = self._make_run()
+        self.assertFalse(_maybe_backfill_ui_base_url(run))
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.ui_base_url, 'http://already.example/')
+
+    def test_rejects_non_http_target(self):
+        from apps.pipeline.services import _maybe_backfill_ui_base_url
+        run = self._make_run(target_url='javascript:alert(1)')
+        self.assertFalse(_maybe_backfill_ui_base_url(run))
+        self.project.refresh_from_db()
+        self.assertFalse(self.project.ui_base_url)

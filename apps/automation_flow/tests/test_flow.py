@@ -119,6 +119,27 @@ class CreateFlowTests(TestCase):
             create_flow(user=self.user, project_id=self.project.id, case_ids=[case.id])
         self.assertIn('ui_base_url', str(ctx.exception))
 
+    def test_ui_base_url_override_fills_empty_project(self):
+        """对话框补填：空项目用 override 启动并回写项目（下次无需再填）。"""
+        _mk_element(self.project, '登录按钮@/login')
+        case = _mk_core_case(self.project)
+        flow = create_flow(
+            user=self.user, project_id=self.project.id, case_ids=[case.id],
+            ui_base_url='http://override.example/')
+        self.assertEqual(flow.ui_base_url, 'http://override.example/')
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.ui_base_url, 'http://override.example/')
+        self.assertEqual(flow.allocation[str(case.id)], 'ui')
+
+    def test_ui_base_url_override_rejects_non_http(self):
+        """补填值非 http(s) 协议 → 拒绝启动。"""
+        case = _mk_core_case(self.project)
+        with self.assertRaises(ValueError) as ctx:
+            create_flow(
+                user=self.user, project_id=self.project.id, case_ids=[case.id],
+                ui_base_url='ftp://nope.example/')
+        self.assertIn('http', str(ctx.exception))
+
     def test_reject_no_element_assets(self):
         self.project.ui_base_url = 'http://127.0.0.1:8000'
         self.project.save()

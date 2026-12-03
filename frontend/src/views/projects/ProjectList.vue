@@ -131,7 +131,7 @@
             <el-option label="WebSocket" value="WEBSOCKET" />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="form.category === 'ui'" :label="$t('project.uiBaseUrl')" prop="ui_base_url">
+        <el-form-item :label="$t('project.uiBaseUrl')" prop="ui_base_url">
           <el-input v-model="form.ui_base_url" placeholder="https://..." />
         </el-form-item>
         <template v-if="form.category === 'mock'">
@@ -300,7 +300,8 @@ const buildPayload = () => {
     category: form.category
   }
   if (form.category === 'api') payload.project_type = form.project_type || ''
-  if (form.category === 'ui') payload.ui_base_url = form.ui_base_url || ''
+  // UI 基础 URL 不再限定 ui 类目：任何项目都可能跑 UI 编排，编辑时不丢已配置值
+  payload.ui_base_url = form.ui_base_url || ''
   if (form.category === 'mock') {
     payload.mock_base_url = form.mock_base_url || ''
     payload.cors_enabled = form.cors_enabled

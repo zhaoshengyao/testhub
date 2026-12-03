@@ -67,12 +67,14 @@
       
       <div class="table-container">
         <el-table 
+          ref="testCaseTableRef"
           :data="testcases" 
           v-loading="loading" 
           style="width: 100%"
           height="100%"
+          row-key="id"
           @selection-change="handleSelectionChange">
-          <el-table-column type="selection" width="55" />
+          <el-table-column type="selection" width="55" :reserve-selection="true" />
           <el-table-column type="index" :label="$t('testcase.serialNumber')" width="80" :index="getSerialNumber" />
           <el-table-column prop="title" :label="$t('testcase.caseTitle')" min-width="250">
             <template #default="{ row }">
@@ -281,7 +283,12 @@
       </template>
     </el-dialog>
 
-    <FlowStartDialog v-model="flowDialogVisible" :cases="selectedTestCases" />
+    <FlowStartDialog
+      v-model="flowDialogVisible"
+      :cases="selectedTestCases"
+      :project-id="projectFilter"
+      @started="clearSelection"
+    />
   </div>
 </template>
 
@@ -311,6 +318,13 @@ const projectFilter = ref('')
 const priorityFilter = ref('')
 const selectedTestCases = ref([])
 const flowDialogVisible = ref(false)
+const testCaseTableRef = ref(null)
+
+// 跨页选择后，删除/编排启动成功时需显式清空表格内部保留的选中态
+const clearSelection = () => {
+  testCaseTableRef.value?.clearSelection?.()
+  selectedTestCases.value = []
+}
 const isDeleting = ref(false)
 
 // ==================== 导入相关状态 ====================
@@ -567,8 +581,8 @@ const batchDeleteTestCases = async () => {
       ElMessage.error(t('testcase.batchDeleteFailed'))
     }
 
-    // 清空选择并重新加载列表
-    selectedTestCases.value = []
+    // 清空选择并重新加载列表（reserve-selection 模式下需同时清表格内部保留态）
+    clearSelection()
     fetchTestCases()
 
   } catch (error) {

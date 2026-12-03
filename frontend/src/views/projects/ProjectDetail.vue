@@ -62,6 +62,49 @@
           </div>
         </el-tab-pane>
       </el-tabs>
+
+    <!-- 添加环境弹窗（修复：按钮此前无对应弹窗，点击无响应） -->
+    <el-dialog v-model="showAddEnvDialog" :title="$t('project.addEnvironment')" width="480px">
+      <el-form :model="envForm" label-width="110px">
+        <el-form-item :label="$t('project.environmentName')" required>
+          <el-input v-model="envForm.name" />
+        </el-form-item>
+        <el-form-item :label="$t('project.baseUrl')" required>
+          <el-input v-model="envForm.base_url" placeholder="https://..." />
+        </el-form-item>
+        <el-form-item :label="$t('project.description')">
+          <el-input v-model="envForm.description" type="textarea" :rows="2" />
+        </el-form-item>
+        <el-form-item :label="$t('project.defaultEnvironment')">
+          <el-switch v-model="envForm.is_default" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="showAddEnvDialog = false">{{ $t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="envSubmitting" @click="submitEnvironment">{{ $t('common.confirm') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 添加成员弹窗（同样修复死按钮；用户 ID 可在用户管理页查看） -->
+    <el-dialog v-model="showAddMemberDialog" :title="$t('project.addMember')" width="480px">
+      <el-form :model="memberForm" label-width="110px">
+        <el-form-item :label="$t('project.userId')" required>
+          <el-input-number v-model="memberForm.user_id" :min="1" style="width: 100%" />
+        </el-form-item>
+        <el-form-item :label="$t('project.role')">
+          <el-select v-model="memberForm.role" style="width: 100%">
+            <el-option label="admin" value="admin" />
+            <el-option label="developer" value="developer" />
+            <el-option label="tester" value="tester" />
+            <el-option label="viewer" value="viewer" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="showAddMemberDialog = false">{{ $t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="memberSubmitting" @click="submitMember">{{ $t('common.confirm') }}</el-button>
+      </template>
+    </el-dialog>
     </div>
   </div>
 </template>
@@ -121,6 +164,60 @@ const removeMember = async (member) => {
     fetchProject()
   } catch (error) {
     ElMessage.error(t('project.memberDeleteFailed'))
+  }
+}
+
+// ── 添加环境（修复：按钮此前无对应弹窗，点击无响应）──
+const envSubmitting = ref(false)
+const envForm = ref({ name: '', base_url: '', description: '', is_default: false })
+
+const submitEnvironment = async () => {
+  if (!envForm.value.name || !envForm.value.base_url) {
+    ElMessage.warning(t('project.envNameAndUrlRequired'))
+    return
+  }
+  envSubmitting.value = true
+  try {
+    await api.post(`/projects/${route.params.id}/environments/`, {
+      name: envForm.value.name,
+      base_url: envForm.value.base_url,
+      description: envForm.value.description,
+      is_default: envForm.value.is_default,
+    })
+    ElMessage.success(t('project.environmentAddSuccess'))
+    showAddEnvDialog.value = false
+    envForm.value = { name: '', base_url: '', description: '', is_default: false }
+    fetchProject()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.error || error?.response?.data?.detail || t('project.environmentAddFailed'))
+  } finally {
+    envSubmitting.value = false
+  }
+}
+
+// ── 添加成员（同样修复死按钮）──
+const memberSubmitting = ref(false)
+const memberForm = ref({ user_id: null, role: 'tester' })
+
+const submitMember = async () => {
+  if (!memberForm.value.user_id) {
+    ElMessage.warning(t('project.userIdRequired'))
+    return
+  }
+  memberSubmitting.value = true
+  try {
+    await api.post(`/projects/${route.params.id}/members/add/`, {
+      user_id: memberForm.value.user_id,
+      role: memberForm.value.role,
+    })
+    ElMessage.success(t('project.memberAddSuccess'))
+    showAddMemberDialog.value = false
+    memberForm.value = { user_id: null, role: 'tester' }
+    fetchProject()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.error || error?.response?.data?.detail || t('project.memberAddFailed'))
+  } finally {
+    memberSubmitting.value = false
   }
 }
 

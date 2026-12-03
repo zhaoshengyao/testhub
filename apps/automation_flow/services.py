@@ -102,7 +102,7 @@ VALIDATE_ENV = True  # 触发时强校验环境（方案 3.4）
 
 
 def create_flow(*, user, project_id, case_ids, case_allocations=None,
-                api_environment_id=None, source_run_id=None):
+                api_environment_id=None, source_run_id=None, ui_base_url=''):
     """创建编排（含服务端环境校验，方案 v3 3.4）。
 
     Returns: AutomationFlowRun
@@ -148,12 +148,21 @@ def create_flow(*, user, project_id, case_ids, case_allocations=None,
     has_ui = any(v == 'ui' for v in allocations.values())
     has_api = any(v == 'api' for v in allocations.values())
 
-    # UI 环境校验：project.ui_base_url 必填（dev 库实测为空，此校验必要）
-    ui_base_url = ''
+    # UI 环境校验：project.ui_base_url 必填；允许请求显式补填（对话框手填，
+    # 仅空项目时回写项目，下次无需再填；不覆盖既有配置）
+    override = (ui_base_url or '').strip()
     if has_ui:
-        ui_base_url = (project.ui_base_url or '').strip()
+        if override:
+            if not override.startswith(('http://', 'https://')):
+                raise ValueError('UI 基础 URL 必须以 http:// 或 https:// 开头')
+            ui_base_url = override
+            if not (project.ui_base_url or '').strip():
+                project.ui_base_url = override
+                project.save(update_fields=['ui_base_url'])
+        else:
+            ui_base_url = (project.ui_base_url or '').strip()
         if not ui_base_url:
-            raise ValueError('项目未配置 UI 基础 URL（ui_base_url），请先到项目设置补齐后再启动 UI 自动化编排')
+            raise ValueError('项目未配置 UI 基础 URL（ui_base_url），请在启动对话框中补填，或到项目设置补齐后再启动 UI 自动化编排')
         if VALIDATE_ENV:
             element_count = Element.objects.filter(project=project).count()
             if element_count == 0:

@@ -27,10 +27,13 @@
     <div class="section-label mt12">{{ $t('automationFlow.envSection') }}</div>
     <el-descriptions :column="2" border size="small">
       <el-descriptions-item :label="$t('automationFlow.uiBaseUrl')" :span="2">
-        <template v-if="uiBaseUrl">
-          {{ uiBaseUrl }}
-        </template>
-        <el-text v-else type="danger" size="small">{{ $t('automationFlow.uiBaseUrlMissing') }}</el-text>
+        <el-input
+          v-model="uiBaseUrl"
+          size="small"
+          clearable
+          :placeholder="$t('automationFlow.uiBaseUrlPlaceholder')"
+        />
+        <div class="hint-text">{{ $t('automationFlow.uiBaseUrlHint') }}</div>
       </el-descriptions-item>
       <el-descriptions-item :label="$t('automationFlow.sourceRun')" :span="2">
         <el-select
@@ -72,6 +75,8 @@ import { createFlow } from '@/api/automationFlow'
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   cases: { type: Array, default: () => [] },
+  // 列表页显式传入的项目筛选（比路由 query 可靠，避免误取项目列表第一个）
+  projectId: { type: [Number, String], default: null },
 })
 const emit = defineEmits(['update:modelValue', 'started'])
 
@@ -111,7 +116,8 @@ watch(visible, async (v) => {
   sourceRunId.value = null
 
   // 项目环境信息：用列表页的项目筛选（或路由 query），取该项目 ui_base_url
-  const pid = Number(route.query.project) || null
+  // 项目优先级：列表页显式传入（项目筛选）> 路由 query > 单项目回退
+  const pid = props.projectId ? Number(props.projectId) : (Number(route.query.project) || null)
   try {
     const res = await api.get('/projects/', { params: pid ? { page_size: 100 } : { page_size: 100 } })
     const list = res.data.results || res.data || []
@@ -156,6 +162,8 @@ async function submit() {
       case_ids: caseIds,
       case_allocations: rows.value.map(r => ({ case_id: r.id, target: r.target })),
       source_run_id: sourceRunId.value || null,
+      // 项目未配置时允许对话框补填；空项目会被服务端回写记住
+      ui_base_url: (uiBaseUrl.value || '').trim(),
     }
     const res = await createFlow(payload)
     ElMessage.success(t('automationFlow.started'))

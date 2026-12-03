@@ -56,6 +56,7 @@ class AutomationFlowViewSet(viewsets.ModelViewSet):
                 case_allocations=data.get('case_allocations'),
                 api_environment_id=data.get('api_environment_id'),
                 source_run_id=data.get('source_run_id'),
+                ui_base_url=data.get('ui_base_url') or '',
             )
             services.enqueue_flow(flow)
         except ValueError as exc:
