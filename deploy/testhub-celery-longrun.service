@@ -1,0 +1,19 @@
+# TestHub Celery longrun 队列 worker（性能/安全长任务，独立单并发）
+# 安装：
+#   sudo cp deploy/testhub-celery-longrun.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now testhub-celery-longrun
+[Unit]
+Description=TestHub Celery worker (longrun queue)
+After=network-online.target testhub.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/testhub
+EnvironmentFile=/opt/testhub/.env
+ExecStart=/opt/testhub/venv/bin/celery -A backend worker -l info --concurrency=1 -Q longrun -n longrun@prod
+Restart=always
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target

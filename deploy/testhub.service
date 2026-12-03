@@ -1,0 +1,24 @@
+# TestHub Daphne ASGI 服务（仅监听 127.0.0.1:8000，由 Nginx 对外暴露）
+# 安装：
+#   sudo cp deploy/testhub.service /etc/systemd/system/
+#   （若代码不在 /opt/testhub，先修改本文件里的路径；建议把 User= 改为专用部署用户）
+#   sudo systemctl daemon-reload && sudo systemctl enable --now testhub
+# 说明：EnvironmentFile 直接复用项目 .env（KEY=VALUE 格式与 systemd 兼容），
+#       等价于 Windows 上 start_all_windows.bat 里的一堆 set 注入。
+[Unit]
+Description=TestHub Daphne ASGI (127.0.0.1:8000)
+After=network-online.target
+# MySQL/Redis 与应用同机时可追加（服务名随发行版不同）：
+# After=network-online.target mysql.service redis-server.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/testhub
+EnvironmentFile=/opt/testhub/.env
+ExecStart=/opt/testhub/venv/bin/daphne -b 127.0.0.1 -p 8000 backend.asgi:application
+Restart=always
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target

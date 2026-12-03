@@ -1,0 +1,19 @@
+# TestHub 定时任务调度器（API 测试 + UI 自动化计划任务，每 60s 轮询）
+# 安装：
+#   sudo cp deploy/testhub-scheduler.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now testhub-scheduler
+[Unit]
+Description=TestHub scheduled task runner
+After=network-online.target testhub.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/testhub
+EnvironmentFile=/opt/testhub/.env
+ExecStart=/opt/testhub/venv/bin/python manage.py run_all_scheduled_tasks --interval 60
+Restart=always
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target
