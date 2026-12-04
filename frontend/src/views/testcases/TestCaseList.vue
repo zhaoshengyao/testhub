@@ -19,6 +19,15 @@
           <el-icon><Promotion /></el-icon>
           {{ $t('automationFlow.startTitle') }} ({{ selectedTestCases.length }})
         </el-button>
+        <el-button
+          v-if="total > 0"
+          type="success"
+          plain
+          :loading="selectAllLoading"
+          @click="selectAllFiltered">
+          <el-icon><Select /></el-icon>
+          {{ $t('testcase.selectAllFiltered') }} ({{ total }})
+        </el-button>
         <el-button type="success" @click="exportToExcel">
           <el-icon><Download /></el-icon>
           {{ $t('testcase.exportExcel') }}
@@ -298,7 +307,7 @@ import FlowStartDialog from '@/views/automation-flow/FlowStartDialog.vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Search, Download, Delete, Upload, Promotion } from '@element-plus/icons-vue'
+import { Plus, Search, Download, Delete, Upload, Promotion, Select } from '@element-plus/icons-vue'
 import api from '@/utils/api'
 import { importPreview, importBatch } from '@/api/testcases'
 import dayjs from 'dayjs'
@@ -324,6 +333,46 @@ const testCaseTableRef = ref(null)
 const clearSelection = () => {
   testCaseTableRef.value?.clearSelection?.()
   selectedTestCases.value = []
+}
+
+// ── 全选筛选结果：按当前筛选条件拉全量（跨页），逐行勾选 ──
+const selectAllLoading = ref(false)
+const selectAllFiltered = async () => {
+  if (selectAllLoading.value) return
+  selectAllLoading.value = true
+  try {
+    const collected = []
+    let page = 1
+    const PAGE = 100
+    while (true) {
+      const { data } = await api.get('/testcases/', {
+        params: {
+          page,
+          page_size: PAGE,
+          search: searchText.value,
+          project: projectFilter.value,
+          priority: priorityFilter.value,
+        },
+      })
+      const rows = data.results || []
+      collected.push(...rows)
+      const totalCount = data.count || 0
+      if (rows.length === 0 || collected.length >= totalCount) break
+      page += 1
+    }
+    const seen = new Set()
+    const table = testCaseTableRef.value
+    for (const row of collected) {
+      if (seen.has(row.id)) continue
+      seen.add(row.id)
+      table?.toggleRowSelection?.(row, true)
+    }
+    ElMessage.success(t('testcase.selectAllDone', { count: seen.size }))
+  } catch (e) {
+    ElMessage.error(t('testcase.fetchListFailed'))
+  } finally {
+    selectAllLoading.value = false
+  }
 }
 const isDeleting = ref(false)
 
@@ -484,11 +533,13 @@ const fetchTestCases = async () => {
 
 const handleSearch = () => {
   currentPage.value = 1
+  clearSelection()
   fetchTestCases()
 }
 
 const handleFilter = () => {
   currentPage.value = 1
+  clearSelection()
   fetchTestCases()
 }
 

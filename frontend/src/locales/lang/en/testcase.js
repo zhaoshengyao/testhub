@@ -9,6 +9,8 @@ export default {
     // Actions
     newCase: 'New Case',
     batchDelete: 'Batch Delete',
+    selectAllFiltered: 'Select All Filtered',
+    selectAllDone: 'Selected {count} cases',
     exportExcel: 'Export Excel',
     saveChanges: 'Save Changes',
     createCase: 'Create Case',

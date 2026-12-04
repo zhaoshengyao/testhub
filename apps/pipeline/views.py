@@ -37,9 +37,14 @@ class PipelineRunViewSet(viewsets.ModelViewSet):
         return PipelineRunSerializer
 
     def get_queryset(self):
-        return PipelineRun.objects.filter(
+        qs = PipelineRun.objects.filter(
             created_by=self.request.user
         ).select_related('created_by', 'project').order_by('-created_at')
+        # 编排启动对话框按项目筛选（URL 回退链需要该项目的历史 run）
+        project = self.request.query_params.get('project')
+        if project and str(project).isdigit():
+            qs = qs.filter(project_id=int(project))
+        return qs
 
     def update(self, request, *args, **kwargs):
         """编辑流水线配置（PUT）。仅终态可编辑：运行中改配置会让正在跑的

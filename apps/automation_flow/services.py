@@ -560,8 +560,10 @@ def _stage_allocating(flow):
     flow.allocation = flow.allocation or {}
     flow.save(update_fields=['artifacts'])
     _transition(flow, AutomationFlowRun.STATUS_GENERATING_UI, stage='generating_ui', progress=15)
-    _log(flow, f'分配完成：UI {len(ui_cases)} / 接口 {len(api_cases)} / 跳过 '
-               f'{len(case_map) - len(ui_cases) - len(api_cases)}')
+    # 跳过数 = case_map 里被处置为 skipped 的条数（case_map 只含 skipped 写入，
+    # 用总长减 UI/接口会得出负数，如全 UI 时 0-125=-125）
+    skipped_count = sum(1 for v in case_map.values() if isinstance(v, dict) and v.get('status') == 'skipped')
+    _log(flow, f'分配完成：UI {len(ui_cases)} / 接口 {len(api_cases)} / 跳过 {skipped_count}')
 
 
 def _stage_generating_ui(flow):
@@ -808,8 +810,18 @@ def _execute_ui_branch(flow):
     flow.artifacts = arts
     flow.save(update_fields=['artifacts'])
 
+    # 子进程事件 → WS 实时推送（逐用例进度 + 日志，前端编排详情页实时可见）
+    def _on_ui_event(evt):
+        etype = evt.get('type')
+        if etype == 'progress':
+            push_progress(MODULE, str(flow.id), evt.get('percent', 0),
+                          stage=evt.get('stage', ''), detail=evt.get('detail', ''))
+        elif etype == 'log':
+            _log(flow, evt.get('message', ''), level=evt.get('level', 'info'))
+
     runner = LongRunningTaskRunner(
-        runner_cmd, run_dir, cwd=str(BASE_DIR), timeout=3600, idle_timeout=600)
+        runner_cmd, run_dir, cwd=str(BASE_DIR), timeout=3600, idle_timeout=600,
+        on_event=_on_ui_event)
     runner.start()
     runner.wait()
 

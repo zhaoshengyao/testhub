@@ -9,6 +9,8 @@ export default {
     // Actions
     newCase: '新建用例',
     batchDelete: '批量删除',
+    selectAllFiltered: '全选筛选结果',
+    selectAllDone: '已全选 {count} 条用例',
     exportExcel: '导出Excel',
     saveChanges: '保存修改',
     createCase: '创建用例',

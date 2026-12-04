@@ -30,7 +30,10 @@
       <el-descriptions :column="3" border size="small">
         <el-descriptions-item :label="$t('automationFlow.projectName')">{{ flow.project_name }}</el-descriptions-item>
         <el-descriptions-item :label="$t('automationFlow.creator')">{{ flow.creator_name }}</el-descriptions-item>
-        <el-descriptions-item :label="$t('automationFlow.progress')">{{ flow.progress || 0 }}%</el-descriptions-item>
+        <el-descriptions-item :label="$t('automationFlow.progress')">
+          {{ flow.progress || 0 }}%
+          <span v-if="flow.progress_detail" class="progress-detail">{{ flow.progress_detail }}</span>
+        </el-descriptions-item>
         <el-descriptions-item :label="$t('automationFlow.uiBaseUrl')" :span="2">
           {{ flow.ui_base_url || '-' }}
         </el-descriptions-item>
@@ -201,6 +204,7 @@
     <!-- 阶段日志 -->
     <el-card shadow="never">
       <template #header>{{ $t('automationFlow.stageLogs') }}</template>
+      <div class="stage-log-scroll">
       <el-timeline>
         <el-timeline-item
           v-for="(log, i) in (flow.stage_logs || [])"
@@ -211,6 +215,7 @@
           {{ log.message }}
         </el-timeline-item>
       </el-timeline>
+      </div>
       <div v-if="!(flow.stage_logs || []).length" class="empty-text">-</div>
     </el-card>
   </div>
@@ -375,7 +380,14 @@ function handleWsEvent(evt) {
     })
     return
   }
-  if (type === 'status' || type === 'progress') scheduleRefresh(false)
+  if (type === 'progress') {
+    // 实时进度：直接更新本地 percent + detail（不必等节流拉详情）
+    if (typeof evt.percent === 'number') flow.value.progress = Math.round(evt.percent)
+    if (evt.detail) flow.value.progress_detail = evt.detail
+    scheduleRefresh(false)
+    return
+  }
+  if (type === 'status') scheduleRefresh(false)
   if (type === 'done') scheduleRefresh(true)
 }
 
@@ -454,6 +466,17 @@ onBeforeUnmount(() => {
 .binding-warn {
   color: #e6a23c;
   font-weight: 600;
+}
+
+.progress-detail {
+  margin-left: 8px;
+  color: #909399;
+  font-size: 12px;
+}
+
+.stage-log-scroll {
+  max-height: 420px;
+  overflow-y: auto;
 }
 
 .report-json {

@@ -58,12 +58,15 @@ class TestExecutor(SelfHealMixin):
     """测试执行器基类"""
 
     def __init__(self, test_suite, engine='playwright', browser='chrome', headless=False,
-                 executed_by=None, enable_self_heal=None, max_self_heal=None, heal_config=None):
+                 executed_by=None, enable_self_heal=None, max_self_heal=None, heal_config=None,
+                 progress_callback=None):
         self.test_suite = test_suite
         self.engine = engine
         self.browser = browser
         self.headless = headless
         self.executed_by = executed_by
+        # 实时进度回调：每条用例完成后调用 progress_callback(done, total, case_name, status)
+        self.progress_callback = progress_callback
         self.execution = None
         self.test_cases = []
         self.results = []
@@ -90,6 +93,15 @@ class TestExecutor(SelfHealMixin):
         # D3 观测：跨用例累计的自愈触发/成功计数（不随每用例重置）
         self._self_heal_attempts = 0
         self._self_heal_successes = 0
+
+    def _notify_case_progress(self, done, total, case_name, status):
+        """实时进度上报（安全包装：回调异常不影响执行）"""
+        if not self.progress_callback:
+            return
+        try:
+            self.progress_callback(done, total, case_name, status)
+        except Exception as e:
+            logger.warning(f"⚠ 进度回调异常: {e}")
 
     def create_execution_record(self):
         """创建测试执行记录"""
@@ -383,6 +395,8 @@ class TestExecutor(SelfHealMixin):
                                 'screenshots': []
                             })
                             failed += 1
+                            self._notify_case_progress(passed + failed + skipped, len(test_cases_data),
+                                                       case_data['name'], 'failed')
                             browser.close()
                             logger.info("✓ 浏览器已关闭")
                             continue
@@ -416,6 +430,8 @@ class TestExecutor(SelfHealMixin):
                         failed += 1
                     else:
                         skipped += 1
+                    self._notify_case_progress(passed + failed + skipped, len(test_cases_data),
+                                               case_data['name'], case_result['status'])
 
                 except Exception as e:
                     logger.info(f"✗ 用例执行出现异常: {str(e)}")
@@ -440,6 +456,8 @@ class TestExecutor(SelfHealMixin):
                                 case_execution.finished_at - case_execution.started_at).total_seconds()
                     case_execution.error_message = f"用例执行异常: {str(e)}"
                     case_execution.save()
+                    self._notify_case_progress(passed + failed + skipped, len(test_cases_data),
+                                               case_data['name'], 'failed')
 
                 finally:
                     # 确保每个用例执行后都关闭浏览器
@@ -492,7 +510,11 @@ class TestExecutor(SelfHealMixin):
                 # Debug: Log which page we're using
                 logger.info(f"📄 步骤 {step_data['step_number']} 执行完成")
                 logger.info(f"   使用的page URL: {self.current_page.url}")
-                logger.info(f"   使用的page 标题: {self.current_page.title()}")
+                # 页面正在导航时 title() 会抛 Execution context was destroyed，调试日志绝不能炸用例
+                try:
+                    logger.info(f"   使用的page 标题: {self.current_page.title()}")
+                except Exception as _page_state_err:
+                    logger.info(f"   页面状态读取失败（可能正在导航）: {_page_state_err}")
 
                 result['steps'].append(step_result)
 
@@ -795,6 +817,7 @@ class TestExecutor(SelfHealMixin):
         except Exception:
             pass
         return ''
+    def execute_step_playwright(self, step_data):
         """使用 Playwright 执行单个步骤（同步版本）
 
         Args:
@@ -1487,7 +1510,7 @@ class TestExecutor(SelfHealMixin):
             for step in steps:
                 allure_step = {
                     "name": step.get("description", step.get("action_type", "步骤")),
-                    "status": step.get("status", "passed"),
+                    "status": "passed" if bool(step.get("success", step.get("status") == "passed")) else "failed",
                     "start": 0,
                     "stop": 0,
                 }
@@ -1508,6 +1531,7 @@ class TestExecutor(SelfHealMixin):
             allure_generator.write_case_result(
                 case_name=case_name,
                 status=case_status,
+                description=(case_result.get('error') or '')[:300],
                 steps=allure_steps,
                 attachments=attachments,
             )

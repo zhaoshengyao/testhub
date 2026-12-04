@@ -8,6 +8,10 @@ class ProjectSimpleSerializer(serializers.ModelSerializer):
         fields = ('id', 'name')
 
 class ProjectEnvironmentSerializer(serializers.ModelSerializer):
+    # project 由视图 perform_create 注入（URL 路径参数），对外只读，
+    # 避免 fields='__all__' 把它判成必填导致 POST 400
+    project = serializers.PrimaryKeyRelatedField(read_only=True)
+
     class Meta:
         model = ProjectEnvironment
         fields = '__all__'

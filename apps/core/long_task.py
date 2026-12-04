@@ -226,10 +226,12 @@ class JsonlWriter:
     def log(self, message: str, level: str = 'info') -> None:
         self.write({'type': EVENT_LOG, 'level': level, 'message': message})
 
-    def progress(self, percent: float, stage: str = '') -> None:
+    def progress(self, percent: float, stage: str = '', detail: str = '') -> None:
         evt = {'type': EVENT_PROGRESS, 'percent': percent}
         if stage:
             evt['stage'] = stage
+        if detail:
+            evt['detail'] = detail
         self.write(evt)
 
     def status(self, status: str) -> None:

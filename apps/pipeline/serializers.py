@@ -444,14 +444,20 @@ class PipelineRunListSerializer(serializers.ModelSerializer):
     """流水线列表（不含 input_config 大字段）"""
     created_by = UserSerializer(read_only=True)
     project_name = serializers.SerializerMethodField()
+    # 编排启动对话框用：ai_recognition 流水的目标站点可回退为 UI 基础 URL
+    target_url = serializers.SerializerMethodField()
 
     class Meta:
         model = PipelineRun
         fields = [
             'id', 'name', 'project', 'project_name', 'created_by',
             'source', 'status', 'current_stage', 'progress',
+            'target_url',
             'created_at', 'started_at', 'completed_at',
         ]
+
+    def get_target_url(self, obj):
+        return (obj.input_config or {}).get('target_url') or ''
 
     def get_project_name(self, obj):
         return obj.project.name if obj.project else ''

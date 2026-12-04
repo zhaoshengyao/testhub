@@ -96,10 +96,9 @@ const uiBaseUrl = ref('')
 const projectInfo = ref(null)
 const submitting = ref(false)
 
-// 默认分配规则（方案 v3 3.4）：ui→UI；api→API（本批次禁用改跳过）；其余默认跳过
+// 默认分配规则：ui/functional（功能用例即界面操作）→ UI；api 本批次禁用改跳过；其余跳过
 function defaultTarget(testType) {
-  if (testType === 'ui') return 'ui'
-  if (testType === 'api') return 'api'
+  if (testType === 'ui' || testType === 'functional') return 'ui'
   return 'skip'
 }
 
@@ -115,25 +114,44 @@ watch(visible, async (v) => {
   rows.value.forEach(r => { if (r.target === 'api') r.target = 'skip' })
   sourceRunId.value = null
 
-  // 项目环境信息：用列表页的项目筛选（或路由 query），取该项目 ui_base_url
-  // 项目优先级：列表页显式传入（项目筛选）> 路由 query > 单项目回退
+  // 项目环境信息：优先用列表页项目筛选，取 ui_base_url；未配置则回退默认环境的 base_url
   const pid = props.projectId ? Number(props.projectId) : (Number(route.query.project) || null)
-  try {
-    const res = await api.get('/projects/', { params: pid ? { page_size: 100 } : { page_size: 100 } })
-    const list = res.data.results || res.data || []
-    projectInfo.value = pid ? list.find(p => p.id === pid) : (list[0] || null)
-    if (projectInfo.value) {
-      uiBaseUrl.value = projectInfo.value.ui_base_url || ''
+  if (pid) {
+    try {
+      const res = await api.get(`/projects/${pid}/`)
+      projectInfo.value = res.data
+      const envs = res.data.environments || []
+      const defaultEnv = envs.find(e => e.is_default) || envs[0]
+      uiBaseUrl.value = res.data.ui_base_url || defaultEnv?.base_url || ''
+    } catch (e) {
+      console.error('fetch project info failed', e)
     }
-  } catch (e) {
-    console.error('fetch project info failed', e)
+  } else {
+    try {
+      const res = await api.get('/projects/', { params: { page_size: 100 } })
+      const list = res.data.results || res.data || []
+      projectInfo.value = list[0] || null
+      if (projectInfo.value) {
+        const envs = projectInfo.value.environments || []
+        const defaultEnv = envs.find(e => e.is_default) || envs[0]
+        uiBaseUrl.value = projectInfo.value.ui_base_url || defaultEnv?.base_url || ''
+      }
+    } catch (e) {
+      console.error('fetch project info failed', e)
+    }
   }
-  // 可选快照来源：该项目最近的流水线 run
+  // 可选快照来源：该项目最近的流水线 run（同时作为 URL 第④级回退数据源）
   try {
-    const res = await api.get('/pipeline/runs/', { params: { page_size: 10 } })
+    const res = await api.get('/pipeline/runs/', { params: pid ? { project: pid, page_size: 10 } : { page_size: 10 } })
     pipelineRuns.value = res.data.results || res.data || []
   } catch (e) {
     pipelineRuns.value = []
+  }
+  // URL 第④级回退：项目历史 ai_recognition 流水线的目标站点（用例就是从那探索出来的）
+  if (!uiBaseUrl.value && pipelineRuns.value.length) {
+    const hit = pipelineRuns.value.find(r => r.source === 'ai_recognition' && r.target_url)
+      || pipelineRuns.value.find(r => r.target_url)
+    if (hit) uiBaseUrl.value = hit.target_url
   }
 })
 

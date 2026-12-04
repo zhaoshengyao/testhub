@@ -79,11 +79,19 @@ def main():
 
         from apps.ui_automation.test_executor import TestExecutor
 
+        # 每条用例完成 → 写 progress+log（父进程 on_event 推 WS，前端实时可见）
+        def _on_case_progress(done, total, case_name, status):
+            pct = 10 + int(85 * done / max(total, 1))
+            writer.progress(pct, stage='ui-executing', detail=f'{done}/{total} {status} {case_name}')
+            writer.log(f'[{done}/{total}] {status}: {case_name}',
+                       level=('info' if status == 'passed' else 'warning'))
+
         executor = TestExecutor(
             test_suite=suite,
             engine=args.engine,
             headless=(args.headless.lower() == 'true'),
             executed_by=flow.creator,
+            progress_callback=_on_case_progress,
         )
         # 执行中周期性检查取消（执行器无原生取消，取执行间隙）
         def _watch_cancel():

@@ -189,7 +189,17 @@ const submitEnvironment = async () => {
     envForm.value = { name: '', base_url: '', description: '', is_default: false }
     fetchProject()
   } catch (error) {
-    ElMessage.error(error?.response?.data?.error || error?.response?.data?.detail || t('project.environmentAddFailed'))
+    // 兼容三类错误形态：字符串 detail / DRF 字段级 dict（如 {project:["该字段是必填项。"]}）/ 网络层无 response
+    const data = error?.response?.data
+    let msg = ''
+    if (typeof data === 'string') {
+      msg = data
+    } else if (data && typeof data === 'object') {
+      msg = data.error || data.detail || Object.entries(data)
+        .map(([field, errs]) => `${field}: ${Array.isArray(errs) ? errs.join('; ') : errs}`)
+        .join('；')
+    }
+    ElMessage.error(msg || t('project.environmentAddFailed'))
   } finally {
     envSubmitting.value = false
   }

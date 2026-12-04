@@ -127,10 +127,13 @@ def push_status(module: str, run_id: Union[int, str], status: str) -> bool:
     return push_task_event(module, run_id, {'type': EVENT_STATUS, 'status': status})
 
 
-def push_progress(module: str, run_id: Union[int, str], percent: float, stage: str = '') -> bool:
+def push_progress(module: str, run_id: Union[int, str], percent: float, stage: str = '',
+                  detail: str = '') -> bool:
     evt = {'type': EVENT_PROGRESS, 'percent': percent}
     if stage:
         evt['stage'] = stage
+    if detail:
+        evt['detail'] = detail
     return push_task_event(module, run_id, evt)
 
 

@@ -89,3 +89,7 @@ dev.sqlite3-shm
 
 # 性能测试运行时工作空间（JMeter/Locust 产物）
 perf_workspace/
+
+# 编排/报告运行时产物（逐用例进度 jsonl、Allure 原始结果，不纳入版本库）
+private_task_runs/
+private_reports/

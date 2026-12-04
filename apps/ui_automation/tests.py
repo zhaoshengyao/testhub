@@ -606,3 +606,21 @@ class LocatorCandidateAsyncTestCase(TestCase):
         self.assertEqual(normalize_count(object()), 0)
         self.assertEqual(normalize_count(-3), 0)
         self.assertEqual(normalize_count(2), 2)
+
+
+class ExecutorStepMethodsIntegrityTestCase(TestCase):
+    """回归：execute_step_playwright 曾被误删 def 行（方法体变成上一个方法的死代码），
+    编排 UI 执行 125 条用例全部报 AttributeError 失败。守住关键方法不得缺失。"""
+
+    REQUIRED_METHODS = (
+        'run', 'run_with_playwright', 'run_with_selenium',
+        'execute_test_case_playwright_no_db', 'execute_step_playwright',
+        'execute_test_case_selenium_no_db', 'execute_step_selenium',
+    )
+
+    def test_executor_exposes_all_step_methods(self):
+        from apps.ui_automation.test_executor import TestExecutor
+        for name in self.REQUIRED_METHODS:
+            attr = getattr(TestExecutor, name, None)
+            self.assertIsNotNone(attr, f'TestExecutor 缺少方法 {name}')
+            self.assertTrue(callable(attr), f'TestExecutor.{name} 不可调用')

@@ -17,7 +17,7 @@ from apps.projects.models import Project
 class TestCasePagination(pagination.PageNumberPagination):
     page_size = 10
     page_size_query_param = 'page_size'
-    max_page_size = 100
+    max_page_size = 500  # 用例列表「全选筛选结果」需一次拉全量（原 100 不够）
 
 class TestCaseListCreateView(generics.ListCreateAPIView):
     queryset = TestCase.objects.all()

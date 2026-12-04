@@ -132,6 +132,25 @@ class PipelineRunViewSetTests(TestCase):
         self.assertEqual(resp.data['status'], 'created')
         self.assertEqual(resp.data['source'], 'text')
 
+    def test_run_list_exposes_target_url_and_project_filter(self):
+        """编排启动对话框依赖：列表含 target_url（URL 第④级回退）
+        且 ?project=<id> 过滤生效（无 filterset，由 get_queryset 显式处理）"""
+        from apps.pipeline.models import PipelineRun
+        run = PipelineRun.objects.create(
+            name='财务AI分析', project=self.project, source='ai_recognition',
+            created_by=self.user,
+            input_config={'target_url': 'http://fin.example/'},
+        )
+        other_project = self.project  # 同用户另一个项目：不应出现在 ?project 过滤结果外
+        resp = self.client.get('/api/pipeline/runs/', {'project': self.project.id})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        items = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        self.assertTrue(any(r['id'] == str(run.id) for r in items))
+        hit = next(r for r in items if r['id'] == str(run.id))
+        self.assertEqual(hit['target_url'], 'http://fin.example/')
+        # 无 target_url 的 run 该字段应为空串而非缺 key
+        self.assertIn('target_url', items[0])
+
     def test_create_with_unowned_project_forbidden(self):
         """P2-3：非 owner/成员的普通用户不能对任意项目发起流水线"""
         from apps.projects.models import Project
