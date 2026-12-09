@@ -14,6 +14,17 @@
 因此这里做**定向回归**（不落库、不联网）。
 """
 
+import os as _os
+
+# 环境适配（2026-12-08）：代理工具（Clash 等）会把 `[::1]` 写进 NO_PROXY，
+# httpx 构造 URLPattern 时解析 `*[::1]` 报 InvalidURL: ':1]'，
+# 导致 BrowserAgent→ChatOpenAI 的 httpx client 构造失败。
+# 代理工具注入的值无法在宿主层面修改，这里在进程内清理非法项。
+for _key in ("NO_PROXY", "no_proxy"):
+    _val = _os.environ.get(_key, "")
+    if "[::1]" in _val:
+        _os.environ[_key] = ",".join(x for x in _val.split(",") if x != "[::1]")
+
 from types import SimpleNamespace
 from unittest.mock import patch
 

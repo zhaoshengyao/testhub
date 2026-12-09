@@ -198,6 +198,8 @@ def split_steps_text(steps_text):
         return []
 
     steps = []
+    # AI 生成的步骤常被 <br>/<br/>/<br /> 连在同一行（HTML 换行），统一还原为真换行
+    steps_text = re.sub(r'<br\s*/?>', '\n', steps_text, flags=re.IGNORECASE)
     lines = steps_text.strip().split('\n')
     step_num = 0
 

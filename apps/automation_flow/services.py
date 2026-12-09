@@ -13,6 +13,7 @@ B3：接口分支实装（match_api_requests_by_description 匹配 + 去重组�
 - 心跳每阶段边界刷新（mark_zombie 判据用 last_heartbeat）
 """
 import copy
+import json
 import logging
 import subprocess
 import sys
@@ -102,7 +103,8 @@ VALIDATE_ENV = True  # 触发时强校验环境（方案 3.4）
 
 
 def create_flow(*, user, project_id, case_ids, case_allocations=None,
-                api_environment_id=None, source_run_id=None, ui_base_url=''):
+                api_environment_id=None, source_run_id=None, ui_base_url='',
+                login_username='', login_password=''):
     """创建编排（含服务端环境校验，方案 v3 3.4）。
 
     Returns: AutomationFlowRun
@@ -195,6 +197,18 @@ def create_flow(*, user, project_id, case_ids, case_allocations=None,
         if not source_run:
             raise ValueError('快照来源流水线不存在')
 
+    # 登录凭据（可选）：VariableCrypto 加密落库，仅执行子进程内存解密，不写日志明文
+    input_config = {}
+    account = (login_username or '').strip()
+    password = login_password or ''
+    if account and password:
+        try:
+            from apps.api_testing.crypto import VariableCrypto
+            input_config['credentials_enc'] = VariableCrypto().encrypt(
+                json.dumps({'account': account, 'password': password}))
+        except Exception as exc:
+            raise ValueError(f'登录凭据加密失败: {exc}')
+
     flow = AutomationFlowRun.objects.create(
         project=project,
         creator=user,
@@ -204,6 +218,7 @@ def create_flow(*, user, project_id, case_ids, case_allocations=None,
         ui_base_url=ui_base_url,
         api_environment=api_env,
         source_run=source_run,
+        input_config=input_config,
     )
     return flow
 
@@ -625,6 +640,7 @@ def _stage_generating_ui(flow):
         ui_case_ids.append(ui_case.id)
         case_map[str(case.id)] = {
             'status': 'generated', 'ui_case_id': ui_case.id,
+            'title': (case.title or f'核心用例-{case.id}')[:200],
             'steps': len(step_rows), 'needs_binding': sum(
                 1 for r in step_rows if r.description.startswith('[需人工绑定]')),
         }
@@ -1109,3 +1125,101 @@ def list_flow_defects(flow):
             'created_at': d.created_at.isoformat() if d.created_at else None,
         })
     return rows
+
+
+def list_binding_items(flow):
+    """人工绑定面板：待绑定 UI 步骤清单 + 项目元素候选（含推荐）。"""
+    from apps.ui_automation.models import Element, TestCaseStep
+    ui_case_ids = (flow.artifacts or {}).get('ui_case_ids') or []
+    if not ui_case_ids:
+        return {'items': [], 'elements': [], 'needs_manual_binding': 0}
+    cm = (flow.artifacts or {}).get('case_map') or {}
+    title_by_case = {}
+    for info in cm.values():
+        ucid = info.get('ui_case_id')
+        if ucid:
+            title_by_case[ucid] = info.get('title') or ''
+    items = []
+    steps = (TestCaseStep.objects
+             .filter(test_case_id__in=ui_case_ids,
+                     description__startswith='[需人工绑定] ')
+             .select_related('test_case').order_by('test_case_id', 'step_number'))
+    for s in steps:
+        raw = (s.description or '').replace('[需人工绑定] ', '', 1)
+        suggestion, confidence = match_element_by_description(flow.project, raw)
+        items.append({
+            'step_id': s.id,
+            'case_id': s.test_case_id,
+            'case_title': title_by_case.get(s.test_case_id) or s.test_case.name,
+            'step_number': s.step_number,
+            'description': raw,
+            'action_type': s.action_type,
+            'suggested_element_id': suggestion.id if suggestion else None,
+            'confidence': round(confidence, 2),
+        })
+    elements = [{
+        'id': e.id, 'name': e.name, 'page': e.page or '',
+        'element_type': e.element_type,
+        'locator': (f'{e.locator_strategy.name}:{e.locator_value}'
+                    if e.locator_strategy_id else (e.locator_value or '')),
+    } for e in Element.objects.filter(project=flow.project).order_by('page', 'name')]
+    return {
+        'items': items,
+        'elements': elements,
+        'needs_manual_binding': (flow.artifacts or {}).get('needs_manual_binding', 0),
+    }
+
+
+def bind_manual_elements(flow, bindings):
+    """人工绑定：批量把元素绑到编排生成的 UI 步骤，清除 [需人工绑定] 标记。
+
+    bindings: [{'step_id': int, 'element_id': int}, ...]
+    返回 {'bound', 'errors', 'needs_manual_binding'}；同步刷新 artifacts 计数。
+    """
+    from apps.ui_automation.models import Element, TestCaseStep
+    if not isinstance(bindings, list) or not bindings:
+        raise ValueError('bindings 不能为空')
+    ui_case_ids = set((flow.artifacts or {}).get('ui_case_ids') or [])
+    if not ui_case_ids:
+        raise ValueError('该编排没有 UI 产物，无需绑定')
+    element_ids = [b.get('element_id') for b in bindings if b.get('element_id')]
+    element_map = {e.id: e for e in
+                   Element.objects.filter(id__in=element_ids, project=flow.project)}
+    bound, errors = 0, []
+    with transaction.atomic():
+        for b in bindings:
+            sid, eid = b.get('step_id'), b.get('element_id')
+            step = (TestCaseStep.objects.select_related('test_case')
+                    .filter(id=sid).first())
+            if not step or step.test_case_id not in ui_case_ids:
+                errors.append({'step_id': sid, 'detail': '步骤不存在或不属于该编排'})
+                continue
+            el = element_map.get(eid)
+            if not el:
+                errors.append({'step_id': sid, 'detail': '元素不存在或不属于该项目'})
+                continue
+            desc = step.description or ''
+            if desc.startswith('[需人工绑定] '):
+                desc = desc[len('[需人工绑定] '):]
+            step.element = el
+            step.description = desc
+            step.save(update_fields=['element', 'description'])
+            bound += 1
+    if bound:
+        arts = flow.artifacts or {}
+        arts['needs_manual_binding'] = TestCaseStep.objects.filter(
+            test_case_id__in=ui_case_ids,
+            description__startswith='[需人工绑定] ').count()
+        cm = arts.get('case_map') or {}
+        for info in cm.values():
+            ucid = info.get('ui_case_id')
+            if ucid:
+                info['needs_binding'] = TestCaseStep.objects.filter(
+                    test_case_id=ucid,
+                    description__startswith='[需人工绑定] ').count()
+        flow.artifacts = arts
+        flow.save(update_fields=['artifacts'])
+        _log(flow, f'人工绑定完成：{bound} 个步骤已绑定元素，'
+                   f'剩余待绑定 {arts.get("needs_manual_binding", 0)} 个')
+    return {'bound': bound, 'errors': errors,
+            'needs_manual_binding': (flow.artifacts or {}).get('needs_manual_binding', 0)}

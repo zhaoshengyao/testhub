@@ -41,7 +41,8 @@ export function getFlowReports(id) {
 
 export function confirmFlowDefects(id, defectIds, comment = '') {
   return request({
-    url: `/automation-flow/flows/${id}/confirm-defects/`,
+    // DRF @action 路由为方法名原样（下划线），不能用横线
+    url: `/automation-flow/flows/${id}/confirm_defects/`,
     method: 'post',
     data: { defect_ids: defectIds, comment },
   })
@@ -53,7 +54,21 @@ export function getFlowDefects(id) {
 }
 
 export function generateFinalReport(id) {
-  return request({ url: `/automation-flow/flows/${id}/generate-final-report/`, method: 'post' })
+  return request({ url: `/automation-flow/flows/${id}/generate_final_report/`, method: 'post' })
+}
+
+// 人工绑定：待绑定步骤 + 元素候选
+export function getBindingItems(id) {
+  return request({ url: `/automation-flow/flows/${id}/binding_items/`, method: 'get' })
+}
+
+// 人工绑定：批量绑定元素到 UI 步骤
+export function bindSteps(id, bindings) {
+  return request({
+    url: `/automation-flow/flows/${id}/bind_steps/`,
+    method: 'post',
+    data: { bindings },
+  })
 }
 
 // 状态 → 展示类型（Element tag type）

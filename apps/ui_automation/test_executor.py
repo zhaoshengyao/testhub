@@ -11,6 +11,7 @@ import traceback
 import platform
 import asyncio
 import base64
+import tempfile
 
 logger = logging.getLogger(__name__)
 from datetime import datetime
@@ -59,7 +60,7 @@ class TestExecutor(SelfHealMixin):
 
     def __init__(self, test_suite, engine='playwright', browser='chrome', headless=False,
                  executed_by=None, enable_self_heal=None, max_self_heal=None, heal_config=None,
-                 progress_callback=None):
+                 progress_callback=None, login_credentials=None):
         self.test_suite = test_suite
         self.engine = engine
         self.browser = browser
@@ -67,6 +68,8 @@ class TestExecutor(SelfHealMixin):
         self.executed_by = executed_by
         # 实时进度回调：每条用例完成后调用 progress_callback(done, total, case_name, status)
         self.progress_callback = progress_callback
+        # 编排登录凭据（由 ui_runner 从 source_run 的加密凭据解密传入，仅在内存使用）
+        self.login_credentials = login_credentials or {}
         self.execution = None
         self.test_cases = []
         self.results = []
@@ -93,6 +96,120 @@ class TestExecutor(SelfHealMixin):
         # D3 观测：跨用例累计的自愈触发/成功计数（不随每用例重置）
         self._self_heal_attempts = 0
         self._self_heal_successes = 0
+
+    def _inject_login_value(self, value, description):
+        """编排凭据注入：把登录凭据自动填入登录类输入步骤（按步骤描述语义启发式匹配）。
+
+        - 描述含「不存在/为空/锁定/验证码/新密码/新用户名/错误」的反向或特殊用例：不注入；
+        - 描述含「用户名/账号」：注入账号；含「密码」：注入密码；其余输入步骤不动；
+        - 仅在凭据存在时生效，绝不改变断言与非登录类输入。
+        """
+        cred = self.login_credentials or {}
+        if not cred:
+            return value
+        desc = description or ''
+        if any(k in desc for k in ('不存在', '为空', '锁定', '验证码', '新密码', '新用户名', '错误')):
+            return value
+        if '用户名' in desc or '账号' in desc:
+            return cred.get('account') or value
+        if '密码' in desc:
+            return cred.get('password') or value
+        return value
+
+    # ---------- 共享登录态（storage_state） ----------
+    # 背景：每条用例独立浏览器 context，登录用例之外的所有用例都没有登录态，
+    # 业务页面被前端路由守卫弹回 /login，业务元素全部 0 匹配超时。
+    _FRESH_CONTEXT_KEYWORDS = ('登录', '注册', '忘记密码', '验证码', '账号锁定', '密码重置')
+
+    @classmethod
+    def _case_needs_fresh_context(cls, case_data):
+        """登录/注册类用例要在未登录的登录页上操作 → 用空白 context（不注入共享登录态）。"""
+        text = case_data.get('name') or ''
+        for s in (case_data.get('steps') or []):
+            text += ' ' + (s.get('description') or '')
+        return any(k in text for k in cls._FRESH_CONTEXT_KEYWORDS)
+
+    def _extract_login_credentials_from_cases(self):
+        """凭据兜底：注入凭据缺失时，从登录类用例的输入步骤提取账号/密码。"""
+        cred = self.login_credentials or {}
+        account = cred.get('account')
+        password = cred.get('password')
+        if account and password:
+            return account, password
+        for case_data in getattr(self, '_exec_cases_data', None) or []:
+            if not self._case_needs_fresh_context(case_data):
+                continue
+            for s in (case_data.get('steps') or []):
+                if (s.get('action_type') or '') != 'fill':
+                    continue
+                desc = s.get('description') or ''
+                val = resolve_variables(s.get('input_value') or '')
+                val = self._inject_login_value(val, desc)
+                if (not account) and ('用户名' in desc or '账号' in desc):
+                    account = val
+                elif (not password) and ('密码' in desc):
+                    password = val
+        return account, password
+
+    def _setup_login_state(self, p):
+        """执行前程序化登录一次，保存 storage_state 供所有非登录类用例共享。
+
+        返回 storage_state 文件路径；无法登录时返回 None（用例按未登录旧行为执行）。
+        """
+        account, password = self._extract_login_credentials_from_cases()
+        if not account or not password:
+            logger.info("⚠️ 未获得登录凭据，跳过共享登录态（用例按未登录执行）")
+            return None
+        base_url = getattr(self.test_suite.project, 'ui_base_url', '') or ''
+        if not base_url:
+            return None
+        state_path = os.path.join(
+            tempfile.gettempdir(), f'ui_exec_state_{self.execution.id}.json')
+        browser = None
+        try:
+            browser = p.chromium.launch(
+                headless=self.headless,
+                args=['--disable-blink-features=AutomationControlled'])
+            ctx = browser.new_context(viewport={'width': 1920, 'height': 1080},
+                                      ignore_https_errors=True)
+            page = ctx.new_page()
+            page.goto(base_url, wait_until='networkidle', timeout=30000)
+            page.wait_for_timeout(2000)  # 等前端路由守卫跳转登录页
+            user_sel = ('input[placeholder*="用户名"], input[placeholder*="账号"], '
+                        'input[name="username"], input[placeholder*="邮箱"]')
+            pass_sel = 'input[type="password"]'
+            page.locator(user_sel).first.fill(account, timeout=10000)
+            page.locator(pass_sel).first.fill(password, timeout=10000)
+            # 登录按钮：中文 UI 常为「登 录」（两字间有空格，如 Element Plus），
+            # has-text 不做空白归一化匹配不上，须用正则允许任意空白
+            btn = page.locator('button').filter(
+                has_text=re.compile(r'登\s*录|log\s*in', re.IGNORECASE))
+            if btn.count():
+                btn.first.click(timeout=10000)
+            else:
+                page.locator('button[type="submit"]').first.click(timeout=10000)
+            try:
+                page.wait_for_url(lambda url: '/login' not in (url or ''), timeout=15000)
+            except Exception:
+                pass
+            page.wait_for_timeout(2000)
+            if '/login' in (page.url or ''):
+                logger.info("✗ 共享登录失败：点击登录后仍在登录页")
+                return None
+            ctx.storage_state(path=state_path)
+            logger.info("[executor v15] 已加载新修复：登录按钮正则匹配 + waitFor无定位器降级休眠 + 多元素切换可见优先")
+            logger.info("[executor v15b] autoreload 触发探针（此行仅用于验证 runserver 是否加载最新代码）")
+            logger.info(f"✓ 共享登录成功，storage_state 已保存: {state_path}")
+            return state_path
+        except Exception as exc:
+            logger.info(f"✗ 共享登录异常（用例按未登录执行）: {str(exc)[:120]}")
+            return None
+        finally:
+            if browser:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
 
     def _notify_case_progress(self, done, total, case_name, status):
         """实时进度上报（安全包装：回调异常不影响执行）"""
@@ -326,6 +443,10 @@ class TestExecutor(SelfHealMixin):
         logger.info(f"准备执行 {len(test_cases_data)} 个测试用例")
 
         with sync_playwright() as p:
+            # 共享登录态：执行前程序化登录一次（Playwright 引擎），登录/注册类用例除外
+            self._exec_cases_data = test_cases_data
+            login_state_path = self._setup_login_state(p) if self.engine == 'playwright' else None
+
             for i, case_data in enumerate(test_cases_data, 1):
                 logger.info(f"\n{'=' * 60}")
                 logger.info(f"正在执行第 {i}/{len(test_cases_data)} 个用例: {case_data['name']}")
@@ -354,10 +475,19 @@ class TestExecutor(SelfHealMixin):
                     logger.info("✓ 浏览器已启动")
 
                     # 配置上下文（User Agent 和 Viewport）
+                    # 共享登录态：非登录类用例注入 storage_state，继承已登录 cookie
+                    use_fresh_ctx = self._case_needs_fresh_context(case_data)
+                    ctx_kwargs = {}
+                    if login_state_path and not use_fresh_ctx:
+                        ctx_kwargs['storage_state'] = login_state_path
+                        logger.info("✓ 本用例注入共享登录态")
+                    else:
+                        logger.info("○ 本用例使用空白 context（登录类用例或无共享登录态）")
                     self.context = browser.new_context(
                         viewport={'width': 1920, 'height': 1080},
                         user_agent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36',
-                        ignore_https_errors=True  # 忽略HTTPS证书错误
+                        ignore_https_errors=True,  # 忽略HTTPS证书错误
+                        **ctx_kwargs
                     )
                     self.current_page = self.context.new_page()
 
@@ -500,7 +630,28 @@ class TestExecutor(SelfHealMixin):
         try:
             # 遍历预先准备好的步骤数据
             just_switched_tab = False  # 跟踪是否刚切换了标签页
-            for step_data in case_data['steps']:
+            steps = case_data['steps']
+
+            # 首元素预检：AI 生成的编排用例常臆造页面导航（引用不存在的菜单/按钮），
+            # 逐步骤执行会把每个缺失元素拖满 15s 超时；预检只花 3s 就能定性「元素缺失」
+            # 并跳过整条用例（第 17 轮实测：此类失败单条 18s → 约 3s）
+            ps, psel, pok = self._preflight_first_element(self.current_page, steps)
+            if not pok:
+                ename = (ps.get('element') or {}).get('name', '?')
+                result['status'] = 'failed'
+                result['error'] = (f"[元素缺失] 首步元素 '{ename}' 3s 内未出现: {psel}"
+                                   f"（预检跳过后续步骤，不逐个等待超时）")
+                result['steps'].append({
+                    'step_number': ps['step_number'],
+                    'action_type': ps['action_type'],
+                    'description': ps['description'],
+                    'success': False,
+                    'error': result['error'],
+                    'preflight': True,
+                })
+                return result
+
+            for step_data in steps:
                 # 如果刚切换了标签页，传递这个信息
                 step_data['_just_switched_tab'] = just_switched_tab
                 just_switched_tab = False  # 重置标志
@@ -817,6 +968,41 @@ class TestExecutor(SelfHealMixin):
         except Exception:
             pass
         return ''
+    def _preflight_first_element(self, page, steps):
+        """首元素预检：用例前两步内第一个带元素的步骤，检查其定位器 3s 内是否 attached。
+
+        AI 生成的编排用例常臆造页面导航（引用不存在的菜单/按钮），逐步骤执行
+        会把每个缺失元素拖满 15s 超时；预检只花 3s 就能定性「元素缺失」并跳过
+        整条用例（第 17 轮实测：此类失败单条耗时 18s → 约 3s）。
+
+        Returns:
+            (step_data, selector, ok)：无带元素的前两步时 ok=True 放行。
+        """
+        for step_data in steps[:2]:
+            element = step_data.get('element')
+            if not element:
+                continue
+            locator_value = element['locator_value']
+            locator_strategy = element['locator_strategy'].lower()
+            strategy, value = locator_strategy, locator_value
+            backups = element.get('backup_locators') or []
+            if backups:
+                try:
+                    strategy, value = self._resolve_candidate_playwright(
+                        locator_strategy, locator_value, backups)
+                except Exception:
+                    pass
+            selector = self._pw_selector_for(strategy, value)
+            try:
+                page.locator(selector).first.wait_for(state='attached', timeout=3000)
+                return step_data, selector, True
+            except Exception:
+                logger.info(
+                    f"  ⚠ 元素预检：'{element.get('name', '?')}' 3s 内未出现"
+                    f"（{selector}），跳过整条用例")
+                return step_data, selector, False
+        return None, '', True
+
     def execute_step_playwright(self, step_data):
         """使用 Playwright 执行单个步骤（同步版本）
 
@@ -869,6 +1055,18 @@ class TestExecutor(SelfHealMixin):
                 else:
                     selector = locator_value
 
+                # 多元素匹配兜底：页面存在隐藏实例（重复的分页组件/弹窗模板等）时，
+                # 第一个匹配可能永远不可交互而超时；命中多个时优先切到可见元素
+                if selector and ('>>' not in selector):
+                    try:
+                        if self.current_page.locator(selector).count() > 1:
+                            vis_sel = f'{selector} >> visible=true'
+                            if self.current_page.locator(vis_sel).count() >= 1:
+                                logger.info(f"  ✓ 多元素匹配({self.current_page.locator(selector).count()})，切换到可见元素")
+                                selector = vis_sel
+                    except Exception:
+                        pass
+
                 # 根据操作类型执行动作
                 if step_data['action_type'] == 'click':
                     # 检测是否是原生HTML select的option元素
@@ -910,8 +1108,15 @@ class TestExecutor(SelfHealMixin):
                         if is_select_trig:
                             # el-select 容器：需要点击内部的真正触发器
 
+                            # Playwright 专属语法（:has-text / >>）原生 querySelector
+                            # 不认，改用 locator API 直接点容器中心触发展开
+                            if ('>>' in locator_value) or (':has-text' in locator_value):
+                                self.current_page.locator(locator_value).first.click(
+                                    timeout=max(step_data['wait_time'], 15000))
+                                self.current_page.wait_for_timeout(800)  # 等待下拉框展开
+                                step_result['success'] = True
                             # 使用 JavaScript 查找并点击内部的可点击元素
-                            if locator_strategy.lower() == 'xpath':
+                            elif locator_strategy.lower() == 'xpath':
                                 js_code = f"""
                                     (() => {{
                                         const xpath = {repr(locator_value)};
@@ -1050,7 +1255,9 @@ class TestExecutor(SelfHealMixin):
                                 # 使用更长的超时时间（至少10秒）
                                 extended_timeout = max(step_data['wait_time'], 10000)
                             else:
-                                extended_timeout = step_data['wait_time']
+                                # wait_time 是步骤间等待毫秒数（默认1000），不是元素查找超时；
+                                # SPA 页面渲染常超 1 秒，超时过短会导致误报「0 个匹配」
+                                extended_timeout = max(step_data['wait_time'], 15000)
                             # 动态自愈定位（P0）：点击定位失败则交由 LLM 兜底重定位一次（只改定位，不动断言）
                             try:
                                 self.current_page.click(selector, timeout=extended_timeout)
@@ -1072,6 +1279,8 @@ class TestExecutor(SelfHealMixin):
                 elif step_data['action_type'] == 'fill':
                     # 解析输入值中的变量表达式
                     resolved_value = resolve_variables(step_data['input_value'])
+                    # 编排凭据注入：登录类输入步骤用真实凭据替换占位值
+                    resolved_value = self._inject_login_value(resolved_value, step_data.get('description'))
 
                     # 如果刚切换了标签页，增加超时时间
                     if step_data.get('_just_switched_tab'):
@@ -1079,12 +1288,26 @@ class TestExecutor(SelfHealMixin):
                         self.current_page.bring_to_front()
                         fill_timeout = max(step_data['wait_time'], 10000)
                     else:
-                        fill_timeout = step_data['wait_time']
+                        # 同 click：wait_time 不是查找超时，抬到至少 15 秒
+                        fill_timeout = max(step_data['wait_time'], 15000)
                     # 动态自愈定位（P0）：定位失败则交由 LLM 兜底重定位一次（只改定位，不动断言）
                     try:
                         self.current_page.fill(selector, resolved_value, timeout=fill_timeout)
                     except Exception as e:
-                        if self._can_self_heal() and self._is_locator_error(e):
+                        retried = False
+                        # 多元素兜底：首个匹配可能是隐藏实例（重复分页/弹窗模板），
+                        # 操作前的 count 检查可能只看到 1 个，等待期间其余实例才挂载；
+                        # 超时后改用可见版 selector 重试一次
+                        if selector and ('>>' not in selector):
+                            try:
+                                vis_sel = f'{selector} >> visible=true'
+                                if self.current_page.locator(vis_sel).count() >= 1:
+                                    logger.info(f"  ✓ 首个匹配不可交互，改用可见元素重试: {vis_sel}")
+                                    self.current_page.fill(vis_sel, resolved_value, timeout=fill_timeout)
+                                    retried = True
+                            except Exception:
+                                pass
+                        if not retried and self._can_self_heal() and self._is_locator_error(e):
                             healed = self._heal_via_llm(
                                 self.current_page, element_name, 'input', locator_strategy, locator_value, backups,
                                 element_ref=step_data.get('id'))
@@ -1094,7 +1317,7 @@ class TestExecutor(SelfHealMixin):
                                 self.current_page.fill(selector, resolved_value, timeout=fill_timeout)
                             else:
                                 raise
-                        else:
+                        elif not retried:
                             raise
 
                     step_result['success'] = True
@@ -1116,16 +1339,23 @@ class TestExecutor(SelfHealMixin):
                     step_result['success'] = True
 
                 elif step_data['action_type'] == 'waitFor':
-                    is_dropdown_wait = is_dropdown_option_playwright(locator_value, locator_strategy)
-
-                    if is_dropdown_wait:
-                        # 对于下拉框选项，只等待元素在DOM中（attached），不要求可见
-                        self.current_page.wait_for_selector(selector, state='attached', timeout=step_data['wait_time'])
+                    if not selector:
+                        # 纯等待步骤：AI 生成的「等待页面加载完成/等待几秒」没有定位器，
+                        # 无条件 wait_for_selector 必然失败，降级为有限休眠
+                        self.current_page.wait_for_timeout(
+                            min(max(step_data.get('wait_time') or 0, 3000), 15000))
+                        step_result['success'] = True
                     else:
-                        # 普通元素：等待可见
-                        self.current_page.wait_for_selector(selector, timeout=step_data['wait_time'])
+                        is_dropdown_wait = is_dropdown_option_playwright(locator_value, locator_strategy)
 
-                    step_result['success'] = True
+                        if is_dropdown_wait:
+                            # 对于下拉框选项，只等待元素在DOM中（attached），不要求可见
+                            self.current_page.wait_for_selector(selector, state='attached', timeout=step_data['wait_time'])
+                        else:
+                            # 普通元素：等待可见
+                            self.current_page.wait_for_selector(selector, timeout=step_data['wait_time'])
+
+                        step_result['success'] = True
 
                 elif step_data['action_type'] == 'hover':
                     self.current_page.hover(selector, timeout=step_data['wait_time'])
@@ -1306,6 +1536,13 @@ class TestExecutor(SelfHealMixin):
                     self.current_page.wait_for_timeout(step_data['wait_time'])
                     step_result['success'] = True
 
+                elif step_data['action_type'] == 'waitFor':
+                    # 无元素的 waitFor（AI 生成的「等待页面加载完成」没有定位器）：
+                    # 有元素分支里的 waitFor 实现覆盖不到这里，降级为有限休眠
+                    self.current_page.wait_for_timeout(
+                        min(max(step_data.get('wait_time') or 0, 3000), 15000))
+                    step_result['success'] = True
+
                 elif step_data['action_type'] == 'assert':
                     # URL 断言不需要元素
                     resolved_assert_value = resolve_variables(step_data['assert_value'])
@@ -1326,6 +1563,24 @@ class TestExecutor(SelfHealMixin):
                         else:
                             step_result['error'] = format_assert_failure(
                                 'urlEquals', resolved_assert_value, current_url,
+                                original_value=step_data['assert_value'])
+                    elif step_data['assert_type'] == 'textContains':
+                        # matcher 生成的断言步骤带元素时走别处；无元素的 textContains
+                        # 按「页面文本包含」断言，期望值为 URL 片段时兜底比较当前 URL
+                        body_text = ''
+                        try:
+                            body_text = self.current_page.inner_text('body') or ''
+                        except Exception as body_err:
+                            logger.info(f"  ⚠️ 读取页面文本失败: {str(body_err)[:80]}")
+                        if resolved_assert_value in body_text:
+                            step_result['success'] = True
+                        elif resolved_assert_value in current_url:
+                            logger.info("  ✓ 页面文本未命中，但当前 URL 包含期望值（跳转断言兜底）")
+                            step_result['success'] = True
+                        else:
+                            step_result['error'] = format_assert_failure(
+                                'textContains', resolved_assert_value,
+                                body_text[:200] or '(页面文本为空)',
                                 original_value=step_data['assert_value'])
                     else:
                         step_result['error'] = f"✗ 不支持的URL断言类型: {step_data['assert_type']}"
@@ -2427,6 +2682,8 @@ class TestExecutor(SelfHealMixin):
 
                     # 解析输入值中的变量表达式
                     resolved_value = resolve_variables(step_data['input_value'])
+                    # 编排凭据注入：登录类输入步骤用真实凭据替换占位值
+                    resolved_value = self._inject_login_value(resolved_value, step_data.get('description'))
 
                     for attempt in range(max_retries):
                         try:
@@ -2585,6 +2842,23 @@ class TestExecutor(SelfHealMixin):
                         else:
                             step_result['error'] = format_assert_failure(
                                 'urlEquals', resolved_assert_value, current_url,
+                                original_value=step_data['assert_value'])
+                    elif step_data['assert_type'] == 'textContains':
+                        # Selenium 分支同样支持文本断言（URL 兜底）
+                        body_text = ''
+                        try:
+                            body_text = driver.find_element(By.TAG_NAME, 'body').text or ''
+                        except Exception as body_err:
+                            logger.info(f"  ⚠️ 读取页面文本失败: {str(body_err)[:80]}")
+                        if resolved_assert_value in body_text:
+                            step_result['success'] = True
+                        elif resolved_assert_value in current_url:
+                            logger.info("  ✓ 页面文本未命中，但当前 URL 包含期望值（跳转断言兜底）")
+                            step_result['success'] = True
+                        else:
+                            step_result['error'] = format_assert_failure(
+                                'textContains', resolved_assert_value,
+                                body_text[:200] or '(页面文本为空)',
                                 original_value=step_data['assert_value'])
                     else:
                         step_result['error'] = f"✗ 不支持的URL断言类型: {step_data['assert_type']}"

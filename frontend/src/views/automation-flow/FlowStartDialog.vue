@@ -35,6 +35,25 @@
         />
         <div class="hint-text">{{ $t('automationFlow.uiBaseUrlHint') }}</div>
       </el-descriptions-item>
+      <el-descriptions-item :label="$t('automationFlow.loginCredential')" :span="2">
+        <div class="cred-row">
+          <el-input
+            v-model="loginUsername"
+            size="small"
+            clearable
+            :placeholder="$t('automationFlow.loginUsername')"
+            class="mr8"
+          />
+          <el-input
+            v-model="loginPassword"
+            size="small"
+            clearable
+            show-password
+            :placeholder="$t('automationFlow.loginPassword')"
+          />
+        </div>
+        <div class="hint-text">{{ $t('automationFlow.loginCredentialHint') }}</div>
+      </el-descriptions-item>
       <el-descriptions-item :label="$t('automationFlow.sourceRun')" :span="2">
         <el-select
           v-model="sourceRunId"
@@ -95,6 +114,8 @@ const pipelineRuns = ref([])
 const uiBaseUrl = ref('')
 const projectInfo = ref(null)
 const submitting = ref(false)
+const loginUsername = ref('')
+const loginPassword = ref('')
 
 // 默认分配规则：ui/functional（功能用例即界面操作）→ UI；api 本批次禁用改跳过；其余跳过
 function defaultTarget(testType) {
@@ -113,6 +134,8 @@ watch(visible, async (v) => {
   // 接口分支 B3 前不可选：把默认 api 降为 skip
   rows.value.forEach(r => { if (r.target === 'api') r.target = 'skip' })
   sourceRunId.value = null
+  loginUsername.value = ''
+  loginPassword.value = ''
 
   // 项目环境信息：优先用列表页项目筛选，取 ui_base_url；未配置则回退默认环境的 base_url
   const pid = props.projectId ? Number(props.projectId) : (Number(route.query.project) || null)
@@ -182,6 +205,11 @@ async function submit() {
       source_run_id: sourceRunId.value || null,
       // 项目未配置时允许对话框补填；空项目会被服务端回写记住
       ui_base_url: (uiBaseUrl.value || '').trim(),
+      // 登录凭据（可选）：两个都填了才提交，后端加密落库
+      ...(loginUsername.value && loginPassword.value ? {
+        login_username: loginUsername.value.trim(),
+        login_password: loginPassword.value,
+      } : {}),
     }
     const res = await createFlow(payload)
     ElMessage.success(t('automationFlow.started'))
@@ -220,5 +248,14 @@ defineExpose({})
   font-size: 12px;
   color: #909399;
   margin-top: 4px;
+}
+
+.cred-row {
+  display: flex;
+  gap: 8px;
+}
+
+.mr8 {
+  margin-right: 8px;
 }
 </style>

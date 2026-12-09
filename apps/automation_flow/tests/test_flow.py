@@ -772,3 +772,100 @@ class B5ProductionReadinessTests(TestCase):
             _execute_ui_branch(flow)
         self.assertIn('http://frozen-host', str(ctx.exception))
         self.assertIn('http://changed-host', str(ctx.exception))
+
+
+class BindingTests(TestCase):
+    """人工绑定：面板数据（binding_items）+ 批量绑定（bind_steps）。"""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.owner = User.objects.create_user(username='bind-owner', password='x')
+        self.other = User.objects.create_user(username='bind-other', password='x')
+        self.project = _mk_project(self.owner, name='绑定项目',
+                                   ui_base_url='http://127.0.0.1:8000')
+        self.el_ok = _mk_element(self.project, '某按钮@/index', description='页面上的按钮')
+        self.case = _mk_core_case(self.project)
+        self.client.force_authenticate(user=self.owner)
+
+    def _mk_flow_with_binding(self):
+        """造一个含 [需人工绑定] 步骤的已完成编排（步骤文本与元素全无关）。"""
+        self.case.steps = '1. 点击一个非常独特的不存在按钮xyzq'
+        self.case.save()
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.owner,
+            source_case_ids=[self.case.id], allocation={str(self.case.id): 'ui'},
+            ui_base_url='http://127.0.0.1:8000',
+        )
+        with mock.patch('apps.automation_flow.services.LongRunningTaskRunner') as mr:
+            mr.return_value.status = 'success'
+            run_flow(str(flow.id))
+        flow.refresh_from_db()
+        return flow
+
+    def _need_step(self, flow):
+        from apps.ui_automation.models import TestCaseStep
+        return TestCaseStep.objects.filter(
+            test_case__in=flow.artifacts['ui_case_ids'],
+            description__startswith='[需人工绑定] ').first()
+
+    def test_binding_items_lists_pending_steps_and_elements(self):
+        flow = self._mk_flow_with_binding()
+        resp = self.client.get(
+            f'/api/automation-flow/flows/{flow.id}/binding_items/')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertGreaterEqual(len(data['items']), 1)
+        self.assertIn('不存在按钮xyzq', data['items'][0]['description'])
+        self.assertEqual(data['items'][0]['step_id'], self._need_step(flow).id)
+        self.assertGreaterEqual(len(data['elements']), 1)
+        self.assertEqual(data['needs_manual_binding'],
+                         flow.artifacts.get('needs_manual_binding'))
+
+    def test_bind_steps_clears_flag_and_refreshes_counts(self):
+        flow = self._mk_flow_with_binding()
+        step = self._need_step(flow)
+        resp = self.client.post(
+            f'/api/automation-flow/flows/{flow.id}/bind_steps/',
+            {'bindings': [{'step_id': step.id, 'element_id': self.el_ok.id}]},
+            format='json')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()['bound'], 1)
+        self.assertEqual(resp.json()['needs_manual_binding'], 0)
+        step.refresh_from_db()
+        self.assertEqual(step.element_id, self.el_ok.id)
+        self.assertFalse(step.description.startswith('[需人工绑定]'))
+        flow.refresh_from_db()
+        self.assertEqual(flow.artifacts.get('needs_manual_binding'), 0)
+
+    def test_bind_steps_forbidden_for_non_creator(self):
+        from apps.projects.models import ProjectMember
+        ProjectMember.objects.create(project=self.project, user=self.other)
+        flow = self._mk_flow_with_binding()
+        step = self._need_step(flow)
+        self.client.force_authenticate(user=self.other)
+        resp = self.client.post(
+            f'/api/automation-flow/flows/{flow.id}/bind_steps/',
+            {'bindings': [{'step_id': step.id, 'element_id': self.el_ok.id}]},
+            format='json')
+        self.assertEqual(resp.status_code, 403)
+
+    def test_bind_steps_rejects_foreign_project_element(self):
+        other_project = _mk_project(self.owner, name='别的项目')
+        foreign_el = _mk_element(other_project, '外来元素')
+        flow = self._mk_flow_with_binding()
+        step = self._need_step(flow)
+        resp = self.client.post(
+            f'/api/automation-flow/flows/{flow.id}/bind_steps/',
+            {'bindings': [{'step_id': step.id, 'element_id': foreign_el.id}]},
+            format='json')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()['bound'], 0)
+        self.assertEqual(len(resp.json()['errors']), 1)
+        step.refresh_from_db()
+        self.assertIsNone(step.element)
+
+    def test_bind_steps_requires_bindings(self):
+        flow = self._mk_flow_with_binding()
+        resp = self.client.post(
+            f'/api/automation-flow/flows/{flow.id}/bind_steps/', {}, format='json')
+        self.assertEqual(resp.status_code, 400)

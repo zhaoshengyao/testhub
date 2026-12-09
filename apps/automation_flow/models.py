@@ -78,6 +78,9 @@ class AutomationFlowRun(models.Model):
         'pipeline.PipelineRun', on_delete=models.SET_NULL, null=True, blank=True,
         related_name='automation_flows', verbose_name='快照来源流水线')
 
+    # 输入配置：登录凭据经 VariableCrypto 加密后存 credentials_enc，仅在执行子进程内存解密
+    input_config = models.JSONField(default=dict, blank=True, verbose_name='输入配置(含加密凭据)')
+
     artifacts = models.JSONField(default=dict, blank=True, verbose_name='产物')
     stage_logs = models.JSONField(default=list, blank=True, verbose_name='阶段日志')
 

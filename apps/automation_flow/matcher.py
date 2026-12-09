@@ -110,6 +110,12 @@ def match_element_by_description(project, step_text, page_hint=None):
         # label 精确出现在步骤文本中 → 强信号加分
         if name_label and len(name_label) >= 2 and name_label in (step_text or ''):
             score = min(1.0, score + 0.3)
+        else:
+            # 核心词包含：元素名去掉类型后缀后的核心词出现在步骤文本
+            # （如元素「用户名输入框」核心词「用户名」∈ 步骤「输入正确的用户名」）
+            core = re.sub(r'(输入框|文本框|下拉框|复选框|单选框|按钮|链接|图标|标签|字段|页面|弹窗|对话框)+$', '', name_label or '').strip()
+            if len(core) >= 2 and core in (step_text or ''):
+                score = min(1.0, score + 0.3)
         if score > best_score:
             best, best_score = el, score
 

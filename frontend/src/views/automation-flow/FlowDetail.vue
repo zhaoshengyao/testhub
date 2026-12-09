@@ -67,8 +67,12 @@
           </el-tooltip>
         </div>
       </template>
-      <el-table :data="caseMapRows" stripe size="small">
+      <el-table :data="caseMapRows" stripe size="small" max-height="320">
+          <el-table-column type="index" :label="$t('automationFlow.seq')" width="60" />
           <el-table-column prop="core_id" :label="$t('automationFlow.uiCases') + ' ID'" width="110" />
+          <el-table-column prop="title" :label="$t('automationFlow.caseTitle')" min-width="200" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.title || '-' }}</template>
+          </el-table-column>
           <el-table-column prop="status" :label="$t('automationFlow.flowStatus')" width="120">
             <template #default="{ row }">
               <el-tag size="small" :type="row.status === 'generated' ? 'success' : (row.status === 'skipped' ? 'info' : 'warning')">
@@ -85,6 +89,56 @@
           </el-table-column>
           <el-table-column prop="reason" label="Reason" min-width="180" show-overflow-tooltip />
         </el-table>
+    </el-card>
+
+    <!-- 人工绑定 -->
+    <el-card shadow="never" class="mb16">
+      <template #header>
+        <div class="card-header">
+          <span>{{ $t('automationFlow.bindingPanel') }}（{{ bindingItems.length }}）</span>
+          <el-button
+            v-if="canOperate && bindingItems.length"
+            type="primary" size="small"
+            :loading="bindingSaving"
+            @click="saveAllBindings"
+          >{{ $t('automationFlow.bindAll') }}</el-button>
+        </div>
+      </template>
+      <el-alert :title="$t('automationFlow.bindingPanelTip')" type="info" :closable="false" class="mb8" />
+      <el-empty v-if="!bindingItems.length" :description="$t('automationFlow.noBindingItems')" :image-size="60" />
+      <el-table v-else :data="bindingItems" stripe size="small">
+        <el-table-column prop="case_title" :label="$t('automationFlow.caseTitle')" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="step_number" :label="$t('automationFlow.stepNo')" width="80" />
+        <el-table-column prop="description" :label="$t('automationFlow.stepDesc')" min-width="220" show-overflow-tooltip />
+        <el-table-column :label="$t('automationFlow.suggestedElement')" width="160">
+          <template #default="{ row }">
+            <span v-if="row.suggested_element_id">{{ elementName(row.suggested_element_id) }}（{{ row.confidence }}）</span>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="$t('automationFlow.bindElement')" min-width="230">
+          <template #default="{ row }">
+            <el-select
+              v-model="row.selected_element_id" filterable size="small"
+              :placeholder="$t('automationFlow.bindElementPlaceholder')" style="width: 100%"
+            >
+              <el-option
+                v-for="el in bindingElements" :key="el.id"
+                :label="`${el.name}（${el.page || '-'}）`" :value="el.id"
+              />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column :label="$t('automationFlow.reportActions')" width="90">
+          <template #default="{ row }">
+            <el-button
+              size="small" type="primary" link
+              :disabled="!row.selected_element_id" :loading="row.saving"
+              @click="saveBinding(row)"
+            >{{ $t('automationFlow.bindSave') }}</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
     </el-card>
 
     <!-- 执行与产物 -->
@@ -195,7 +249,63 @@
                 {{ r.content?.confirm_comment || '-' }}
               </el-descriptions-item>
             </el-descriptions>
-            <pre class="report-json">{{ JSON.stringify(r, null, 2) }}</pre>
+            <!-- 执行结果 -->
+            <div v-if="(r.summary?.executions || []).length" class="report-section-title">
+              {{ $t('automationFlow.reportExecResults') }}
+            </div>
+            <el-table
+              v-if="(r.summary?.executions || []).length"
+              :data="r.summary.executions" stripe size="small" class="mb8"
+            >
+              <el-table-column :label="$t('automationFlow.reportSource')" width="90">
+                <template #default="{ row }">{{ row.source === 'ui' ? 'UI' : 'API' }}</template>
+              </el-table-column>
+              <el-table-column prop="id" label="ID" width="90" />
+              <el-table-column prop="status" :label="$t('automationFlow.flowStatus')" width="120" />
+              <el-table-column prop="passed" :label="$t('automationFlow.summaryPassed')" width="90" />
+              <el-table-column prop="failed" :label="$t('automationFlow.summaryFailed')" width="90" />
+              <el-table-column prop="total" :label="$t('automationFlow.reportTotal')" width="90" />
+              <el-table-column :label="$t('automationFlow.reportActions')" min-width="120">
+                <template #default="{ row }">
+                  <el-link
+                    v-if="row.source === 'ui'" type="primary"
+                    @click="$router.push(`/ui-automation/executions/${row.id}`)"
+                  >{{ $t('automationFlow.viewUiExecution') }}</el-link>
+                  <span v-else>{{ row.allure ? $t('automationFlow.reports') : '-' }}</span>
+                </template>
+              </el-table-column>
+            </el-table>
+
+            <!-- 用例明细 -->
+            <div class="report-section-title">{{ $t('automationFlow.reportCaseDetail') }}</div>
+            <el-table :data="caseMapReportRows(r)" stripe size="small" max-height="320" class="mb8">
+              <el-table-column type="index" :label="$t('automationFlow.seq')" width="60" />
+              <el-table-column prop="core_id" :label="$t('automationFlow.uiCases') + ' ID'" width="110" />
+              <el-table-column prop="title" :label="$t('automationFlow.caseTitle')" min-width="200" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.title || '-' }}</template>
+              </el-table-column>
+              <el-table-column prop="status" :label="$t('automationFlow.flowStatus')" width="110">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="row.status === 'generated' ? 'success' : (row.status === 'skipped' ? 'info' : 'warning')">
+                    {{ row.status }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="ui_case_id" label="UI Case ID" width="110" />
+              <el-table-column prop="steps" :label="$t('automationFlow.caseCount')" width="90" />
+              <el-table-column prop="needs_binding" :label="$t('automationFlow.needsBinding')" width="110">
+                <template #default="{ row }">
+                  <span :class="{ 'binding-warn': row.needs_binding > 0 }">{{ row.needs_binding || 0 }}</span>
+                </template>
+              </el-table-column>
+            </el-table>
+
+            <!-- 原始数据（折叠） -->
+            <el-collapse class="report-raw">
+              <el-collapse-item :title="$t('automationFlow.reportRawJson')" name="raw">
+                <pre class="report-json">{{ JSON.stringify(r, null, 2) }}</pre>
+              </el-collapse-item>
+            </el-collapse>
           </el-tab-pane>
         </el-tabs>
       </div>
@@ -227,8 +337,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import {
-  confirmFlowDefects, generateFinalReport, getFlowDefects, getFlowDetail, getFlowReports,
-  isActiveStatus, retryFlow, statusTagType,
+  bindSteps, confirmFlowDefects, generateFinalReport, getBindingItems, getFlowDefects,
+  getFlowDetail, getFlowReports, isActiveStatus, retryFlow, statusTagType,
 } from '@/api/automationFlow'
 import { connectFlow } from '@/utils/taskSocket'
 
@@ -243,6 +353,10 @@ const activeReport = ref('1')
 const defectRows = ref([])
 const defectSelection = ref([])
 const defectComment = ref('')
+// 人工绑定面板
+const bindingItems = ref([])
+const bindingElements = ref([])
+const bindingSaving = ref(false)
 // B5：操作权限（后端 retrieve 注入 can_operate = 创建人/管理员）
 const canOperate = computed(() => flow.value.can_operate !== false)
 // B5：WS 实时推送（断线自动回退 5s 轮询）
@@ -258,14 +372,22 @@ const STAGES = computed(() => [
   { key: 'completed', label: t('automationFlow.status.completed') },
 ])
 
-const STAGE_ORDER = ['created', 'queued', 'allocating', 'generating_ui', 'generating_api', 'executing', 'reporting_initial', 'awaiting_confirmation', 'reporting_final', 'completed']
+// 状态 → 显示节点索引（STAGES 共 5 节点；completed=5 表示越过末节点使全部亮绿）
+const STAGE_INDEX = {
+  created: 0, queued: 0, allocating: 0,
+  generating_ui: 1, generating_api: 1,
+  executing: 2,
+  reporting_initial: 3, awaiting_confirmation: 3,
+  reporting_final: 4,
+  completed: 5,
+}
 
 const activeStep = computed(() => {
-  const idx = STAGE_ORDER.indexOf(flow.value.status)
+  const idx = STAGE_INDEX[flow.value.status] ?? 0
   if (flow.value.status === 'failed' || flow.value.status === 'cancelled') {
-    return Math.max(0, STAGE_ORDER.indexOf(flow.value.current_stage))
+    return STAGE_INDEX[flow.value.current_stage] ?? 0
   }
-  return Math.max(0, idx)
+  return Math.min(Math.max(0, idx), STAGES.value.length)
 })
 
 const canRetry = computed(() => ['failed', 'cancelled', 'completed'].includes(flow.value.status))
@@ -276,6 +398,7 @@ const caseMapRows = computed(() => {
   const cm = flow.value.artifacts?.case_map || {}
   return Object.entries(cm).map(([coreId, v]) => ({
     core_id: coreId,
+    title: v.title || '',
     status: v.status,
     ui_case_id: v.ui_case_id || '-',
     steps: v.steps ?? '-',
@@ -283,6 +406,20 @@ const caseMapRows = computed(() => {
     reason: v.reason || '',
   }))
 })
+
+// 报告用例明细：content.case_map 优先，title 缺失时从 artifacts（detail API 已兜底）合并
+const caseMapReportRows = (r) => {
+  const cm = r.content?.case_map || {}
+  const artifactMap = flow.value.artifacts?.case_map || {}
+  return Object.entries(cm).map(([coreId, v]) => ({
+    core_id: coreId,
+    title: v.title || artifactMap[coreId]?.title || '',
+    status: v.status,
+    ui_case_id: v.ui_case_id || '-',
+    steps: v.steps ?? '-',
+    needs_binding: v.needs_binding ?? 0,
+  }))
+}
 
 const formatTime = (ts) => {
   if (!ts) return '-'
@@ -296,6 +433,7 @@ async function fetchFlow() {
     const res = await getFlowDetail(route.params.id)
     flow.value = res.data
     fetchDefects()
+    fetchBindingItems()
   } catch (e) {
     // B5：不可见/不存在时给出明确提示并回列表（此前只 console.error）
     const code = e?.response?.status
@@ -321,9 +459,75 @@ async function fetchDefects(force = false) {
   }
 }
 
+// 人工绑定：拉取待绑定步骤 + 项目元素候选
+async function fetchBindingItems() {
+  if (!flow.value.artifacts?.ui_case_ids?.length) return
+  try {
+    const res = await getBindingItems(route.params.id)
+    bindingItems.value = (res.data.items || []).map((it) => ({
+      ...it,
+      selected_element_id: it.suggested_element_id || null,
+    }))
+    bindingElements.value = res.data.elements || []
+  } catch (e) {
+    console.error('fetch binding items failed', e)
+  }
+}
+
+const elementName = (id) =>
+  bindingElements.value.find((e) => e.id === id)?.name || `#${id}`
+
+// 人工绑定：单行保存
+async function saveBinding(row) {
+  row.saving = true
+  try {
+    const res = await bindSteps(route.params.id, [
+      { step_id: row.step_id, element_id: row.selected_element_id },
+    ])
+    const data = res.data || {}
+    if (data.errors?.length) {
+      ElMessage.error(data.errors[0]?.detail || String(data.errors[0]))
+    } else {
+      ElMessage.success(t('automationFlow.bindDone'))
+    }
+    await fetchBindingItems()
+    fetchFlow()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.detail || String(e))
+  } finally {
+    row.saving = false
+  }
+}
+
+// 人工绑定：批量保存（选中推荐/手选元素的行一起提交）
+async function saveAllBindings() {
+  const rows = bindingItems.value.filter((r) => r.selected_element_id)
+  if (!rows.length) return
+  bindingSaving.value = true
+  try {
+    const res = await bindSteps(
+      route.params.id,
+      rows.map((r) => ({ step_id: r.step_id, element_id: r.selected_element_id })),
+    )
+    const data = res.data || {}
+    if (data.errors?.length) {
+      ElMessage.warning(
+        t('automationFlow.bindPartial', { ok: data.bound, err: data.errors.length }),
+      )
+    } else {
+      ElMessage.success(t('automationFlow.bindAllDone', { n: data.bound }))
+    }
+    await fetchBindingItems()
+    fetchFlow()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.detail || String(e))
+  } finally {
+    bindingSaving.value = false
+  }
+}
+
 // B4：确认缺陷（勾选=有效并转 open，未勾选=删除）
-async function confirmDefects() {
-  const selected = defectSelection.value.length
+async function confirmDefects() {  const selected = defectSelection.value.length
   const rest = defectRows.value.length - selected
   try {
     await ElMessageBox.confirm(
@@ -488,6 +692,15 @@ onBeforeUnmount(() => {
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+.report-section-title {
+  font-weight: 600;
+  margin: 8px 0;
+}
+
+.report-raw {
+  margin-top: 8px;
 }
 
 .empty-text {

@@ -46,6 +46,26 @@ export default {
     noFlows: '暂无编排记录',
     noFlowsTip: '在测试用例列表勾选用例后点「启动自动化编排」开始',
 
+    // 列表页统计与结果
+    statAll: '全部编排',
+    statActive: '执行中',
+    statAwaiting: '待缺陷确认',
+    statCompleted: '已完成',
+    statFailed: '失败',
+    execResult: '执行结果',
+    execRunning: '执行中…',
+    caseAssets: '用例资产',
+    assetCases: '用例',
+    assetGenerated: '已生成',
+    assetBinding: '待绑定',
+    relJustNow: '刚刚',
+    relMinutesAgo: '{n} 分钟前',
+    relHoursAgo: '{n} 小时前',
+    relDaysAgo: '{n} 天前',
+    roundLabel: '第{n}轮',
+    allProjects: '全部项目',
+    seq: '序号',
+
     // 详情页
     back: '返回列表',
     stageProgress: '阶段进度',
@@ -54,6 +74,17 @@ export default {
     artifacts: '生成产物',
     caseMap: '用例映射',
     caseMapTip: '核心用例 → 生成结果的映射；「需人工绑定」的步骤请在 UI 自动化模块补齐元素',
+    caseTitle: '用例标题',
+    loginCredential: '登录凭据（可选）',
+    loginCredentialHint: '填写被测系统的登录账号/密码（加密存储），执行时自动共享登录态，业务用例不再被弹回登录页',
+    loginUsername: '账号',
+    loginPassword: '密码',
+    reportExecResults: '执行结果',
+    reportSource: '来源',
+    reportTotal: '总数',
+    reportActions: '操作',
+    reportCaseDetail: '用例明细',
+    reportRawJson: '原始数据 (JSON)',
     uiCases: 'UI 用例',
     uiExecution: 'UI 执行记录',
     viewUiExecution: '查看执行',
@@ -91,6 +122,21 @@ export default {
     // B5 生产化
     flowNotFound: '编排不存在或无权访问',
     defectReadonlyTip: '您不是该编排的创建人，缺陷确认仅创建人或管理员可操作，以下清单只读',
+
+    // 人工绑定
+    bindingPanel: '人工绑定',
+    bindingPanelTip: '为「需人工绑定」的步骤选择页面元素后保存；绑定完成重跑编排即可执行这些步骤',
+    noBindingItems: '没有需要人工绑定的步骤',
+    stepNo: '步骤',
+    stepDesc: '步骤描述',
+    suggestedElement: '推荐元素',
+    bindElement: '绑定元素',
+    bindElementPlaceholder: '搜索并选择元素',
+    bindSave: '绑定',
+    bindAll: '全部绑定',
+    bindDone: '绑定成功',
+    bindAllDone: '已绑定 {n} 个步骤',
+    bindPartial: '已绑定 {ok} 个，{err} 个失败',
 
     // 状态
     status: {

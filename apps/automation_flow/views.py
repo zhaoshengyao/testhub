@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from django.db.models import Count, IntegerField, OuterRef, Q, Subquery
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -10,8 +11,27 @@ from .models import AutomationFlowRun, AutomationReport
 from .serializers import (
     AutomationFlowCreateSerializer,
     AutomationFlowRunSerializer,
+    AutomationFlowRunListSerializer,
 )
 from . import services
+
+
+def annotate_round_no(qs):
+    """同一项目内按创建顺序的轮次号（第 N 轮）。
+
+    用标量子查询而非窗口注解：外层再按状态/项目筛选时轮次不受影响
+    （同项目内 created_at 并列时以 id 兜底，保证序号稳定）。
+    """
+    round_sq = Subquery(
+        AutomationFlowRun.objects.filter(
+            project_id=OuterRef('project_id'),
+        ).filter(
+            Q(created_at__lt=OuterRef('created_at'))
+            | Q(created_at=OuterRef('created_at'), id__lte=OuterRef('id')),
+        ).values('project_id').annotate(c=Count('id')).values('c')[:1],
+        output_field=IntegerField(),
+    )
+    return qs.annotate(round_no=round_sq)
 
 
 class AutomationFlowViewSet(viewsets.ModelViewSet):
@@ -26,28 +46,69 @@ class AutomationFlowViewSet(viewsets.ModelViewSet):
     serializer_class = AutomationFlowRunSerializer
     http_method_names = ['get', 'post', 'delete', 'head', 'options']
 
+    def get_serializer_class(self):
+        # 列表用瘦身版（不含 artifacts/stage_logs，响应从 ~5MB 降到 KB 级）
+        if self.action == 'list':
+            return AutomationFlowRunListSerializer
+        return AutomationFlowRunSerializer
+
     def get_queryset(self):
         qs = AutomationFlowRun.objects.select_related(
             'project', 'creator', 'api_environment', 'source_run'
         ).prefetch_related('reports')
+        status = self.request.query_params.get('status')
+        if status == 'active':
+            # 与前端 ACTIVE_STATUSES 同口径：排队/前置态 + 运行态合集
+            qs = qs.filter(status__in=[
+                AutomationFlowRun.STATUS_CREATED, AutomationFlowRun.STATUS_QUEUED,
+                *AutomationFlowRun.STATUS_RUNNING,
+            ])
+        elif status:
+            qs = qs.filter(status=status)
+        project = self.request.query_params.get('project')
+        if project:
+            qs = qs.filter(project_id=project)
+        qs = annotate_round_no(qs)
         if self.request.user.is_staff or self.request.user.is_superuser:
             return qs
         return qs.filter(
             project__members=self.request.user) | qs.filter(creator=self.request.user)
 
     def retrieve(self, request, *args, **kwargs):
-        """详情：附加 can_operate（创建人/管理员，B5 D4）供前端收敛操作按钮。"""
+        """详情：附加 can_operate（创建人/管理员，B5 D4）供前端收敛操作按钮；
+        case_map 兼容历史数据——缺失 title 的条目按核心用例补齐，供用例映射表展示。"""
         flow = self.get_object()
         data = AutomationFlowRunSerializer(flow, context={'request': request}).data
         data['can_operate'] = (
             flow.creator_id == request.user.id
             or request.user.is_staff or request.user.is_superuser)
+        cm = ((data.get('artifacts') or {}).get('case_map') or {})
+        missing_ids = [int(k) for k, v in cm.items()
+                       if isinstance(v, dict) and not v.get('title') and str(k).isdigit()]
+        if missing_ids:
+            from apps.testcases.models import TestCase as CoreTestCase
+            titles = dict(CoreTestCase.objects.filter(id__in=missing_ids)
+                          .values_list('id', 'title'))
+            for k, v in cm.items():
+                if isinstance(v, dict) and not v.get('title') and str(k).isdigit():
+                    v['title'] = titles.get(int(k)) or f'核心用例-{k}'
+            data['artifacts']['case_map'] = cm
         return Response(data)
 
     def create(self, request, *args, **kwargs):
         serializer = AutomationFlowCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        # 编排互斥：同项目同时只允许一个编排运行。并行批次会同时开多个浏览器
+        # 挤爆本机资源（页面加载慢→元素等待超时误报），共享登录 session 也互相干扰
+        busy_exists = AutomationFlowRun.objects.filter(
+            project_id=data['project_id'],
+            status__in=[AutomationFlowRun.STATUS_QUEUED, *AutomationFlowRun.STATUS_RUNNING],
+        ).exists()
+        if busy_exists:
+            return Response(
+                {'detail': '该项目已有编排正在运行，请等待其完成（或取消）后再启动新编排'},
+                status=status.HTTP_400_BAD_REQUEST)
         try:
             flow = services.create_flow(
                 user=request.user,
@@ -57,6 +118,8 @@ class AutomationFlowViewSet(viewsets.ModelViewSet):
                 api_environment_id=data.get('api_environment_id'),
                 source_run_id=data.get('source_run_id'),
                 ui_base_url=data.get('ui_base_url') or '',
+                login_username=data.get('login_username') or '',
+                login_password=data.get('login_password') or '',
             )
             services.enqueue_flow(flow)
         except ValueError as exc:
@@ -98,6 +161,15 @@ class AutomationFlowViewSet(viewsets.ModelViewSet):
         denied = self._require_owner(request, flow)
         if denied:
             return denied
+        # 与 create 相同的编排互斥：同项目存在其他运行态编排时禁止重跑
+        busy_exists = AutomationFlowRun.objects.filter(
+            project_id=flow.project_id,
+            status__in=[AutomationFlowRun.STATUS_QUEUED, *AutomationFlowRun.STATUS_RUNNING],
+        ).exclude(id=flow.id).exists()
+        if busy_exists:
+            return Response(
+                {'detail': '该项目已有编排正在运行，请等待其完成（或取消）后再重跑'},
+                status=status.HTTP_400_BAD_REQUEST)
         try:
             flow = services.retry_flow(flow, request.user)
         except ValueError as exc:
@@ -122,6 +194,27 @@ class AutomationFlowViewSet(viewsets.ModelViewSet):
         """B4：待确认缺陷清单（详情页确认面板数据源）。"""
         flow = self.get_object()
         return Response(services.list_flow_defects(flow))
+
+    @action(detail=True, methods=['get'])
+    def binding_items(self, request, pk=None):
+        """人工绑定面板：待绑定 UI 步骤 + 项目元素候选（含推荐）。"""
+        flow = self.get_object()
+        return Response(services.list_binding_items(flow))
+
+    @action(detail=True, methods=['post'])
+    def bind_steps(self, request, pk=None):
+        """人工绑定：批量把元素绑到 UI 步骤，清除 [需人工绑定] 标记。"""
+        flow = self.get_object()
+        denied = self._require_owner(request, flow)
+        if denied:
+            return denied
+        try:
+            result = services.bind_manual_elements(
+                flow, request.data.get('bindings'))
+        except ValueError as exc:
+            return Response({'detail': str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(result)
 
     @action(detail=True, methods=['post'])
     def confirm_defects(self, request, pk=None):
