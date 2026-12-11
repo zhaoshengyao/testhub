@@ -1265,7 +1265,7 @@ class TestExecutor(SelfHealMixin):
                                 if self._can_self_heal() and self._is_locator_error(e):
                                     healed = self._heal_via_llm(
                                         self.current_page, element_name, 'click', locator_strategy, locator_value, backups,
-                                        element_ref=step_data.get('id'))
+                                        element_ref=(step_data.get('element') or {}).get('id'))
                                     if healed:
                                         locator_strategy, locator_value = healed
                                         selector = self._pw_selector_for(locator_strategy, locator_value)
@@ -1310,7 +1310,7 @@ class TestExecutor(SelfHealMixin):
                         if not retried and self._can_self_heal() and self._is_locator_error(e):
                             healed = self._heal_via_llm(
                                 self.current_page, element_name, 'input', locator_strategy, locator_value, backups,
-                                element_ref=step_data.get('id'))
+                                element_ref=(step_data.get('element') or {}).get('id'))
                             if healed:
                                 locator_strategy, locator_value = healed
                                 selector = self._pw_selector_for(locator_strategy, locator_value)
@@ -1698,6 +1698,71 @@ class TestExecutor(SelfHealMixin):
                     logger.info(f"  - 目标索引: {final_target_index}")
                     logger.info(f"  - 页面标题: {self.current_page.title()}")
                     logger.info("  - self.current_page已更新为新页面")
+
+                elif step_data['action_type'] == 'openUrl':
+                    # 地址栏导航类步骤（automation_flow 生成器标记）：直接 goto，
+                    # 对象是浏览器地址栏而非页面元素，无需绑定
+                    target = resolve_variables(step_data.get('input_value') or '')
+                    if not target:
+                        m = re.search(
+                            r'(https?://[^\s，。；」"\'）)]+|/[A-Za-z0-9_\-/]+)',
+                            step_data.get('description') or '')
+                        target = m.group(1) if m else ''
+                    if not target:
+                        step_result['error'] = '✗ openUrl 缺少目标地址（input_value 与描述均未提供）'
+                    else:
+                        if not target.startswith('http'):
+                            base = ''
+                            try:
+                                base = (self.test_suite.project.ui_base_url or '').rstrip('/')
+                            except Exception:
+                                pass
+                            target = base + target if target.startswith('/') else f'{base}/{target}'
+                        self.current_page.goto(target, wait_until='domcontentloaded', timeout=30000)
+                        try:
+                            self.current_page.wait_for_load_state('networkidle', timeout=10000)
+                        except Exception:
+                            pass
+                        self.current_page.wait_for_timeout(800)
+                        step_result['result'] = target
+                        step_result['success'] = True
+                        logger.info(f"✓ 地址栏导航成功: {target}")
+
+                elif step_data['action_type'] in ('fill', 'click', 'getText', 'hover'):
+                    # 未绑定元素步骤兜底（[需人工绑定]）：LLM 看页面现场按步骤描述定位，
+                    # 成功则执行并在结果里携带定位信息，供编排侧自动登记元素并回填绑定
+                    desc = re.sub(r'^\[需人工绑定\]\s*', '', step_data.get('description') or '').strip()
+                    desc = desc or step_data['action_type']
+                    healed = None
+                    if self._can_self_heal():
+                        healed = self._heal_via_llm(
+                            self.current_page, desc, step_data['action_type'], '', '', [])
+                    if healed:
+                        strategy, value = healed
+                        selector_h = self._pw_selector_for(strategy, value)
+                        if step_data['action_type'] == 'fill':
+                            resolved_value = resolve_variables(step_data.get('input_value') or '')
+                            resolved_value = self._inject_login_value(resolved_value, step_data.get('description'))
+                            self.current_page.fill(selector_h, resolved_value, timeout=15000)
+                        elif step_data['action_type'] == 'click':
+                            self.current_page.click(selector_h, timeout=15000)
+                        elif step_data['action_type'] == 'getText':
+                            step_result['result'] = self.current_page.text_content(selector_h, timeout=15000)
+                        else:
+                            self.current_page.hover(selector_h, timeout=15000)
+                        step_result['success'] = True
+                        step_result['healed'] = True
+                        step_result['healed_locator'] = {'strategy': strategy, 'value': value}
+                        step_result['step_id'] = step_data.get('id')
+                        try:
+                            step_result['page_url'] = self.current_page.url
+                        except Exception:
+                            pass
+                        logger.info(f"✓ 未绑定步骤自愈执行成功: {desc} → {strategy}={value}")
+                    else:
+                        step_result['error'] = (
+                            f"✗ 步骤未绑定元素且自愈定位失败（LLM 未配置或定位不到），"
+                            f"请在编排详情人工绑定后重跑: {desc}")
 
         except Exception as e:
             # 格式化为详细的错误信息，与playwright_engine.py保持一致
@@ -2557,7 +2622,7 @@ class TestExecutor(SelfHealMixin):
                             if self._can_self_heal():
                                 healed = self._heal_via_llm(
                                     driver, element_name, 'click', locator_strategy, locator_value, backups,
-                                    element_ref=step_data.get('id'))
+                                    element_ref=(step_data.get('element') or {}).get('id'))
                                 if healed:
                                     locator_strategy, locator_value = healed
                                     by = self._by_for_strategy(locator_strategy)
@@ -2577,7 +2642,7 @@ class TestExecutor(SelfHealMixin):
                             if self._can_self_heal():
                                 healed = self._heal_via_llm(
                                     driver, element_name, 'input', locator_strategy, locator_value, backups,
-                                    element_ref=step_data.get('id'))
+                                    element_ref=(step_data.get('element') or {}).get('id'))
                                 if healed:
                                     locator_strategy, locator_value = healed
                                     by = self._by_for_strategy(locator_strategy)

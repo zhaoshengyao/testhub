@@ -214,7 +214,10 @@ def _call_llm_sync(config, messages: List[Dict], timeout: Optional[float] = None
                 'temperature': 0,
                 'stream': False,
             }
-            with httpx.Client(timeout=_timeout) as client:
+            # trust_env=False：LLM 端点是用户配置的内网地址，永不走系统代理——
+            # 实测（2026-12-11）代理工具写出的 NO_PROXY 含裸 IPv6 '[::1]'，
+            # httpx 解析代理环境时直接抛 Invalid port: ':1]'，导致每次自愈调用失败
+            with httpx.Client(timeout=_timeout, trust_env=False) as client:
                 resp = client.post(url, headers=headers, json=data)
                 if resp.status_code in (429, 403):
                     resp.raise_for_status()  # 触发 HTTPStatusError → 进入可重试分支

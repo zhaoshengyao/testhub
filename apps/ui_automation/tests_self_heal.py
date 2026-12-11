@@ -238,7 +238,7 @@ class SelfHealUnitTests(SimpleTestCase):
                 return {'choices': [{'message': {'content': '{"index": 1}'}}]}
 
         class _Client:
-            def __init__(self, timeout=None):
+            def __init__(self, timeout=None, **kwargs):  # 兼容 trust_env=False 等生产参数
                 self._timeout = timeout
 
             def __enter__(self):
@@ -433,7 +433,7 @@ class SelfHealLlmRetryTests(SimpleTestCase):
         ]
 
         class _Client:
-            def __init__(self, timeout=None):
+            def __init__(self, timeout=None, **kwargs):  # 兼容 trust_env=False 等生产参数
                 self._timeout = timeout
 
             def __enter__(self):
@@ -460,7 +460,7 @@ class SelfHealLlmRetryTests(SimpleTestCase):
         responses = [_fake_resp(429), _fake_resp(429), _fake_resp(429)]
 
         class _Client:
-            def __init__(self, timeout=None):
+            def __init__(self, timeout=None, **kwargs):  # 兼容 trust_env=False 等生产参数
                 self._timeout = timeout
 
             def __enter__(self):
@@ -487,7 +487,7 @@ class SelfHealLlmRetryTests(SimpleTestCase):
         captured = {'calls': 0}
 
         class _Client:
-            def __init__(self, timeout=None):
+            def __init__(self, timeout=None, **kwargs):  # 兼容 trust_env=False 等生产参数
                 self._timeout = timeout
 
             def __enter__(self):
