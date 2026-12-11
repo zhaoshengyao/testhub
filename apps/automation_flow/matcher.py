@@ -36,6 +36,30 @@ _STOPWORDS = {
 # 置信度阈值：低于此值视为弱匹配，宁可不绑
 CONFIDENCE_THRESHOLD = 0.34
 
+# 地址栏导航类步骤识别：对象是浏览器地址栏而非页面元素，
+# 执行时由脚本直接 goto，不进人工绑定清单、不做元素匹配。
+_ADDRESS_BAR_RE = re.compile(r'(地址栏|地址输入框|URL栏)')
+_URL_IN_TEXT_RE = re.compile(r'(https?://[^\s，。；」"\'）)]+|(?:^|[\s：:，])/[A-Za-z0-9_\-/]+)')
+
+
+def is_direct_nav_step(step_text):
+    """步骤文本是否为地址栏导航类（「在地址栏输入 /finance/dashboard」等）。
+
+    判定：文本提及地址栏，或本身含 URL/绝对路径（生成 AI 常省略「地址栏」字样）。
+    返回 (bool, url_or_None)——url 为提取到的目标地址（可能为 None，执行时取 input_value）。
+    """
+    text = (step_text or '').strip()
+    if not text:
+        return False, None
+    if _ADDRESS_BAR_RE.search(text):
+        m = _URL_IN_TEXT_RE.search(text)
+        return True, (m.group(1).strip().strip('：:，') if m else None)
+    # 未提地址栏但含明确 URL → 视为导航（如「访问 https://host/index」）
+    m = re.search(r'https?://[^\s，。；」"\'）)]+', text)
+    if m and ('访问' in text or '打开' in text or '跳转' in text or '输入' in text):
+        return True, m.group(0)
+    return False, None
+
 
 def _extract_keywords(text, stopwords=None):
     """从文本提取关键词：中文按 2-gram，英文/数字按词；stopwords 缺省为 UI 侧停用词表。"""
@@ -89,35 +113,51 @@ def match_element_by_description(project, step_text, page_hint=None):
     if not step_kw:
         return None, 0.0
 
+    def _best_in(qs, score_factor=1.0):
+        best, best_score = None, 0.0
+        for el in qs.iterator():
+            # Element.name 形如 "label@page_url"（_ensure_element 命名约定），也可解析
+            name_label = el.name.split('@')[0] if el.name else ''
+            candidate_text = f'{name_label} {el.description or ""}'
+            el_kw = _extract_keywords(candidate_text)
+            if not el_kw:
+                continue
+            overlap = step_kw & el_kw
+            if not overlap:
+                continue
+            # 置信度：重叠词数 / 步骤关键词数（元素关键词作分母会惩罚描述丰富的元素）
+            score = len(overlap) / len(step_kw)
+            # label 精确出现在步骤文本中 → 强信号加分
+            if name_label and len(name_label) >= 2 and name_label in (step_text or ''):
+                score = min(1.0, score + 0.3)
+            else:
+                # 核心词包含：元素名去掉类型后缀后的核心词出现在步骤文本
+                # （如元素「用户名输入框」核心词「用户名」∈ 步骤「输入正确的用户名」）
+                core = re.sub(r'(输入框|文本框|下拉框|复选框|单选框|按钮|链接|图标|标签|字段|页面|弹窗|对话框)+$', '', name_label or '').strip()
+                if len(core) >= 2 and core in (step_text or ''):
+                    score = min(1.0, score + 0.3)
+            score *= score_factor
+            if score > best_score:
+                best, best_score = el, score
+        return best, best_score
+
+    # 第一轮：页面内精确匹配
     qs = Element.objects.filter(project=project)
     if page_hint:
         # page_hint 是路径；Element.page 存的也是路径（可为空串）
         qs = qs.filter(page__istartswith=page_hint)
+    best, best_score = _best_in(qs)
 
-    best, best_score = None, 0.0
-    for el in qs.iterator():
-        # Element.name 形如 "label@page_url"（_ensure_element 命名约定），也可解析
-        name_label = el.name.split('@')[0] if el.name else ''
-        candidate_text = f'{name_label} {el.description or ""}'
-        el_kw = _extract_keywords(candidate_text)
-        if not el_kw:
-            continue
-        overlap = step_kw & el_kw
-        if not overlap:
-            continue
-        # 置信度：重叠词数 / 步骤关键词数（元素关键词作分母会惩罚描述丰富的元素）
-        score = len(overlap) / len(step_kw)
-        # label 精确出现在步骤文本中 → 强信号加分
-        if name_label and len(name_label) >= 2 and name_label in (step_text or ''):
-            score = min(1.0, score + 0.3)
-        else:
-            # 核心词包含：元素名去掉类型后缀后的核心词出现在步骤文本
-            # （如元素「用户名输入框」核心词「用户名」∈ 步骤「输入正确的用户名」）
-            core = re.sub(r'(输入框|文本框|下拉框|复选框|单选框|按钮|链接|图标|标签|字段|页面|弹窗|对话框)+$', '', name_label or '').strip()
-            if len(core) >= 2 and core in (step_text or ''):
-                score = min(1.0, score + 0.3)
-        if score > best_score:
-            best, best_score = el, score
+    # 第二轮兜底：页面内零命中（或全部低于阈值）时放开页面限制跨页复用。
+    # 场景：分页/表格等 Element Plus 通用组件在 A 页登记过、目标页从未登记。
+    # 打 0.6 折并仍须过 CONFIDENCE_THRESHOLD——同项目同语义才放行，守住「宁缺勿错」。
+    if best_score < CONFIDENCE_THRESHOLD:
+        all_qs = Element.objects.filter(project=project)
+        if page_hint:
+            all_qs = all_qs.exclude(page__istartswith=page_hint)
+        cross_best, cross_score = _best_in(all_qs, score_factor=0.6)
+        if cross_score > best_score:
+            best, best_score = cross_best, cross_score
 
     if best_score < CONFIDENCE_THRESHOLD:
         return None, best_score

@@ -34,7 +34,12 @@ from apps.core.ws_protocol import push_log, push_progress, push_status
 from apps.requirement_analysis.case_parser import split_steps_text
 from apps.testcases.models import TestCase as CoreTestCase
 
-from .matcher import match_api_requests_by_description, match_element_by_description, parse_action
+from .matcher import (
+    is_direct_nav_step,
+    match_api_requests_by_description,
+    match_element_by_description,
+    parse_action,
+)
 from .models import AutomationFlowRun
 
 logger = logging.getLogger(__name__)
@@ -618,7 +623,15 @@ def _stage_generating_ui(flow):
             action, needs_element = parse_action(parsed.get('action') or '')
             element = None
             confidence = 0.0
-            if needs_element:
+            input_value = ''
+            # 地址栏导航类步骤：对象是浏览器地址栏，脚本直接 goto，
+            # 不做元素匹配、不进人工绑定清单
+            is_nav, nav_url = is_direct_nav_step(parsed.get('action') or '')
+            if is_nav:
+                action = 'openUrl'
+                needs_element = False
+                input_value = nav_url or ''
+            elif needs_element:
                 element, confidence = match_element_by_description(
                     flow.project, parsed.get('action') or '')
             description = parsed.get('action') or ''
@@ -630,7 +643,7 @@ def _stage_generating_ui(flow):
                 step_number=idx,
                 action_type=action,
                 element=element,
-                input_value='',
+                input_value=input_value,
                 assert_type='textContains' if action == 'assert' else '',
                 assert_value=(parsed.get('expected') or '') if action == 'assert' else '',
                 description=description,

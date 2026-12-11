@@ -4,6 +4,7 @@
 约束：不真跑 Playwright 子进程（执行阶段 mock 掉 LongRunningTaskRunner），
 不依赖 Celery（enqueue 用 eager 调用或 mock delay）。
 """
+import json
 from unittest import mock
 
 from django.contrib.auth import get_user_model
@@ -17,7 +18,12 @@ from apps.projects.models import Project
 from apps.testcases.models import TestCase as CoreTestCase
 from apps.ui_automation.models import Element, LocatorStrategy, TestCase as UiTestCase, TestSuite
 
-from ..matcher import match_api_requests_by_description, match_element_by_description, parse_action
+from ..matcher import (
+    is_direct_nav_step,
+    match_api_requests_by_description,
+    match_element_by_description,
+    parse_action,
+)
 from ..models import AutomationFlowRun, AutomationReport
 from ..services import confirm_defects, create_flow, generate_final_report, list_flow_defects, run_flow
 
@@ -869,3 +875,257 @@ class BindingTests(TestCase):
         resp = self.client.post(
             f'/api/automation-flow/flows/{flow.id}/bind_steps/', {}, format='json')
         self.assertEqual(resp.status_code, 400)
+
+
+# ---------------------------------------------------------------------------
+# 自动绑定增强（2026-12-10）：地址栏直操作 / 跨页复用 / 自愈兜底与回填
+# ---------------------------------------------------------------------------
+
+class DirectNavStepTests(TestCase):
+    """地址栏导航类步骤：判定函数 + 生成侧 openUrl 特判（不进绑定清单）。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='nav-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://127.0.0.1:8000')
+        _mk_element(self.project, '登录按钮@/login')
+        self.case = _mk_core_case(self.project)
+
+    def test_address_bar_with_absolute_url(self):
+        ok, url = is_direct_nav_step('在地址栏输入并访问 https://192.168.2.68:6088/index')
+        self.assertTrue(ok)
+        self.assertEqual(url, 'https://192.168.2.68:6088/index')
+
+    def test_address_bar_with_relative_path(self):
+        ok, url = is_direct_nav_step('直接在地址栏输入 /finance/dashboard')
+        self.assertTrue(ok)
+        self.assertEqual(url, '/finance/dashboard')
+
+    def test_visit_verb_with_url_without_address_bar_word(self):
+        ok, url = is_direct_nav_step('访问 https://example.com/home')
+        self.assertTrue(ok)
+        self.assertEqual(url, 'https://example.com/home')
+
+    def test_normal_steps_not_nav(self):
+        ok, _ = is_direct_nav_step('点击登录按钮')
+        self.assertFalse(ok)
+        ok, _ = is_direct_nav_step('输入用户名 admin')
+        self.assertFalse(ok)
+
+    @mock.patch('apps.automation_flow.services.LongRunningTaskRunner')
+    def test_generation_marks_open_url_and_excludes_binding(self, MockRunner):
+        """地址栏步骤 → openUrl + 带 URL；其余仍走 [需人工绑定]；计数只算后者。"""
+        runner = MockRunner.return_value
+        runner.status = 'success'
+        runner.error = None
+        self.case.steps = ('1. 在地址栏输入并访问 https://192.168.2.68:6088/index\n'
+                           '2. 点击一个非常独特的不存在按钮xyzq')
+        self.case.save()
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[self.case.id], allocation={str(self.case.id): 'ui'},
+            ui_base_url='http://127.0.0.1:8000',
+        )
+        run_flow(str(flow.id))
+        flow.refresh_from_db()
+        from apps.ui_automation.models import TestCaseStep
+        steps = TestCaseStep.objects.filter(
+            test_case__in=flow.artifacts['ui_case_ids']).order_by('step_number')
+        self.assertEqual(steps.count(), 2)
+        nav = steps.first()
+        self.assertEqual(nav.action_type, 'openUrl')
+        self.assertEqual(nav.input_value, 'https://192.168.2.68:6088/index')
+        self.assertFalse(nav.description.startswith('[需人工绑定]'))
+        self.assertTrue(steps.last().description.startswith('[需人工绑定]'))
+        self.assertEqual(flow.artifacts.get('needs_manual_binding'), 1)
+
+
+class CrossPageReuseTests(TestCase):
+    """通用组件跨页复用：页面内零命中时放开页面限制（0.6 折仍须过阈值）。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='cross-user', password='x')
+        self.project = _mk_project(self.user)
+        self.jump_input = _mk_element(
+            self.project, '分页跳转输入框@/finance/ledger',
+            description='分页跳转输入框', page='/finance/ledger')
+
+    def test_reuse_from_other_page_when_hint_page_empty(self):
+        el, conf = match_element_by_description(
+            self.project, '在分页跳转输入框输入 3', page_hint='/finance/other')
+        self.assertIsNotNone(el)
+        self.assertEqual(el.id, self.jump_input.id)
+        self.assertGreaterEqual(conf, 0.34)
+        self.assertLess(conf, 1.0)  # 跨页打折不给满分
+
+    def test_unrelated_semantics_still_none(self):
+        el, _ = match_element_by_description(
+            self.project, '点击一个非常独特的不存在按钮xyzq', page_hint='/finance/other')
+        self.assertIsNone(el)
+
+
+class HealedBackfillTests(TestCase):
+    """ui_runner 自愈回填：healed 执行日志 → 登记 Element + 绑回步骤 + 刷计数。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='heal-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://127.0.0.1:8000')
+        _mk_element(self.project, '登录按钮@/login')
+        self.case = _mk_core_case(self.project)
+        self.case.steps = '1. 点击一个非常独特的不存在按钮xyzq'
+        self.case.save()
+
+    def _mk_flow_with_need_step(self):
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[self.case.id], allocation={str(self.case.id): 'ui'},
+            ui_base_url='http://127.0.0.1:8000',
+        )
+        with mock.patch('apps.automation_flow.services.LongRunningTaskRunner') as mr:
+            mr.return_value.status = 'success'
+            run_flow(str(flow.id))
+        flow.refresh_from_db()
+        return flow
+
+    def _heal_logs(self, step):
+        return json.dumps([{
+            'step_number': 1, 'action_type': 'click', 'description': step.description,
+            'success': True, 'healed': True,
+            'healed_locator': {'strategy': 'css', 'value': '.pagination__jump'},
+            'step_id': step.id, 'page_url': 'http://127.0.0.1:8000/finance/ledger?page=2',
+        }], ensure_ascii=False)
+
+    @mock.patch('apps.automation_flow.services.LongRunningTaskRunner')
+    def test_backfill_registers_element_and_binds(self, MockRunner):
+        runner = MockRunner.return_value
+        runner.status = 'success'
+        flow = self._mk_flow_with_need_step()
+        from apps.ui_automation.models import (
+            TestCaseExecution, TestCaseStep, TestCase as UiTestCase)
+        ui_case = UiTestCase.objects.get(id=flow.artifacts['ui_case_ids'][0])
+        step = TestCaseStep.objects.filter(
+            test_case=ui_case, description__startswith='[需人工绑定] ').first()
+        suite = TestSuite.objects.create(project=self.project, name='自愈回填套件')
+        TestCaseExecution.objects.create(
+            test_case=ui_case, project=self.project, test_suite=suite,
+            execution_source='suite', status='passed', created_by=self.user,
+            execution_logs=self._heal_logs(step),
+        )
+        from ..executors.ui_runner import _backfill_healed_steps
+
+        class _W:
+            @staticmethod
+            def log(msg, level='info'):
+                pass
+
+        bound = _backfill_healed_steps(suite, flow, _W())
+        self.assertEqual(bound, 1)
+        step.refresh_from_db()
+        self.assertIsNotNone(step.element)
+        self.assertEqual(step.element.locator_value, '.pagination__jump')
+        self.assertEqual(step.element.page, '/finance/ledger')
+        self.assertFalse(step.description.startswith('[需人工绑定]'))
+        flow.refresh_from_db()
+        self.assertEqual(flow.artifacts.get('needs_manual_binding'), 0)
+        # 元素进了元素库，下一次匹配可直接命中（跨页兜底二重保险）
+        self.assertTrue(Element.objects.filter(
+            project=self.project, locator_value='.pagination__jump').exists())
+
+    @mock.patch('apps.automation_flow.services.LongRunningTaskRunner')
+    def test_backfill_is_idempotent(self, MockRunner):
+        runner = MockRunner.return_value
+        runner.status = 'success'
+        flow = self._mk_flow_with_need_step()
+        from apps.ui_automation.models import (
+            TestCaseExecution, TestCaseStep, TestCase as UiTestCase)
+        ui_case = UiTestCase.objects.get(id=flow.artifacts['ui_case_ids'][0])
+        step = TestCaseStep.objects.filter(
+            test_case=ui_case, description__startswith='[需人工绑定] ').first()
+        suite = TestSuite.objects.create(project=self.project, name='自愈幂等套件')
+        TestCaseExecution.objects.create(
+            test_case=ui_case, project=self.project, test_suite=suite,
+            execution_source='suite', status='passed', created_by=self.user,
+            execution_logs=self._heal_logs(step),
+        )
+        from ..executors.ui_runner import _backfill_healed_steps
+
+        class _W:
+            @staticmethod
+            def log(msg, level='info'):
+                pass
+
+        self.assertEqual(_backfill_healed_steps(suite, flow, _W()), 1)
+        # 第二次：前缀已剥，不应重复计数或重复绑定
+        self.assertEqual(_backfill_healed_steps(suite, flow, _W()), 0)
+        step.refresh_from_db()
+        self.assertFalse(step.description.startswith('[需人工绑定]'))
+
+
+class UnboundStepSelfHealTests(TestCase):
+    """executor 无元素 fill/click 兜底：LLM 定位成功执行 + 失败明确报错。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='sh-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://sh.example.com')
+
+    def _executor(self):
+        from apps.ui_automation.test_executor import TestExecutor
+        suite = TestSuite.objects.create(project=self.project, name='自愈兜底套件')
+        return TestExecutor(test_suite=suite)
+
+    def _step(self, action):
+        return {
+            'step_number': 1, 'action_type': action, 'description': '[需人工绑定] 输入工时 168',
+            'input_value': '168', 'element': None, 'wait_time': 1000, 'id': 42,
+        }
+
+    @mock.patch('apps.ui_automation.test_executor.TestExecutor._heal_via_llm')
+    @mock.patch('apps.ui_automation.test_executor.TestExecutor._can_self_heal')
+    def test_unbound_fill_executes_via_heal(self, mock_can, mock_heal):
+        mock_can.return_value = True
+        mock_heal.return_value = ('css', '.worktime-input')
+        executor = self._executor()
+        executor.current_page = mock.MagicMock()
+        result = executor.execute_step_playwright(self._step('fill'))
+        self.assertTrue(result['success'])
+        self.assertTrue(result['healed'])
+        self.assertEqual(result['healed_locator']['strategy'], 'css')
+        self.assertEqual(result['step_id'], 42)
+        executor.current_page.fill.assert_called_once()
+        args = executor.current_page.fill.call_args
+        self.assertEqual(args[0][0], '.worktime-input')
+        self.assertEqual(args[0][1], '168')
+
+    @mock.patch('apps.ui_automation.test_executor.TestExecutor._heal_via_llm')
+    @mock.patch('apps.ui_automation.test_executor.TestExecutor._can_self_heal')
+    def test_unbound_click_executes_via_heal(self, mock_can, mock_heal):
+        mock_can.return_value = True
+        mock_heal.return_value = ('text', '前往')
+        executor = self._executor()
+        executor.current_page = mock.MagicMock()
+        result = executor.execute_step_playwright(self._step('click'))
+        self.assertTrue(result['success'])
+        executor.current_page.click.assert_called_once()
+
+    @mock.patch('apps.ui_automation.test_executor.TestExecutor._can_self_heal')
+    def test_unbound_step_without_heal_fails_with_clear_error(self, mock_can):
+        mock_can.return_value = False
+        executor = self._executor()
+        executor.current_page = mock.MagicMock()
+        result = executor.execute_step_playwright(self._step('fill'))
+        self.assertFalse(result['success'])
+        self.assertIn('人工绑定', result['error'] or '')
+
+    @mock.patch('apps.ui_automation.test_executor.TestExecutor._can_self_heal')
+    def test_open_url_navigates_with_base(self, mock_can):
+        executor = self._executor()
+        executor.current_page = mock.MagicMock()
+        step = {
+            'step_number': 1, 'action_type': 'openUrl',
+            'description': '直接在地址栏输入 /finance/dashboard',
+            'input_value': '/finance/dashboard', 'element': None, 'wait_time': 1000,
+        }
+        result = executor.execute_step_playwright(step)
+        self.assertTrue(result['success'])
+        executor.current_page.goto.assert_called_once()
+        self.assertEqual(
+            executor.current_page.goto.call_args[0][0], 'http://sh.example.com/finance/dashboard')

@@ -9,8 +9,104 @@
 进程内自检 CANCEL 哨兵（执行间隙检查）。
 """
 import argparse
+import json
 import os
+import re
 import sys
+from datetime import timedelta
+
+
+def _refresh_binding_counts(flow):
+    """剥完 [需人工绑定] 前缀后重算 artifacts 待绑定计数（与 services.bind_steps 同口径）。"""
+    from apps.ui_automation.models import TestCaseStep
+    arts = flow.artifacts or {}
+    arts['needs_manual_binding'] = TestCaseStep.objects.filter(
+        test_case_id__in=arts.get('ui_case_ids') or [],
+        description__startswith='[需人工绑定] ').count()
+    cm = arts.get('case_map') or {}
+    for case_id, info in cm.items():
+        if isinstance(info, dict) and info.get('ui_case_id'):
+            info['needs_binding'] = TestCaseStep.objects.filter(
+                test_case_id=info['ui_case_id'],
+                description__startswith='[需人工绑定] ').count()
+    flow.artifacts = arts
+    flow.save(update_fields=['artifacts', 'updated_at'])
+
+
+def _backfill_healed_steps(suite, flow, writer):
+    """自愈回填闭环：扫本轮 suite 的用例执行日志，healed 步骤登记元素并绑定。
+
+    executor 对 [需人工绑定] 步骤做 LLM 兜底定位成功后，step_result 携带
+    healed/step_id/healed_locator/page_url 并随 execution_logs 落库；
+    此处把定位结果沉淀为 Element（自愈自注册）、绑回步骤、剥标记、刷新计数。
+    """
+    from django.utils import timezone as _tz
+    from apps.ui_automation.models import (
+        Element, LocatorStrategy, TestCaseExecution, TestCaseStep)
+
+    if suite is None:
+        return 0
+    since = _tz.now() - timedelta(hours=2)
+    healed_steps = {}  # step_id -> {'strategy', 'value', 'page_url'}
+    for ce in TestCaseExecution.objects.filter(
+            test_suite=suite, execution_source='suite', created_at__gte=since):
+        logs = ce.execution_logs
+        if not logs:
+            continue
+        try:
+            steps = json.loads(logs) if isinstance(logs, str) else (logs or [])
+        except Exception:
+            continue
+        if not isinstance(steps, list):
+            continue
+        for st in steps:
+            if (isinstance(st, dict) and st.get('healed')
+                    and st.get('step_id') and st.get('healed_locator')):
+                healed_steps[int(st['step_id'])] = {
+                    'strategy': st['healed_locator'].get('strategy') or 'css',
+                    'value': st['healed_locator'].get('value') or '',
+                    'page_url': st.get('page_url') or '',
+                }
+    if not healed_steps:
+        return 0
+
+    bound = 0
+    for step_id, info in healed_steps.items():
+        try:
+            step = TestCaseStep.objects.select_related('test_case').get(id=step_id)
+        except (TestCaseStep.DoesNotExist, ValueError):
+            continue
+        if not (step.description or '').startswith('[需人工绑定] '):
+            continue  # 已绑定过（重跑幂等）
+        desc = step.description.replace('[需人工绑定] ', '', 1).strip()
+        page_path = ''
+        if info['page_url']:
+            m = re.match(r'https?://[^/]+(/[^?#]*)?', info['page_url'])
+            page_path = (m.group(1) if m else info['page_url']) or ''
+        strategy_obj, _ = LocatorStrategy.objects.get_or_create(name=info['strategy'])
+        element, created = Element.objects.get_or_create(
+            project=flow.project,
+            locator_strategy=strategy_obj,
+            locator_value=info['value'][:500],
+            defaults={
+                'name': f'{desc[:60]}@{page_path}'[:200],
+                'description': f'自动化编排自愈登记（源步骤 #{step_id}）：{desc}'[:500],
+                'element_type': 'INPUT' if ('输入' in desc or '填写' in desc) else 'BUTTON',
+                'page': page_path[:200],
+                'validation_status': 'VALID',
+                'validation_message': '自动化执行自愈定位成功自动登记',
+            })
+        step.element = element
+        step.description = desc
+        step.save(update_fields=['element', 'description'])
+        bound += 1
+        writer.log(f"自愈登记元素{'（新建）' if created else '（复用）'}: {desc} → "
+                   f"{info['strategy']}={info['value']} @ {page_path or '?'}")
+    if bound:
+        _refresh_binding_counts(flow)
+        writer.log(f'自愈回填完成：{bound} 个未绑定步骤已自动登记元素并绑定，'
+                   f'剩余待绑定 {flow.artifacts.get("needs_manual_binding", "?")}')
+    return bound
 
 
 def _preflight_env(base_url, login_credentials, headless):
@@ -236,6 +332,13 @@ def main():
         executor.run()
         execution = executor.execution
         if execution:
+            # 自愈回填闭环：未绑定步骤被 LLM 兜底定位并执行成功后，
+            # 登记 Element + 绑回步骤 + 刷新 artifacts 待绑定计数
+            try:
+                backfilled = _backfill_healed_steps(executor.test_suite, flow, writer)
+            except Exception as exc:
+                writer.log(f'自愈回填异常（不影响执行结果）: {exc}', level='warning')
+                backfilled = 0
             writer.done({
                 'ok': True,
                 'execution_id': execution.id,
@@ -243,8 +346,10 @@ def main():
                 'passed': execution.passed_cases,
                 'failed': execution.failed_cases,
                 'total': execution.total_cases,
+                'backfilled_bindings': backfilled,
             })
-            writer.log(f'UI 执行结束：{execution.status}，通过 {execution.passed_cases} / 失败 {execution.failed_cases}')
+            writer.log(f'UI 执行结束：{execution.status}，通过 {execution.passed_cases} / 失败 {execution.failed_cases}'
+                       + (f'，自愈回填绑定 {backfilled} 个步骤' if backfilled else ''))
         else:
             exit_ok = False
             error_msg = '执行器未产出执行记录'
