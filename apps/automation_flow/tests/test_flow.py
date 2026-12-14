@@ -939,6 +939,95 @@ class DirectNavStepTests(TestCase):
         self.assertEqual(flow.artifacts.get('needs_manual_binding'), 1)
 
 
+class EnterSubmitStepTests(TestCase):
+    """回车提交类步骤：「点击前往或按回车」在上一生成步骤为 fill 时，
+    转成对该输入框的 keyPress Enter（复用元素），不再进人工绑定清单。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='enter-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://127.0.0.1:8000')
+        _mk_element(self.project, '分页跳转输入框@/finance/contract',
+                    locator_value='.el-pagination__jump .el-input__inner',
+                    page='/finance/contract', element_type='INPUT')
+        self.case = _mk_core_case(self.project)
+
+    @mock.patch('apps.automation_flow.services.LongRunningTaskRunner')
+    def test_enter_after_fill_becomes_keypress(self, MockRunner):
+        runner = MockRunner.return_value
+        runner.status = 'success'
+        runner.error = None
+        self.case.steps = ('1. 在分页跳转输入框输入 2\n'
+                           '2. 点击前往或按回车确认')
+        self.case.save()
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[self.case.id], allocation={str(self.case.id): 'ui'},
+            ui_base_url='http://127.0.0.1:8000',
+        )
+        run_flow(str(flow.id))
+        flow.refresh_from_db()
+        from apps.ui_automation.models import TestCaseStep
+        steps = TestCaseStep.objects.filter(
+            test_case__in=flow.artifacts['ui_case_ids']).order_by('step_number')
+        # 元素页 /finance/contract ≠ 起始页 → 先插一条 [自动导航]
+        self.assertEqual(steps.count(), 3)
+        self.assertEqual(steps.first().action_type, 'openUrl')
+        press = steps.last()
+        self.assertEqual(press.action_type, 'keyPress')
+        self.assertEqual(press.key_value, 'Enter')
+        self.assertIsNotNone(press.element)
+        self.assertEqual(press.element.name, '分页跳转输入框@/finance/contract')
+        self.assertFalse(press.description.startswith('[需人工绑定]'))
+        self.assertEqual(flow.artifacts.get('needs_manual_binding'), 0)
+
+    @mock.patch('apps.automation_flow.services.LongRunningTaskRunner')
+    def test_goto_without_enter_word_becomes_keypress(self, MockRunner):
+        """「点击“前往”」（不含「按回车」措辞）同样转成对上一步输入框的 keyPress。"""
+        runner = MockRunner.return_value
+        runner.status = 'success'
+        runner.error = None
+        self.case.steps = ('1. 在分页跳转输入框输入 0\n'
+                           '2. 点击“前往”')
+        self.case.save()
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[self.case.id], allocation={str(self.case.id): 'ui'},
+            ui_base_url='http://127.0.0.1:8000',
+        )
+        run_flow(str(flow.id))
+        flow.refresh_from_db()
+        from apps.ui_automation.models import TestCaseStep
+        steps = TestCaseStep.objects.filter(
+            test_case__in=flow.artifacts['ui_case_ids']).order_by('step_number')
+        self.assertEqual(steps.count(), 3)
+        press = steps.last()
+        self.assertEqual(press.action_type, 'keyPress')
+        self.assertEqual(press.key_value, 'Enter')
+        self.assertEqual(press.element.name, '分页跳转输入框@/finance/contract')
+        self.assertEqual(flow.artifacts.get('needs_manual_binding'), 0)
+
+    @mock.patch('apps.automation_flow.services.LongRunningTaskRunner')
+    def test_enter_word_without_prev_fill_stays_manual(self, MockRunner):
+        """没有前置 fill 时（如「按回车刷新页面」）不转换，保持原判定。"""
+        runner = MockRunner.return_value
+        runner.status = 'success'
+        runner.error = None
+        self.case.steps = '1. 点击一个非常独特的不存在按钮xyzq后按回车'
+        self.case.save()
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[self.case.id], allocation={str(self.case.id): 'ui'},
+            ui_base_url='http://127.0.0.1:8000',
+        )
+        run_flow(str(flow.id))
+        flow.refresh_from_db()
+        from apps.ui_automation.models import TestCaseStep
+        steps = TestCaseStep.objects.filter(
+            test_case__in=flow.artifacts['ui_case_ids']).order_by('step_number')
+        self.assertEqual(steps.count(), 1)
+        self.assertTrue(steps.first().description.startswith('[需人工绑定]'))
+
+
 class CrossPageReuseTests(TestCase):
     """通用组件跨页复用：页面内零命中时放开页面限制（0.6 折仍须过阈值）。"""
 

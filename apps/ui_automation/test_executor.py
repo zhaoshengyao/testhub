@@ -1269,6 +1269,7 @@ class TestExecutor(SelfHealMixin):
                             try:
                                 self.current_page.click(selector, timeout=extended_timeout)
                             except Exception as e:
+                                clicked = False
                                 if self._can_self_heal() and self._is_locator_error(e):
                                     healed = self._heal_via_llm(
                                         self.current_page, element_name, 'click', locator_strategy, locator_value, backups,
@@ -1277,9 +1278,22 @@ class TestExecutor(SelfHealMixin):
                                         locator_strategy, locator_value = healed
                                         selector = self._pw_selector_for(locator_strategy, locator_value)
                                         self.current_page.click(selector, timeout=extended_timeout)
-                                    else:
-                                        raise
-                                else:
+                                        clicked = True
+                                if not clicked and not self._is_locator_error(e):
+                                    # 元素已找到但 actionability 不通过（被覆盖层遮挡、
+                                    # tags-view 等持续动画导致 stable 检查超时）：
+                                    # 元素可见时用 JS 直接触发 DOM click（Vue @click 可感知）
+                                    try:
+                                        loc_first = self.current_page.locator(selector).first
+                                        if loc_first.is_visible():
+                                            loc_first.evaluate('el => el.click()')
+                                            logger.info(
+                                                "  ✓ Playwright 点击被拦截（遮挡/动画），已用 JS click 兜底: %s",
+                                                selector[:60])
+                                            clicked = True
+                                    except Exception:
+                                        pass
+                                if not clicked:
                                     raise
                             step_result['success'] = True
 
@@ -1302,10 +1316,26 @@ class TestExecutor(SelfHealMixin):
                         self.current_page.fill(selector, resolved_value, timeout=fill_timeout)
                     except Exception as e:
                         retried = False
+                        # 特殊输入类型兜底：Element Plus 新版分页跳转框是
+                        # input[type=number]，Playwright fill() 直接拒绝键入
+                        # （"Cannot type text into input[type=number]"），
+                        # 改用 JS 设值并派发 input/change 事件（Vue v-model 可感知）
+                        if 'Cannot type text into input' in str(e):
+                            try:
+                                self.current_page.locator(selector).first.evaluate(
+                                    """(el, v) => { el.value = v; """
+                                    """el.dispatchEvent(new Event('input', {bubbles: true})); """
+                                    """el.dispatchEvent(new Event('change', {bubbles: true})); }""",
+                                    resolved_value)
+                                logger.info(
+                                    f"  ✓ fill 不支持该输入类型（number 等），已用 JS 设值兜底: {selector[:60]}")
+                                retried = True
+                            except Exception:
+                                pass
                         # 多元素兜底：首个匹配可能是隐藏实例（重复分页/弹窗模板），
                         # 操作前的 count 检查可能只看到 1 个，等待期间其余实例才挂载；
                         # 超时后改用可见版 selector 重试一次
-                        if selector and ('>>' not in selector):
+                        if not retried and selector and ('>>' not in selector):
                             try:
                                 vis_sel = f'{selector} >> visible=true'
                                 if self.current_page.locator(vis_sel).count() >= 1:

@@ -15,6 +15,7 @@ B3：接口分支实装（match_api_requests_by_description 匹配 + 去重组�
 import copy
 import json
 import logging
+import re
 import subprocess
 import sys
 import time
@@ -670,6 +671,19 @@ def _stage_generating_ui(flow):
                             ))
                             cur_path = norm
             description = parsed.get('action') or ''
+            # 回车提交类步骤：如「点击"前往"或按回车」「点击"前往"」。AI 臆造的
+            # 「前往」按钮在页面上通常不存在（Element Plus 分页跳转组件只支持
+            # 回车提交）。若上一生成步骤是 fill，则转成对该输入框的 Enter 按键
+            # 并复用其元素，避免无意义地进入人工绑定清单
+            if (not is_nav
+                    and re.search(r'按\s*(回车|enter)|点击\s*[“"]?\s*前往', description, re.I)
+                    and step_rows and step_rows[-1].action_type == 'fill'
+                    and step_rows[-1].element is not None):
+                prev_el = step_rows[-1].element
+                action = 'keyPress'
+                needs_element = False
+                element = prev_el
+                description = f'[自动按键] 在 {prev_el.name} 上按回车提交'
             if needs_element and element is None:
                 description = f'[需人工绑定] {description}'
                 needs_binding_total += 1
@@ -681,6 +695,7 @@ def _stage_generating_ui(flow):
                 input_value=input_value,
                 assert_type='textContains' if action == 'assert' else '',
                 assert_value=(parsed.get('expected') or '') if action == 'assert' else '',
+                key_value='Enter' if action == 'keyPress' else '',
                 description=description,
             ))
         if step_rows:
