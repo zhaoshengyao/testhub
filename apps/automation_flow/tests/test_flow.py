@@ -26,6 +26,7 @@ from ..matcher import (
 )
 from ..models import AutomationFlowRun, AutomationReport
 from ..services import confirm_defects, create_flow, generate_final_report, list_flow_defects, run_flow
+from .. import services
 
 User = get_user_model()
 
@@ -1006,6 +1007,59 @@ class EnterSubmitStepTests(TestCase):
         self.assertEqual(press.element.name, '分页跳转输入框@/finance/contract')
         self.assertEqual(flow.artifacts.get('needs_manual_binding'), 0)
 
+
+class AssertStepClassificationTests(TestCase):
+    """断言步骤细分：「验证/校验」类描述按语义分派 assert_type，
+    页面级断言（urlContains/pageContains）不进人工绑定清单。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='assert-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://127.0.0.1:8000')
+        _mk_element(self.project, '登录按钮@/login')
+        self.case = _mk_core_case(self.project)
+
+    def _generate(self, steps_text):
+        from apps.ui_automation.models import TestCaseStep
+        runner = mock.Mock()
+        runner.status = 'success'
+        runner.error = None
+        self.case.steps = steps_text
+        self.case.save()
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[self.case.id], allocation={str(self.case.id): 'ui'},
+            ui_base_url='http://127.0.0.1:8000',
+        )
+        with mock.patch('apps.automation_flow.services.LongRunningTaskRunner',
+                        return_value=runner):
+            run_flow(str(flow.id))
+        flow.refresh_from_db()
+        return TestCaseStep.objects.filter(
+            test_case__in=flow.artifacts['ui_case_ids']).order_by('step_number')
+
+    def test_jump_verify_becomes_url_contains(self):
+        """「验证跳转至 XX」→ urlContains（页面级，不进绑定清单）。"""
+        steps = self._generate('1. 点击资金驾驶舱入口\n2. 验证跳转至合同中心')
+        assert_step = steps.last()
+        self.assertEqual(assert_step.action_type, 'assert')
+        self.assertEqual(assert_step.assert_type, 'urlContains')
+        self.assertFalse(assert_step.description.startswith('[需人工绑定]'))
+
+    def test_page_content_verify_becomes_page_contains(self):
+        """「验证页面显示 XX」→ pageContains（页面级）。"""
+        steps = self._generate('1. 点击资金驾驶舱入口\n2. 验证页面显示资金驾驶舱标题')
+        assert_step = steps.last()
+        self.assertEqual(assert_step.action_type, 'assert')
+        self.assertEqual(assert_step.assert_type, 'pageContains')
+        self.assertFalse(assert_step.description.startswith('[需人工绑定]'))
+
+    def test_plain_verify_keeps_text_contains(self):
+        """普通「验证 XX 文本」保持元素级 textContains（由用户绑元素）。"""
+        steps = self._generate('1. 点击一个独特的不存在按钮abcxyz\n2. 验证按钮文本包含提交')
+        assert_step = steps.last()
+        self.assertEqual(assert_step.action_type, 'assert')
+        self.assertEqual(assert_step.assert_type, 'textContains')
+
     @mock.patch('apps.automation_flow.services.LongRunningTaskRunner')
     def test_enter_word_without_prev_fill_stays_manual(self, MockRunner):
         """没有前置 fill 时（如「按回车刷新页面」）不转换，保持原判定。"""
@@ -1353,3 +1407,112 @@ class UnboundStepSelfHealTests(TestCase):
         executor.current_page.goto.assert_called_once()
         self.assertEqual(
             executor.current_page.goto.call_args[0][0], 'http://sh.example.com/finance/dashboard')
+
+
+class SelfHealAuditTests(TestCase):
+    """WP4 自愈审计：回填写审计 + 回滚（create 删元素 / reuse 保留元素）。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='audit-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://127.0.0.1:8000')
+        _mk_element(self.project, '登录按钮@/login')
+        self.case = _mk_core_case(self.project)
+        self.case.steps = '1. 点击一个非常独特的不存在按钮xyzq'
+        self.case.save()
+
+    def _mk_flow_and_heal(self):
+        """跑一次编排 + 伪造 healed 日志 + 执行回填，返回 (flow, step)。"""
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[self.case.id], allocation={str(self.case.id): 'ui'},
+            ui_base_url='http://127.0.0.1:8000',
+        )
+        with mock.patch('apps.automation_flow.services.LongRunningTaskRunner') as mr:
+            mr.return_value.status = 'success'
+            run_flow(str(flow.id))
+        flow.refresh_from_db()
+        from apps.ui_automation.models import (
+            TestCaseExecution, TestCaseStep, TestCase as UiTestCase, TestSuite)
+        ui_case = UiTestCase.objects.get(id=flow.artifacts['ui_case_ids'][0])
+        step = TestCaseStep.objects.filter(
+            test_case=ui_case, description__startswith='[需人工绑定] ').first()
+        suite = TestSuite.objects.create(project=self.project, name='审计套件')
+        TestCaseExecution.objects.create(
+            test_case=ui_case, project=self.project, test_suite=suite,
+            execution_source='suite', status='passed', created_by=self.user,
+            execution_logs=json.dumps([{
+                'step_number': 1, 'action_type': 'click', 'description': step.description,
+                'success': True, 'healed': True,
+                'healed_locator': {'strategy': 'css', 'value': '.audit-heal-btn'},
+                'step_id': step.id, 'page_url': 'http://127.0.0.1:8000/finance/ledger',
+            }], ensure_ascii=False),
+        )
+        from ..executors.ui_runner import _backfill_healed_steps
+
+        class _W:
+            @staticmethod
+            def log(msg, level='info'):
+                pass
+
+        _backfill_healed_steps(suite, flow, _W())
+        flow.refresh_from_db()
+        return flow, step
+
+    def test_backfill_writes_audit(self):
+        flow, step = self._mk_flow_and_heal()
+        from ..models import SelfHealAudit
+        audit = SelfHealAudit.objects.filter(flow=flow).first()
+        self.assertIsNotNone(audit)
+        self.assertEqual(audit.action, 'create')
+        self.assertEqual(audit.step_id, step.id)
+        self.assertEqual(audit.locator_value, '.audit-heal-btn')
+        self.assertFalse(audit.reverted)
+
+    def test_revert_create_deletes_element_and_restores_step(self):
+        flow, step = self._mk_flow_and_heal()
+        from ..models import SelfHealAudit
+        from apps.ui_automation.models import Element
+        audit = SelfHealAudit.objects.filter(flow=flow).first()
+        element_id = audit.element_id
+
+        result = services.revert_self_heal_audit(flow, audit.id)
+        self.assertEqual(result['detail'], '已回滚')
+        # 元素被删除
+        self.assertFalse(Element.objects.filter(id=element_id).exists())
+        # 步骤还原为待绑定
+        step.refresh_from_db()
+        self.assertIsNone(step.element)
+        self.assertTrue(step.description.startswith('[需人工绑定] '))
+        # 计数回弹
+        flow.refresh_from_db()
+        self.assertEqual(flow.artifacts.get('needs_manual_binding'), 1)
+        # 审计标记已回滚
+        audit.refresh_from_db()
+        self.assertTrue(audit.reverted)
+
+    def test_revert_reuse_keeps_element_when_referenced(self):
+        flow, step = self._mk_flow_and_heal()
+        from ..models import SelfHealAudit
+        from apps.ui_automation.models import (
+            Element, TestCaseStep, TestCase as UiTestCase)
+        audit = SelfHealAudit.objects.filter(flow=flow).first()
+        element_id = audit.element_id
+        # 另一个步骤也引用同一元素（模拟元素被复用）
+        ui_case = UiTestCase.objects.get(id=flow.artifacts['ui_case_ids'][0])
+        other = TestCaseStep.objects.create(
+            test_case=ui_case, step_number=2,
+            action_type='click', description='点击另一个按钮', element_id=element_id)
+
+        services.revert_self_heal_audit(flow, audit.id)
+        # 元素仍存在（被 other 引用）
+        self.assertTrue(Element.objects.filter(id=element_id).exists())
+        step.refresh_from_db()
+        self.assertTrue(step.description.startswith('[需人工绑定] '))
+
+    def test_double_revert_rejected(self):
+        flow, _step = self._mk_flow_and_heal()
+        from ..models import SelfHealAudit
+        audit = SelfHealAudit.objects.filter(flow=flow).first()
+        services.revert_self_heal_audit(flow, audit.id)
+        with self.assertRaises(ValueError):
+            services.revert_self_heal_audit(flow, audit.id)

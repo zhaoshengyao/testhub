@@ -1314,3 +1314,73 @@ def bind_manual_elements(flow, bindings):
                    f'剩余待绑定 {arts.get("needs_manual_binding", 0)} 个')
     return {'bound': bound, 'errors': errors,
             'needs_manual_binding': (flow.artifacts or {}).get('needs_manual_binding', 0)}
+
+
+def revert_self_heal_audit(flow, audit_id):
+    """WP4：回滚一条自愈回写审计。
+
+    create：删除登记的元素（仍存在时）并把步骤还原为「[需人工绑定] 原描述」；
+    reuse：仅把步骤还原（元素保留，可能被其他步骤引用）。
+    返回 {'detail', 'needs_manual_binding'}；同步刷新 artifacts 计数。
+    """
+    from apps.ui_automation.models import TestCaseStep
+
+    audit = flow.self_heal_audits.filter(id=audit_id).first()
+    if not audit:
+        raise ValueError('审计记录不存在或不属于该编排')
+    if audit.reverted:
+        raise ValueError('该记录已回滚，不能重复回滚')
+
+    step = audit.step
+    if step is None:
+        raise ValueError('原步骤已被删除，无法回滚')
+
+    with transaction.atomic():
+        step.element = None
+        step.description = f'[需人工绑定] {audit.step_desc}'
+        step.save(update_fields=['element', 'description'])
+        if audit.action == 'create' and audit.element_id:
+            # 元素是本次自愈新建的：无其他步骤引用才删除，引用则仅解绑保留
+            still_used = TestCaseStep.objects.filter(
+                element_id=audit.element_id).exclude(id=step.id).exists()
+            if not still_used:
+                element_to_delete = audit.element
+                # 先断开 FK 落库：delete() 会把实例 pk 置 None，
+                # 之后再 save(audit) 会被 Django 视作「未保存的关联对象」而拒绝
+                audit.element = None
+                audit.reverted = True
+                audit.reverted_at = timezone.now()
+                audit.save(update_fields=['element', 'reverted', 'reverted_at'])
+                element_to_delete.delete()
+                deleted = True
+            else:
+                audit.reverted = True
+                audit.reverted_at = timezone.now()
+                audit.save(update_fields=['reverted', 'reverted_at'])
+                deleted = False
+        else:
+            audit.reverted = True
+            audit.reverted_at = timezone.now()
+            audit.save(update_fields=['reverted', 'reverted_at'])
+            deleted = False
+
+    # 刷新待绑定计数（与 bind_manual_elements 同口径）
+    arts = flow.artifacts or {}
+    ui_case_ids = arts.get('ui_case_ids') or []
+    if ui_case_ids:
+        arts['needs_manual_binding'] = TestCaseStep.objects.filter(
+            test_case_id__in=ui_case_ids,
+            description__startswith='[需人工绑定] ').count()
+        cm = arts.get('case_map') or {}
+        for info in cm.values():
+            ucid = info.get('ui_case_id')
+            if ucid:
+                info['needs_binding'] = TestCaseStep.objects.filter(
+                    test_case_id=ucid,
+                    description__startswith='[需人工绑定] ').count()
+        flow.artifacts = arts
+        flow.save(update_fields=['artifacts'])
+    _log(flow, f'自愈回滚：步骤 #{step.id}「{audit.step_desc[:50]}」已还原为待绑定'
+               f'（{"元素已删除" if deleted else "元素保留"}）')
+    return {'detail': '已回滚',
+            'needs_manual_binding': arts.get('needs_manual_binding', 0)}

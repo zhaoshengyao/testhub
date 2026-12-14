@@ -100,6 +100,19 @@ def _backfill_healed_steps(suite, flow, writer):
         step.description = desc
         step.save(update_fields=['element', 'description'])
         bound += 1
+        # 自愈审计（WP4）：AI 改动测试资产必须可查可回滚
+        try:
+            from apps.automation_flow.models import SelfHealAudit
+            SelfHealAudit.objects.create(
+                flow=flow, element=element, step=step,
+                action='create' if created else 'reuse',
+                strategy=info['strategy'][:50],
+                locator_value=info['value'][:500],
+                page_path=page_path[:200],
+                step_desc=desc[:500],
+            )
+        except Exception as audit_exc:
+            writer.log(f'自愈审计写入失败（不影响回填）: {audit_exc}', level='warning')
         writer.log(f"自愈登记元素{'（新建）' if created else '（复用）'}: {desc} → "
                    f"{info['strategy']}={info['value']} @ {page_path or '?'}")
     if bound:

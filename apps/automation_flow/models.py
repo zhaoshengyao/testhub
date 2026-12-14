@@ -127,5 +127,42 @@ class AutomationReport(models.Model):
         unique_together = ['flow', 'version']
         ordering = ['version']
 
+
+class SelfHealAudit(models.Model):
+    """自愈回写审计：AI 自动登记/复用元素的每次操作可查、可回滚（WP4）。
+
+    action=create 时回滚删除该元素并还原步骤为「[需人工绑定]」；
+    action=reuse 时回滚仅解绑步骤、保留元素。
+    """
+
+    ACTION_CHOICES = [
+        ('create', '新建元素'),
+        ('reuse', '复用元素'),
+    ]
+
+    flow = models.ForeignKey(
+        AutomationFlowRun, on_delete=models.CASCADE,
+        related_name='self_heal_audits', verbose_name='所属编排')
+    element = models.ForeignKey(
+        'ui_automation.Element', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='self_heal_audits', verbose_name='登记元素')
+    step = models.ForeignKey(
+        'ui_automation.TestCaseStep', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='self_heal_audits', verbose_name='绑定步骤')
+    action = models.CharField(max_length=10, choices=ACTION_CHOICES, verbose_name='操作')
+    strategy = models.CharField(max_length=50, blank=True, default='', verbose_name='定位策略')
+    locator_value = models.CharField(max_length=500, blank=True, default='', verbose_name='定位值')
+    page_path = models.CharField(max_length=200, blank=True, default='', verbose_name='页面路径')
+    step_desc = models.CharField(max_length=500, blank=True, default='', verbose_name='步骤描述')
+    reverted = models.BooleanField(default=False, verbose_name='已回滚')
+    reverted_at = models.DateTimeField(null=True, blank=True, verbose_name='回滚时间')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+
+    class Meta:
+        db_table = 'automation_flow_self_heal_audits'
+        verbose_name = '自愈回写审计'
+        verbose_name_plural = '自愈回写审计'
+        ordering = ['-created_at']
+
     def __str__(self):
         return f'编排报告 v{self.version} ({self.flow_id})'

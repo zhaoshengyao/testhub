@@ -197,6 +197,41 @@ class AutomationFlowViewSet(viewsets.ModelViewSet):
         return Response(services.list_flow_defects(flow))
 
     @action(detail=True, methods=['get'])
+    def self_heal_audits(self, request, pk=None):
+        """WP4：自愈回写审计清单（AI 自动登记/复用元素的记录）。"""
+        flow = self.get_object()
+        audits = flow.self_heal_audits.all()[:200]
+        return Response([{
+            'id': a.id,
+            'action': a.action,
+            'action_display': a.get_action_display(),
+            'element_id': a.element_id,
+            'element_name': getattr(a.element, 'name', '') if a.element else '',
+            'step_id': a.step_id,
+            'strategy': a.strategy,
+            'locator_value': a.locator_value,
+            'page_path': a.page_path,
+            'step_desc': a.step_desc,
+            'reverted': a.reverted,
+            'created_at': a.created_at,
+        } for a in audits])
+
+    @action(detail=True, methods=['post'])
+    def revert_self_heal(self, request, pk=None):
+        """WP4：回滚一条自愈回写。create→删元素+步骤还原待绑定；reuse→仅解绑步骤。"""
+        flow = self.get_object()
+        denied = self._require_owner(request, flow)
+        if denied:
+            return denied
+        try:
+            result = services.revert_self_heal_audit(
+                flow, int(request.data.get('audit_id') or 0))
+        except (TypeError, ValueError) as exc:
+            return Response({'detail': str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(result)
+
+    @action(detail=True, methods=['get'])
     def binding_items(self, request, pk=None):
         """人工绑定面板：待绑定 UI 步骤 + 项目元素候选（含推荐）。"""
         flow = self.get_object()
