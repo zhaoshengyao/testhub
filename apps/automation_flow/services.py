@@ -20,6 +20,7 @@ import sys
 import time
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
 from django.conf import settings
 from django.db import transaction
@@ -36,6 +37,7 @@ from apps.testcases.models import TestCase as CoreTestCase
 
 from .matcher import (
     is_direct_nav_step,
+    is_menu_like_element,
     match_api_requests_by_description,
     match_element_by_description,
     parse_action,
@@ -618,29 +620,62 @@ def _stage_generating_ui(flow):
             created_by=flow.creator,
         )
         steps = split_steps_text(case.steps or '')
+        # 页面状态机导航前置：跟踪"当前页面"（起步为落地页 path）。
+        # 任一步骤要操作的元素登记在非当前页页面时，在该步骤前自动补一条
+        # openUrl 并更新当前页；地址栏导航步骤同样更新当前页。
+        # （R17 实测：仅处理第 1 步会漏掉"登录→直接操作深层页元素"的用例，
+        # 这类用例是失败大头；登录步骤元素 page 为中文名无法构造 URL，自然跳过。）
         step_rows = []
+        base_path = (urlparse(flow.ui_base_url or '').path or '/').rstrip('/') or '/'
+        cur_path = base_path
         for idx, parsed in enumerate(steps, start=1):
             action, needs_element = parse_action(parsed.get('action') or '')
             element = None
             confidence = 0.0
             input_value = ''
             # 地址栏导航类步骤：对象是浏览器地址栏，脚本直接 goto，
-            # 不做元素匹配、不进人工绑定清单
+            # 不做元素匹配、不进人工绑定清单，并推进页面状态
             is_nav, nav_url = is_direct_nav_step(parsed.get('action') or '')
             if is_nav:
                 action = 'openUrl'
                 needs_element = False
                 input_value = nav_url or ''
+                if input_value.startswith('http'):
+                    cur_path = (urlparse(input_value).path or '/').rstrip('/') or '/'
+                elif input_value.startswith('/'):
+                    cur_path = input_value.rstrip('/') or '/'
             elif needs_element:
                 element, confidence = match_element_by_description(
                     flow.project, parsed.get('action') or '')
+                if element is not None and not is_menu_like_element(element):
+                    elem_page = (getattr(element, 'page', '') or '').strip()
+                    # page 存在三种实测形态：相对路径 /finance/xxx、完整 URL
+                    # http://host/finance/xxx、中文名（如"登录页"，无法构造 URL，忽略）
+                    if elem_page and (elem_page.startswith('/') or elem_page.startswith('http')):
+                        if elem_page.startswith('http'):
+                            input_value = elem_page  # 完整 URL 直接给执行端 goto
+                            norm = (urlparse(elem_page).path or '/').rstrip('/') or '/'
+                        else:
+                            input_value = elem_page
+                            norm = ('/' + elem_page.lstrip('/')).rstrip('/') or '/'
+                        if norm != cur_path:
+                            # 元素不在当前页：插导航并推进页面状态
+                            step_rows.append(TestCaseStep(
+                                test_case=ui_case,
+                                step_number=len(step_rows) + 1,
+                                action_type='openUrl',
+                                element=None,
+                                input_value=input_value,
+                                description=f'[自动导航] 打开元素所在页面 {input_value}',
+                            ))
+                            cur_path = norm
             description = parsed.get('action') or ''
             if needs_element and element is None:
                 description = f'[需人工绑定] {description}'
                 needs_binding_total += 1
             step_rows.append(TestCaseStep(
                 test_case=ui_case,
-                step_number=idx,
+                step_number=len(step_rows) + 1,
                 action_type=action,
                 element=element,
                 input_value=input_value,

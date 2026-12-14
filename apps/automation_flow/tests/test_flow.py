@@ -963,6 +963,141 @@ class CrossPageReuseTests(TestCase):
         self.assertIsNone(el)
 
 
+class FirstStepNavPreflightTests(TestCase):
+    """页面状态机导航前置：任一步骤操作非当前页元素 → 该步前自动插 openUrl。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='navpre-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://127.0.0.1:8000')
+        # 项目须有 Element 资产，否则分配阶段会把 UI 用例整体跳过
+        _mk_element(self.project, '首页横幅@/', description='首页横幅', page='/')
+        self.case = _mk_core_case(self.project)
+
+    def _run(self, steps_text):
+        self.case.steps = steps_text
+        self.case.save()
+        flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[self.case.id], allocation={str(self.case.id): 'ui'},
+            ui_base_url='http://127.0.0.1:8000',
+        )
+        with mock.patch('apps.automation_flow.services.LongRunningTaskRunner') as mr:
+            mr.return_value.status = 'success'
+            run_flow(str(flow.id))
+        flow.refresh_from_db()
+        from apps.ui_automation.models import TestCaseStep
+        return list(TestCaseStep.objects.filter(
+            test_case__in=flow.artifacts['ui_case_ids']).order_by('step_number'))
+
+    def test_first_step_on_other_page_gets_nav(self):
+        _mk_element(self.project, '合同详情入口@/finance/contract',
+                    description='合同详情入口', page='/finance/contract')
+        steps = self._run('1. 点击合同详情入口\n2. 点击一个非常独特的不存在按钮xyzq')
+        self.assertEqual(len(steps), 3)
+        nav = steps[0]
+        self.assertEqual(nav.step_number, 1)
+        self.assertEqual(nav.action_type, 'openUrl')
+        self.assertEqual(nav.input_value, '/finance/contract')
+        self.assertTrue(nav.description.startswith('[自动导航]'))
+        # 原首步顺延为第 2 步且仍带元素绑定
+        self.assertEqual(steps[1].step_number, 2)
+        self.assertEqual(steps[1].element.name, '合同详情入口@/finance/contract')
+        # 第 2 条描述（未命中）仍是 [需人工绑定]，绑定计数不因导航步骤膨胀
+        self.assertTrue(steps[2].description.startswith('[需人工绑定]'))
+
+    def test_first_step_on_home_page_no_nav(self):
+        _mk_element(self.project, '首页登录按钮@/', page='/')
+        steps = self._run('1. 点击首页登录按钮')
+        self.assertEqual(len(steps), 1)
+        self.assertNotEqual(steps[0].action_type, 'openUrl')
+
+    def test_first_step_blank_page_no_nav(self):
+        _mk_element(self.project, '首页登录按钮2@/x', page='')
+        steps = self._run('1. 点击首页登录按钮2')
+        self.assertEqual(len(steps), 1)
+        self.assertNotEqual(steps[0].action_type, 'openUrl')
+
+    def test_first_step_nav_step_no_double_nav(self):
+        # 首步本身是地址栏步骤 → 已有导航，不再叠加
+        steps = self._run('1. 在地址栏输入并访问 https://example.com/x\n'
+                          '2. 点击一个非常独特的不存在按钮xyzq')
+        self.assertEqual(steps[0].action_type, 'openUrl')
+        self.assertEqual(steps[0].input_value, 'https://example.com/x')
+        self.assertFalse(steps[0].description.startswith('[自动导航]'))
+
+    def test_first_step_unmatched_no_nav(self):
+        # 首步未命中元素（需人工绑定）→ 无法推断页面，不插导航
+        steps = self._run('1. 点击一个非常独特的不存在按钮xyzq')
+        self.assertEqual(len(steps), 1)
+        self.assertNotEqual(steps[0].action_type, 'openUrl')
+
+    def test_first_step_full_url_page_gets_nav(self):
+        # page 存的是完整 URL（元素库实测形态之一）→ 提取 path 判定并完整 goto
+        _mk_element(self.project, '驾驶舱入口@http://127.0.0.1:8000/finance/dashboard',
+                    description='驾驶舱入口',
+                    page='http://127.0.0.1:8000/finance/dashboard')
+        steps = self._run('1. 点击驾驶舱入口')
+        self.assertEqual(len(steps), 2)
+        self.assertEqual(steps[0].action_type, 'openUrl')
+        self.assertEqual(steps[0].input_value, 'http://127.0.0.1:8000/finance/dashboard')
+        self.assertEqual(steps[1].step_number, 2)
+
+    def test_first_step_non_path_page_no_nav(self):
+        # page 是中文名等非路径形态（无法构造 URL）→ 忽略不触发
+        _mk_element(self.project, '登录页元素@x', description='登录页元素', page='登录页')
+        steps = self._run('1. 点击登录页元素')
+        self.assertEqual(len(steps), 1)
+        self.assertNotEqual(steps[0].action_type, 'openUrl')
+
+    def test_deep_page_step_after_login_gets_nav(self):
+        # R17 最大失败来源：登录步骤（元素 page 为中文名）之后的第 N 步
+        # 直接操作深层页元素 → 导航应插在该步之前而非用例最前
+        _mk_element(self.project, '登录用户名框@x', description='登录用户名框', page='登录页')
+        _mk_element(self.project, '合同详情入口@/finance/contract',
+                    description='合同详情入口', page='/finance/contract')
+        steps = self._run('1. 在登录用户名框输入 admin\n'
+                          '2. 点击登录用户名框\n'
+                          '3. 点击合同详情入口')
+        self.assertEqual(len(steps), 4)
+        self.assertEqual([s.step_number for s in steps], [1, 2, 3, 4])
+        # 第 1、2 步是登录步骤（无导航），导航插在第 3 位
+        self.assertNotEqual(steps[0].action_type, 'openUrl')
+        self.assertNotEqual(steps[1].action_type, 'openUrl')
+        self.assertEqual(steps[2].action_type, 'openUrl')
+        self.assertEqual(steps[2].input_value, '/finance/contract')
+        self.assertTrue(steps[2].description.startswith('[自动导航]'))
+        self.assertEqual(steps[3].element.name, '合同详情入口@/finance/contract')
+
+    def test_step_after_address_bar_nav_no_extra_nav(self):
+        # 地址栏步骤已把页面切到目标页 → 后续同页元素不再叠加导航
+        _mk_element(self.project, '关键字输入框@/finance/contract',
+                    description='关键字输入框', page='/finance/contract')
+        steps = self._run('1. 在地址栏输入并访问 https://example.com/finance/contract\n'
+                          '2. 在关键字输入框输入 合同')
+        self.assertEqual(len(steps), 2)
+        self.assertEqual(steps[0].action_type, 'openUrl')
+        self.assertFalse(steps[0].description.startswith('[自动导航]'))
+        self.assertNotEqual(steps[1].action_type, 'openUrl')
+        self.assertEqual(steps[1].element.name, '关键字输入框@/finance/contract')
+
+    def test_menu_element_never_triggers_nav(self):
+        # R20 实测：菜单/链接元素（el-menu-item、link_text、a 选择器）存在于多个
+        # 页面，page 记录的是点击去向——不能作为导航依据，否则破坏
+        # "从起点页点击菜单"的用例语义
+        _mk_element(self.project, '财务工作台@/index',
+                    description='财务工作台菜单',
+                    locator_value='.el-menu-item:has-text("财务工作台")',
+                    page='/index')
+        _mk_element(self.project, '首页链接@/index',
+                    description='首页链接',
+                    locator_value='a:has-text("首页")',
+                    page='/index')
+        steps = self._run('1. 点击财务工作台菜单\n2. 点击首页链接')
+        self.assertEqual(len(steps), 2)
+        self.assertNotEqual(steps[0].action_type, 'openUrl')
+        self.assertNotEqual(steps[1].action_type, 'openUrl')
+
+
 class HealedBackfillTests(TestCase):
     """ui_runner 自愈回填：healed 执行日志 → 登记 Element + 绑回步骤 + 刷计数。"""
 

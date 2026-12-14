@@ -969,15 +969,22 @@ class TestExecutor(SelfHealMixin):
             pass
         return ''
     def _preflight_first_element(self, page, steps):
-        """首元素预检：用例前两步内第一个带元素的步骤，检查其定位器 3s 内是否 attached。
+        """首元素预检：用例前两步内第一个带元素的步骤，检查其定位器是否 attached。
 
         AI 生成的编排用例常臆造页面导航（引用不存在的菜单/按钮），逐步骤执行
-        会把每个缺失元素拖满 15s 超时；预检只花 3s 就能定性「元素缺失」并跳过
-        整条用例（第 17 轮实测：此类失败单条耗时 18s → 约 3s）。
+        会把每个缺失元素拖满 15s 超时；预检快速定性「元素缺失」并跳过整条用例
+        （第 17 轮实测：此类失败单条耗时 18s → 约 3s）。
+
+        第 19 轮修正：预检发生在步骤执行之前，若前两步含 [自动导航]（生成侧
+        页面状态机插入的页面跳转），首个元素步骤的可见性依赖导航先执行——
+        此刻页面还在 base 页，预检必然误杀（R19 实测：台账重置用例被跳过，
+        导航步骤从未执行）。含 [自动导航] 的用例直接放行，交由正常执行流程。
 
         Returns:
             (step_data, selector, ok)：无带元素的前两步时 ok=True 放行。
         """
+        if any('[自动导航]' in (s.get('description') or '') for s in steps[:2]):
+            return None, '', True
         for step_data in steps[:2]:
             element = step_data.get('element')
             if not element:

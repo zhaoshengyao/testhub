@@ -61,6 +61,32 @@ def is_direct_nav_step(step_text):
     return False, None
 
 
+# 菜单/导航链接类元素的定位特征：这类元素（侧边菜单项、顶部导航链接）
+# 存在于多个页面，其 page 记录的是"点击后去向"而非"所在页面"——
+# 不能作为页面状态机的导航依据（R20 实测：对它插导航会破坏
+# "从起点页点击菜单"的用例语义，点击在目标页上反而找不到菜单项）。
+_MENU_LOCATOR_RE = re.compile(
+    r'el-menu-item|el-sub-menu|el-submenu|submenu|link_text|^a[:.\[]|^a$', re.I)
+
+
+def is_menu_like_element(element):
+    """元素是否为菜单/导航链接类（不该作为自动导航的依据）。
+
+    判定依据：定位器特征（el-menu-item / link_text / a 标签选择器）。
+    locator_strategy 是外键（LocatorStrategy 实例）或字符串，两种形态都兼容。
+    """
+    if element is None:
+        return False
+    strategy = getattr(element, 'locator_strategy', '')
+    if hasattr(strategy, 'name'):
+        strategy = strategy.name
+    strategy = (strategy or '').lower()
+    value = (getattr(element, 'locator_value', '') or '').strip()
+    if strategy in ('link_text', 'link', 'linktext'):
+        return True
+    return bool(_MENU_LOCATOR_RE.search(value))
+
+
 def _extract_keywords(text, stopwords=None):
     """从文本提取关键词：中文按 2-gram，英文/数字按词；stopwords 缺省为 UI 侧停用词表。"""
     if stopwords is None:
