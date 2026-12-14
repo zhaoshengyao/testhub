@@ -60,7 +60,8 @@ class TestExecutor(SelfHealMixin):
 
     def __init__(self, test_suite, engine='playwright', browser='chrome', headless=False,
                  executed_by=None, enable_self_heal=None, max_self_heal=None, heal_config=None,
-                 progress_callback=None, login_credentials=None):
+                 progress_callback=None, login_credentials=None,
+                 case_interval_ms=0, retry_failed_once=True):
         self.test_suite = test_suite
         self.engine = engine
         self.browser = browser
@@ -70,6 +71,11 @@ class TestExecutor(SelfHealMixin):
         self.progress_callback = progress_callback
         # 编排登录凭据（由 ui_runner 从 source_run 的加密凭据解密传入，仅在内存使用）
         self.login_credentials = login_credentials or {}
+        # 跑批节奏与稳定性（编排 execution_config 下发）：
+        # case_interval_ms  用例间间隔毫秒（0 = 不等待，上限 60000）；
+        # retry_failed_once 用例失败自动重试一次，重试通过标记 flaky（不计硬缺陷）
+        self.case_interval_ms = max(0, min(int(case_interval_ms or 0), 60000))
+        self.retry_failed_once = bool(retry_failed_once)
         self.execution = None
         self.test_cases = []
         self.results = []
@@ -128,6 +134,39 @@ class TestExecutor(SelfHealMixin):
         for s in (case_data.get('steps') or []):
             text += ' ' + (s.get('description') or '')
         return any(k in text for k in cls._FRESH_CONTEXT_KEYWORDS)
+
+    def _launch_browser(self, p):
+        """按 browser 配置启动 Playwright 浏览器（chrome/edge 带防检测参数）。"""
+        if self.browser == 'firefox':
+            return p.firefox.launch(headless=self.headless)
+        elif self.browser == 'safari':
+            return p.webkit.launch(headless=self.headless)
+        else:  # chrome or edge
+            return p.chromium.launch(
+                headless=self.headless,
+                args=['--disable-blink-features=AutomationControlled']
+            )
+
+    def _goto_base_url(self):
+        """导航到项目 UI 基础 URL 并等待 SPA 渲染。
+
+        成功返回 None；失败返回错误描述（调用方可据此触发重试）。
+        """
+        if not self.test_suite.project.ui_base_url:
+            return None
+        try:
+            logger.info(f"正在导航到: {self.test_suite.project.ui_base_url}")
+            is_linux = platform.system() == 'Linux'
+            self.current_page.goto(self.test_suite.project.ui_base_url,
+                                   wait_until='networkidle', timeout=30000)
+            extra_wait = 3 if is_linux else 2
+            time.sleep(extra_wait)
+            logger.info(
+                f"✓ 成功导航到: {self.test_suite.project.ui_base_url} (已等待页面加载完成，额外{extra_wait}秒)")
+            return None
+        except Exception as e:
+            logger.info(f"✗ 导航失败: {str(e)}")
+            return f"导航到基础URL失败: {str(e)}"
 
     def _extract_login_credentials_from_cases(self):
         """凭据兜底：注入凭据缺失时，从登录类用例的输入步骤提取账号/密码。"""
@@ -458,144 +497,122 @@ class TestExecutor(SelfHealMixin):
                 case_execution.status = 'running'
                 case_execution.save()
 
-                # 为每个测试用例启动新的浏览器实例
-                try:
-                    # 选择浏览器
-                    if self.browser == 'firefox':
-                        browser = p.firefox.launch(headless=self.headless)
-                    elif self.browser == 'safari':
-                        browser = p.webkit.launch(headless=self.headless)
-                    else:  # chrome or edge
-                        # 添加防检测参数
-                        browser = p.chromium.launch(
-                            headless=self.headless,
-                            args=['--disable-blink-features=AutomationControlled']
+                # 尝试循环：失败自动重试一次（编排 execution_config.retry_failed_once），
+                # 重试通过标记 flaky（环境抖动，不计硬缺陷）；导航失败同属环境抖动，一并重试
+                max_attempts = 2 if self.retry_failed_once else 1
+                case_result = None
+                attempts_used = 0
+                for attempt in range(1, max_attempts + 1):
+                    attempts_used = attempt
+                    if attempt > 1:
+                        logger.info(f"🔁 自动重试（第 {attempt}/{max_attempts} 次尝试）: {case_data['name']}")
+                    browser = None
+                    try:
+                        browser = self._launch_browser(p)
+                        logger.info("✓ 浏览器已启动")
+
+                        # 配置上下文（User Agent 和 Viewport）
+                        # 共享登录态：非登录类用例注入 storage_state，继承已登录 cookie
+                        use_fresh_ctx = self._case_needs_fresh_context(case_data)
+                        ctx_kwargs = {}
+                        if login_state_path and not use_fresh_ctx:
+                            ctx_kwargs['storage_state'] = login_state_path
+                            logger.info("✓ 本用例注入共享登录态")
+                        else:
+                            logger.info("○ 本用例使用空白 context（登录类用例或无共享登录态）")
+                        self.context = browser.new_context(
+                            viewport={'width': 1920, 'height': 1080},
+                            user_agent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36',
+                            ignore_https_errors=True,  # 忽略HTTPS证书错误
+                            **ctx_kwargs
                         )
+                        self.current_page = self.context.new_page()
 
-                    logger.info("✓ 浏览器已启动")
-
-                    # 配置上下文（User Agent 和 Viewport）
-                    # 共享登录态：非登录类用例注入 storage_state，继承已登录 cookie
-                    use_fresh_ctx = self._case_needs_fresh_context(case_data)
-                    ctx_kwargs = {}
-                    if login_state_path and not use_fresh_ctx:
-                        ctx_kwargs['storage_state'] = login_state_path
-                        logger.info("✓ 本用例注入共享登录态")
-                    else:
-                        logger.info("○ 本用例使用空白 context（登录类用例或无共享登录态）")
-                    self.context = browser.new_context(
-                        viewport={'width': 1920, 'height': 1080},
-                        user_agent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36',
-                        ignore_https_errors=True,  # 忽略HTTPS证书错误
-                        **ctx_kwargs
-                    )
-                    self.current_page = self.context.new_page()
-
-                    # 导航到项目UI基础URL
-                    # FIX-1: Project 统一后无 base_url 字段（方案B），改读 ui_base_url
-                    if self.test_suite.project.ui_base_url:
-                        try:
-                            logger.info(f"正在导航到: {self.test_suite.project.ui_base_url}")
-
-                            # 检测是否在Linux服务器环境
-                            is_linux = platform.system() == 'Linux'
-
-                            # 使用 networkidle 等待页面加载完成
-                            self.current_page.goto(self.test_suite.project.ui_base_url, wait_until='networkidle',
-                                                   timeout=30000)
-
-                            # 额外等待，确保动态内容加载（Vue/React等SPA应用）
-                            # 服务器无头模式需要更长的等待时间
-                            extra_wait = 3 if is_linux else 2
-                            time.sleep(extra_wait)
-
-                            logger.info(
-                                f"✓ 成功导航到: {self.test_suite.project.ui_base_url} (已等待页面加载完成，额外{extra_wait}秒)")
-                        except Exception as e:
-                            logger.info(f"✗ 导航失败: {str(e)}")
-                            # 导航失败，记录错误并继续下一个用例
-                            self.results.append({
+                        # 导航到项目UI基础URL（FIX-1: Project 统一后无 base_url，读 ui_base_url）
+                        nav_error = self._goto_base_url()
+                        if nav_error:
+                            case_result = {
                                 'test_case_id': case_data['id'],
                                 'test_case_name': case_data['name'],
                                 'status': 'failed',
                                 'steps': [],
-                                'error': f"导航到基础URL失败: {str(e)}",
+                                'error': nav_error,
                                 'start_time': datetime.now().isoformat(),
                                 'end_time': datetime.now().isoformat(),
                                 'screenshots': []
-                            })
-                            failed += 1
-                            self._notify_case_progress(passed + failed + skipped, len(test_cases_data),
-                                                       case_data['name'], 'failed')
-                            browser.close()
-                            logger.info("✓ 浏览器已关闭")
-                            continue
+                            }
+                            continue  # 进入下一次尝试（finally 会先关闭浏览器）
 
-                    # 执行测试用例（不再传递page参数，使用self.current_page）
-                    case_result = self.execute_test_case_playwright_no_db(case_data)
-                    self.results.append(case_result)
-                    logger.info(f"✓ 用例执行完成，状态: {case_result['status']}")
+                        # 执行测试用例（不再传递page参数，使用self.current_page）
+                        case_result = self.execute_test_case_playwright_no_db(case_data)
 
-                    # 写入 Allure 结果
-                    self._write_allure_case_result(allure_generator, case_result)
-
-                    # 立即更新该用例的执行记录（包含准确的执行时间）
-                    case_execution = case_executions[case_data['id']]
-                    case_execution.status = case_result['status']
-                    case_execution.finished_at = timezone.now()
-                    case_execution.execution_time = (
-                                case_execution.finished_at - case_execution.started_at).total_seconds()
-                    case_execution.execution_logs = json.dumps(case_result['steps'], ensure_ascii=False)
-                    if case_result['error']:
-                        case_execution.error_message = case_result['error']
-                    if case_result.get('screenshots'):
-                        case_execution.screenshots = case_result['screenshots']
-                    case_execution.save()
-
-                    logger.info(f"⏱️  执行时长: {case_execution.execution_time:.2f}秒")
-
-                    if case_result['status'] == 'passed':
-                        passed += 1
-                    elif case_result['status'] == 'failed':
-                        failed += 1
-                    else:
-                        skipped += 1
-                    self._notify_case_progress(passed + failed + skipped, len(test_cases_data),
-                                               case_data['name'], case_result['status'])
-
-                except Exception as e:
-                    logger.info(f"✗ 用例执行出现异常: {str(e)}")
-                    # 记录异常
-                    self.results.append({
-                        'test_case_id': case_data['id'],
-                        'test_case_name': case_data['name'],
-                        'status': 'failed',
-                        'steps': [],
-                        'error': f"用例执行异常: {str(e)}",
-                        'start_time': datetime.now().isoformat(),
-                        'end_time': datetime.now().isoformat(),
-                        'screenshots': []
-                    })
-                    failed += 1
-
-                    # 更新执行记录
-                    case_execution = case_executions[case_data['id']]
-                    case_execution.status = 'failed'
-                    case_execution.finished_at = timezone.now()
-                    case_execution.execution_time = (
-                                case_execution.finished_at - case_execution.started_at).total_seconds()
-                    case_execution.error_message = f"用例执行异常: {str(e)}"
-                    case_execution.save()
-                    self._notify_case_progress(passed + failed + skipped, len(test_cases_data),
-                                               case_data['name'], 'failed')
-
-                finally:
-                    # 确保每个用例执行后都关闭浏览器
-                    try:
-                        browser.close()
-                        logger.info("✓ 浏览器已关闭\n")
                     except Exception as e:
-                        logger.debug("关闭浏览器时出错: %s", e)
+                        logger.info(f"✗ 用例执行出现异常: {str(e)}")
+                        case_result = {
+                            'test_case_id': case_data['id'],
+                            'test_case_name': case_data['name'],
+                            'status': 'failed',
+                            'steps': [],
+                            'error': f"用例执行异常: {str(e)}",
+                            'start_time': datetime.now().isoformat(),
+                            'end_time': datetime.now().isoformat(),
+                            'screenshots': []
+                        }
+                    finally:
+                        # 确保每次尝试后都关闭浏览器
+                        try:
+                            if browser:
+                                browser.close()
+                                logger.info("✓ 浏览器已关闭\n")
+                        except Exception as e:
+                            logger.debug("关闭浏览器时出错: %s", e)
+
+                    if case_result.get('status') != 'failed':
+                        break  # 通过/跳过：不再重试
+                    if attempt >= max_attempts:
+                        break  # 已用尽尝试次数
+
+                # flaky 判定：非首次尝试通过 → 环境抖动
+                case_result['attempts'] = attempts_used
+                if attempts_used > 1 and case_result.get('status') == 'passed':
+                    case_result['flaky'] = True
+                    logger.info(f"⚠️ 首次失败、重试通过，标记 flaky: {case_data['name']}")
+
+                self.results.append(case_result)
+                logger.info(f"✓ 用例执行完成，状态: {case_result['status']}")
+
+                # 写入 Allure 结果
+                self._write_allure_case_result(allure_generator, case_result)
+
+                # 立即更新该用例的执行记录（包含准确的执行时间）
+                case_execution = case_executions[case_data['id']]
+                case_execution.status = case_result['status']
+                case_execution.finished_at = timezone.now()
+                case_execution.execution_time = (
+                            case_execution.finished_at - case_execution.started_at).total_seconds()
+                case_execution.execution_logs = json.dumps(case_result['steps'], ensure_ascii=False)
+                if case_result.get('flaky'):
+                    case_execution.is_flaky = True
+                if case_result['error']:
+                    case_execution.error_message = case_result['error']
+                if case_result.get('screenshots'):
+                    case_execution.screenshots = case_result['screenshots']
+                case_execution.save()
+
+                logger.info(f"⏱️  执行时长: {case_execution.execution_time:.2f}秒")
+
+                if case_result['status'] == 'passed':
+                    passed += 1
+                elif case_result['status'] == 'failed':
+                    failed += 1
+                else:
+                    skipped += 1
+                self._notify_case_progress(passed + failed + skipped, len(test_cases_data),
+                                           case_data['name'], case_result['status'])
+
+                # 用例间节奏控制（保护目标系统，编排 execution_config.case_interval_ms）
+                if self.case_interval_ms and i < len(test_cases_data):
+                    time.sleep(self.case_interval_ms / 1000)
 
         # 注意：每个用例的执行记录已在执行过程中实时更新，不需要在这里统一更新
 
@@ -1414,8 +1431,45 @@ class TestExecutor(SelfHealMixin):
                     if resolved_assert_value != step_data['assert_value']:
                         logger.info(f"  ✓ 断言变量解析: {step_data['assert_value']} -> {resolved_assert_value}")
 
-                    # 执行断言
-                    if step_data['assert_type'] == 'textContains':
+                    assert_type = step_data['assert_type']
+                    # —— 页面级断言：无需绑定元素 ——
+                    if assert_type == 'urlContains':
+                        # URL 或页面标题包含期望值（AI 描述常给中文功能名，
+                        # 如「验证跳转至合同中心」→ 标题含「合同中心」；
+                        # 英文路径则匹配 URL），任一命中即通过
+                        actual_url = self.current_page.url
+                        try:
+                            actual_title = self.current_page.title() or ''
+                        except Exception:
+                            actual_title = ''
+                        if resolved_assert_value in actual_url or resolved_assert_value in actual_title:
+                            step_result['success'] = True
+                        else:
+                            step_result['error'] = format_assert_failure(
+                                'urlContains', resolved_assert_value,
+                                f'{actual_url} / {actual_title}',
+                                original_value=step_data['assert_value'])
+                    elif assert_type == 'pageContains':
+                        body_text = self.current_page.inner_text('body')
+                        if resolved_assert_value in body_text:
+                            step_result['success'] = True
+                        else:
+                            step_result['error'] = format_assert_failure(
+                                'pageContains', resolved_assert_value, body_text[:120],
+                                original_value=step_data['assert_value'])
+                    elif assert_type == 'notExists':
+                        count = self.current_page.locator(selector).count() if selector else 0
+                        step_result['success'] = count == 0
+                        if count > 0:
+                            step_result['error'] = format_assert_failure(
+                                'notExists', element_name, element_name=element_name)
+                    elif assert_type in ('textContains', 'textEquals') and not selector:
+                        # 元素级文本断言但未绑定元素：给明确错误而非 Playwright 内部异常
+                        step_result['error'] = (
+                            '✗ 断言步骤未绑定元素：请在元素库绑定元素，'
+                            '或改用页面级断言（urlContains / pageContains）')
+                    # —— 元素级断言 ——
+                    elif assert_type == 'textContains':
                         text = self.current_page.text_content(selector, timeout=step_data['wait_time'])
                         if resolved_assert_value in text:
                             step_result['success'] = True
@@ -1423,7 +1477,7 @@ class TestExecutor(SelfHealMixin):
                             step_result['error'] = format_assert_failure(
                                 'textContains', resolved_assert_value, text,
                                 original_value=step_data['assert_value'])
-                    elif step_data['assert_type'] == 'textEquals':
+                    elif assert_type == 'textEquals':
                         text = self.current_page.text_content(selector, timeout=step_data['wait_time'])
                         if text == resolved_assert_value:
                             step_result['success'] = True
@@ -1431,21 +1485,32 @@ class TestExecutor(SelfHealMixin):
                             step_result['error'] = format_assert_failure(
                                 'textEquals', resolved_assert_value, text,
                                 original_value=step_data['assert_value'])
-                    elif step_data['assert_type'] == 'isVisible':
+                    elif assert_type == 'isVisible':
                         is_visible = self.current_page.is_visible(selector)
                         step_result['success'] = is_visible
                         if not is_visible:
                             step_result['error'] = format_assert_failure(
                                 'isVisible', element_name, element_name=element_name)
-                    elif step_data['assert_type'] == 'exists':
+                    elif assert_type == 'exists':
                         count = self.current_page.locator(selector).count()
                         step_result['success'] = count > 0
                         if count == 0:
                             step_result['error'] = format_assert_failure(
                                 'exists', element_name, element_name=element_name)
 
+                elif step_data['action_type'] == 'clearStorage':
+                    self.current_page.context.clear_cookies()
+                    self.current_page.evaluate(
+                        "window.localStorage.clear(); window.sessionStorage.clear();")
+                    step_result['success'] = True
+                    logger.info('  ✓ 已清除 cookie 与本地/会话存储')
+
                 elif step_data['action_type'] == 'wait':
-                    self.current_page.wait_for_timeout(step_data['wait_time'])
+                    wait_ms = int(step_data.get('wait_time') or 0)
+                    if wait_ms > 30000:
+                        logger.info(f'  ⚠ 等待时长 {wait_ms}ms 超过 30s 上限，已截断为 30000ms')
+                        wait_ms = 30000
+                    self.current_page.wait_for_timeout(wait_ms)
                     step_result['success'] = True
 
                 elif step_data['action_type'] == 'switchTab':
@@ -2885,44 +2950,70 @@ class TestExecutor(SelfHealMixin):
                     step_result['success'] = True
 
                 elif step_data['action_type'] == 'assert':
-                    # 先定位元素
-                    element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
-                    
-                    # 解析断言值中的变量
-                    resolved_assert_value = resolve_variables(step_data['assert_value'])
-                    if resolved_assert_value != step_data['assert_value']:
-                        logger.info(f"  ✓ 断言变量解析: {step_data['assert_value']} -> {resolved_assert_value}")
+                    # 页面级断言（urlContains/urlEquals/textContains 兜底）在 else 分支处理；
+                    # 元素级断言先做未绑元素防呆，避免空 locator 直接抛内部异常
+                    if step_data['assert_type'] in ('textContains', 'textEquals', 'isVisible', 'exists') \
+                            and not locator_value:
+                        step_result['error'] = (
+                            '✗ 断言步骤未绑定元素：请在元素库绑定元素，'
+                            '或改用页面级断言（urlContains / pageContains）')
+                    else:
+                        # 先定位元素
+                        element_obj = wait.until(EC.presence_of_element_located((by, locator_value)))
 
-                    if step_data['assert_type'] == 'textContains':
-                        text = element_obj.text
-                        if resolved_assert_value in text:
+                        # 解析断言值中的变量
+                        resolved_assert_value = resolve_variables(step_data['assert_value'])
+                        if resolved_assert_value != step_data['assert_value']:
+                            logger.info(f"  ✓ 断言变量解析: {step_data['assert_value']} -> {resolved_assert_value}")
+
+                        if step_data['assert_type'] == 'textContains':
+                            text = element_obj.text
+                            if resolved_assert_value in text:
+                                step_result['success'] = True
+                            else:
+                                step_result['error'] = format_assert_failure(
+                                    'textContains', resolved_assert_value, text,
+                                    original_value=step_data['assert_value'])
+                        elif step_data['assert_type'] == 'textEquals':
+                            text = element_obj.text
+                            if text == resolved_assert_value:
+                                step_result['success'] = True
+                            else:
+                                step_result['error'] = format_assert_failure(
+                                    'textEquals', resolved_assert_value, text,
+                                    original_value=step_data['assert_value'])
+                        elif step_data['assert_type'] == 'isVisible':
+                            is_visible = element_obj.is_displayed()
+                            step_result['success'] = is_visible
+                            if not is_visible:
+                                step_result['error'] = format_assert_failure(
+                                    'isVisible', element_name, element_name=element_name)
+                        elif step_data['assert_type'] == 'exists':
+                            # 元素已经找到，说明存在
                             step_result['success'] = True
-                        else:
-                            step_result['error'] = format_assert_failure(
-                                'textContains', resolved_assert_value, text,
-                                original_value=step_data['assert_value'])
-                    elif step_data['assert_type'] == 'textEquals':
-                        text = element_obj.text
-                        if text == resolved_assert_value:
-                            step_result['success'] = True
-                        else:
-                            step_result['error'] = format_assert_failure(
-                                'textEquals', resolved_assert_value, text,
-                                original_value=step_data['assert_value'])
-                    elif step_data['assert_type'] == 'isVisible':
-                        is_visible = element_obj.is_displayed()
-                        step_result['success'] = is_visible
-                        if not is_visible:
-                            step_result['error'] = format_assert_failure(
-                                'isVisible', element_name, element_name=element_name)
-                    elif step_data['assert_type'] == 'exists':
-                        # 元素已经找到，说明存在
-                        step_result['success'] = True
+
+                elif step_data['action_type'] == 'clearStorage':
+                    driver.delete_all_cookies()
+                    driver.execute_script(
+                        "window.localStorage.clear(); window.sessionStorage.clear();")
+                    step_result['success'] = True
+                    logger.info('  ✓ 已清除 cookie 与本地/会话存储')
 
             else:
                 if step_data['action_type'] == 'wait':
-                    time.sleep(step_data['wait_time'] / 1000)
+                    wait_ms = int(step_data.get('wait_time') or 0)
+                    if wait_ms > 30000:
+                        logger.info(f'  ⚠ 等待时长 {wait_ms}ms 超过 30s 上限，已截断为 30000ms')
+                        wait_ms = 30000
+                    time.sleep(wait_ms / 1000)
                     step_result['success'] = True
+
+                elif step_data['action_type'] == 'clearStorage':
+                    driver.delete_all_cookies()
+                    driver.execute_script(
+                        "window.localStorage.clear(); window.sessionStorage.clear();")
+                    step_result['success'] = True
+                    logger.info('  ✓ 已清除 cookie 与本地/会话存储')
 
                 elif step_data['action_type'] == 'assert':
                     # URL 断言不需要元素
@@ -2932,11 +3023,17 @@ class TestExecutor(SelfHealMixin):
 
                     current_url = driver.current_url
                     if step_data['assert_type'] == 'urlContains':
-                        if resolved_assert_value in current_url:
+                        # URL 或页面标题包含期望值（与 Playwright 分支语义一致）
+                        try:
+                            current_title = driver.title or ''
+                        except Exception:
+                            current_title = ''
+                        if resolved_assert_value in current_url or resolved_assert_value in current_title:
                             step_result['success'] = True
                         else:
                             step_result['error'] = format_assert_failure(
-                                'urlContains', resolved_assert_value, current_url,
+                                'urlContains', resolved_assert_value,
+                                f'{current_url} / {current_title}',
                                 original_value=step_data['assert_value'])
                     elif step_data['assert_type'] == 'urlEquals':
                         if current_url == resolved_assert_value:

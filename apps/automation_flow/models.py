@@ -81,6 +81,10 @@ class AutomationFlowRun(models.Model):
     # 输入配置：登录凭据经 VariableCrypto 加密后存 credentials_enc，仅在执行子进程内存解密
     input_config = models.JSONField(default=dict, blank=True, verbose_name='输入配置(含加密凭据)')
 
+    # 执行配置：case_interval_ms 用例间间隔毫秒(0-60000) / retry_failed_once 失败自动重试一次(默认true) /
+    # share_login_session 共享登录会话(默认true)
+    execution_config = models.JSONField(default=dict, blank=True, verbose_name='执行配置(节奏/重试/会话)')
+
     artifacts = models.JSONField(default=dict, blank=True, verbose_name='产物')
     stage_logs = models.JSONField(default=list, blank=True, verbose_name='阶段日志')
 

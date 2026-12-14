@@ -45,11 +45,13 @@ class AutomationFlowRunSerializer(serializers.ModelSerializer):
         passed = sum(int(e.get('passed') or 0) for e in execs)
         failed = sum(int(e.get('failed') or 0) for e in execs)
         total = sum(int(e.get('total') or 0) for e in execs)
+        flaky = sum(int(e.get('flaky') or 0) for e in execs)
         return {
             'report_version': rep.version,
             'passed': passed,
             'failed': failed,
             'total': total,
+            'flaky': flaky,
         }
 
 
@@ -103,3 +105,5 @@ class AutomationFlowCreateSerializer(serializers.Serializer):
     login_username = serializers.CharField(required=False, allow_blank=True, default='', trim_whitespace=False)
     login_password = serializers.CharField(required=False, allow_blank=True, default='', trim_whitespace=False,
                                            write_only=True)
+    # 执行配置（可选）：{case_interval_ms: 0..60000, retry_failed_once: bool}
+    execution_config = serializers.DictField(required=False, default=dict)

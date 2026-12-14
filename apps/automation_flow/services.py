@@ -112,7 +112,7 @@ VALIDATE_ENV = True  # 触发时强校验环境（方案 3.4）
 
 def create_flow(*, user, project_id, case_ids, case_allocations=None,
                 api_environment_id=None, source_run_id=None, ui_base_url='',
-                login_username='', login_password=''):
+                login_username='', login_password='', execution_config=None):
     """创建编排（含服务端环境校验，方案 v3 3.4）。
 
     Returns: AutomationFlowRun
@@ -217,6 +217,17 @@ def create_flow(*, user, project_id, case_ids, case_allocations=None,
         except Exception as exc:
             raise ValueError(f'登录凭据加密失败: {exc}')
 
+    # 执行配置（可选，服务端归一化）：用例间隔 / 失败自动重试
+    exec_cfg_raw = execution_config if isinstance(execution_config, dict) else {}
+    try:
+        interval_ms = int(exec_cfg_raw.get('case_interval_ms', 0))
+    except (TypeError, ValueError):
+        raise ValueError('执行配置 case_interval_ms 必须是整数')
+    if not 0 <= interval_ms <= 60000:
+        raise ValueError('执行配置 case_interval_ms 需在 0-60000 毫秒之间')
+    retry_once = bool(exec_cfg_raw.get('retry_failed_once', True))
+    exec_config = {'case_interval_ms': interval_ms, 'retry_failed_once': retry_once}
+
     flow = AutomationFlowRun.objects.create(
         project=project,
         creator=user,
@@ -227,6 +238,7 @@ def create_flow(*, user, project_id, case_ids, case_allocations=None,
         api_environment=api_env,
         source_run=source_run,
         input_config=input_config,
+        execution_config=exec_config,
     )
     return flow
 
@@ -344,6 +356,8 @@ def _collect_failed_items(flow, executions):
             rows = TestCaseExecution.objects.filter(
                 scope, status__in=('failed', 'error')).order_by('id')
             for row in rows:
+                if row.is_flaky:
+                    continue  # flaky（重试通过）属环境抖动，不建缺陷账
                 message = (row.error_message or '') or f'用例执行状态: {row.status}'
                 failed.append({
                     'kind': 'ui', 'row': row, 'message': message, 'suite_request': None,
@@ -457,7 +471,9 @@ def _collect_execution_summaries(flow):
             executions.append({
                 'source': 'ui', 'id': ui_exec.id, 'status': ui_exec.status,
                 'passed': ui_exec.passed_cases, 'failed': ui_exec.failed_cases,
-                'total': ui_exec.total_cases, 'suite_id': artifacts.get('ui_suite_id'),
+                'total': ui_exec.total_cases,
+                'flaky': ui_exec.case_executions.filter(is_flaky=True).count(),
+                'suite_id': artifacts.get('ui_suite_id'),
             })
     api_exec_id = artifacts.get('api_execution_id')
     if api_exec_id:
@@ -684,6 +700,17 @@ def _stage_generating_ui(flow):
                 needs_element = False
                 element = prev_el
                 description = f'[自动按键] 在 {prev_el.name} 上按回车提交'
+            # 断言步骤细分：按描述语义分派断言类型。页面级断言（urlContains/
+            # pageContains）无需绑定元素，避免「验证跳转至 XX」类步骤因无元素
+            # 而以元素级 textContains 空 selector 执行失败
+            generated_assert_type = ''
+            if action == 'assert':
+                if re.search(r'跳转|url|地址', description, re.I):
+                    generated_assert_type = 'urlContains'
+                elif re.search(r'页面(显示|包含|出现|应存在)|显示.{0,16}内容|正文包含', description):
+                    generated_assert_type = 'pageContains'
+                else:
+                    generated_assert_type = 'textContains'
             if needs_element and element is None:
                 description = f'[需人工绑定] {description}'
                 needs_binding_total += 1
@@ -693,7 +720,7 @@ def _stage_generating_ui(flow):
                 action_type=action,
                 element=element,
                 input_value=input_value,
-                assert_type='textContains' if action == 'assert' else '',
+                assert_type=generated_assert_type if action == 'assert' else '',
                 assert_value=(parsed.get('expected') or '') if action == 'assert' else '',
                 key_value='Enter' if action == 'keyPress' else '',
                 description=description,
@@ -1009,6 +1036,7 @@ def _stage_reporting_initial(flow):
                 'passed': ui_exec.passed_cases,
                 'failed': ui_exec.failed_cases,
                 'total': ui_exec.total_cases,
+                'flaky': ui_exec.case_executions.filter(is_flaky=True).count(),
                 'suite_id': artifacts.get('ui_suite_id'),
             })
 

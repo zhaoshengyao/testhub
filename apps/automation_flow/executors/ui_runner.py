@@ -304,6 +304,17 @@ def main():
             writer.log(f'[{done}/{total}] {status}: {case_name}',
                        level=('info' if status == 'passed' else 'warning'))
 
+        # 执行配置（编排级 execution_config）：用例间隔 / 失败自动重试
+        exec_cfg = flow.execution_config or {}
+        try:
+            case_interval_ms = int(exec_cfg.get('case_interval_ms', 0))
+        except (TypeError, ValueError):
+            case_interval_ms = 0
+        case_interval_ms = max(0, min(case_interval_ms, 60000))
+        retry_failed_once = bool(exec_cfg.get('retry_failed_once', True))
+        if exec_cfg:
+            writer.log(f"执行配置: 用例间隔 {case_interval_ms}ms · 失败自动重试 {'开' if retry_failed_once else '关'}")
+
         executor = TestExecutor(
             test_suite=suite,
             engine=args.engine,
@@ -311,6 +322,8 @@ def main():
             executed_by=flow.creator,
             progress_callback=_on_case_progress,
             login_credentials=login_credentials,
+            case_interval_ms=case_interval_ms,
+            retry_failed_once=retry_failed_once,
         )
         # 执行中周期性检查取消（执行器无原生取消，取执行间隙）
         def _watch_cancel():

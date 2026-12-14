@@ -71,6 +71,24 @@
         </el-select>
         <div class="hint-text">{{ $t('automationFlow.sourceRunTip') }}</div>
       </el-descriptions-item>
+      <el-descriptions-item :label="$t('automationFlow.execConfig')" :span="2">
+        <div class="exec-config-row">
+          <span class="cfg-label">{{ $t('automationFlow.caseInterval') }}</span>
+          <el-input-number
+            v-model="caseIntervalMs"
+            size="small"
+            :min="0"
+            :max="60000"
+            :step="500"
+            controls-position="right"
+          />
+          <span class="cfg-unit">ms</span>
+          <el-divider direction="vertical" />
+          <span class="cfg-label">{{ $t('automationFlow.retryFailed') }}</span>
+          <el-switch v-model="retryFailedOnce" />
+        </div>
+        <div class="hint-text">{{ $t('automationFlow.execConfigHint') }}</div>
+      </el-descriptions-item>
     </el-descriptions>
 
     <template #footer>
@@ -116,6 +134,8 @@ const projectInfo = ref(null)
 const submitting = ref(false)
 const loginUsername = ref('')
 const loginPassword = ref('')
+const caseIntervalMs = ref(0)
+const retryFailedOnce = ref(true)
 
 // 默认分配规则：ui/functional（功能用例即界面操作）→ UI；api 本批次禁用改跳过；其余跳过
 function defaultTarget(testType) {
@@ -136,6 +156,8 @@ watch(visible, async (v) => {
   sourceRunId.value = null
   loginUsername.value = ''
   loginPassword.value = ''
+  caseIntervalMs.value = 0
+  retryFailedOnce.value = true
 
   // 项目环境信息：优先用列表页项目筛选，取 ui_base_url；未配置则回退默认环境的 base_url
   const pid = props.projectId ? Number(props.projectId) : (Number(route.query.project) || null)
@@ -210,6 +232,11 @@ async function submit() {
         login_username: loginUsername.value.trim(),
         login_password: loginPassword.value,
       } : {}),
+      // 执行配置（可选）：用例间隔 / 失败自动重试
+      execution_config: {
+        case_interval_ms: Number(caseIntervalMs.value) || 0,
+        retry_failed_once: !!retryFailedOnce.value,
+      },
     }
     const res = await createFlow(payload)
     ElMessage.success(t('automationFlow.started'))
@@ -257,5 +284,21 @@ defineExpose({})
 
 .mr8 {
   margin-right: 8px;
+}
+
+.exec-config-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cfg-label {
+  font-size: 12px;
+  color: #606266;
+}
+
+.cfg-unit {
+  font-size: 12px;
+  color: #909399;
 }
 </style>

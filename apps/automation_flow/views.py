@@ -120,6 +120,7 @@ class AutomationFlowViewSet(viewsets.ModelViewSet):
                 ui_base_url=data.get('ui_base_url') or '',
                 login_username=data.get('login_username') or '',
                 login_password=data.get('login_password') or '',
+                execution_config=data.get('execution_config') or {},
             )
             services.enqueue_flow(flow)
         except ValueError as exc:

@@ -720,6 +720,7 @@ class TestCaseExecution(models.Model):
     browser = models.CharField(max_length=50, default='chrome', verbose_name='浏览器')
     headless = models.BooleanField(default=False, verbose_name='无头模式')
     execution_logs = models.TextField(blank=True, verbose_name='执行日志')
+    is_flaky = models.BooleanField(default=False, verbose_name='抖动(重试通过)')
     error_message = models.TextField(null=True, blank=True, verbose_name='错误信息')
     screenshots = models.JSONField(default=list, blank=True, verbose_name='截图列表')
     execution_time = models.FloatField(null=True, blank=True, verbose_name='执行时长(秒)')
