@@ -624,3 +624,108 @@ class ExecutorStepMethodsIntegrityTestCase(TestCase):
             attr = getattr(TestExecutor, name, None)
             self.assertIsNotNone(attr, f'TestExecutor 缺少方法 {name}')
             self.assertTrue(callable(attr), f'TestExecutor.{name} 不可调用')
+
+
+class ElementDuplicatesApiTestCase(TestCase):
+    """WP5 元素去重：duplicates 检测 + merge 合并（步骤引用迁移）。"""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+        self.client = APIClient()
+        self.user = User.objects.create_user(
+            username='dup_tester', password='Dup@12345')
+        self.client.force_authenticate(self.user)
+        self.project = Project.objects.create(
+            name='去重项目', owner=self.user)
+        self.strategy = LocatorStrategy.objects.first() or \
+            LocatorStrategy.objects.create(
+                name='CSS选择器', description='css 选择器')
+        self.loc = lambda: LocatorStrategy.objects.get(pk=self.strategy.pk)
+        # 三条完全相同定位的重复元素 + 一条无关元素
+        self.e1 = Element.objects.create(
+            project=self.project, name='登录按钮-A', page='login',
+            locator_strategy=self.loc(), locator_value='#login-btn',
+            usage_count=2)
+        self.e2 = Element.objects.create(
+            project=self.project, name='登录按钮-B', page='login',
+            locator_strategy=self.loc(), locator_value='#login-btn',
+            usage_count=1)
+        self.e3 = Element.objects.create(
+            project=self.project, name='登录按钮-C', page='home',
+            locator_strategy=self.loc(), locator_value='#login-btn',
+            usage_count=0)
+        self.other = Element.objects.create(
+            project=self.project, name='搜索框', page='home',
+            locator_strategy=self.loc(), locator_value='#search')
+        # 两个用例步骤引用 e2（合并后应迁到保留元素）
+        case = UITestCase.objects.create(
+            project=self.project, name='登录用例', created_by=self.user)
+        self.case = case
+        TestCaseStep.objects.create(
+            test_case=case, step_number=1,
+            action_type='click', element=self.e2)
+        TestCaseStep.objects.create(
+            test_case=case, step_number=2,
+            action_type='click', element=self.e2)
+
+    def _merge_url(self):
+        return '/api/ui-automation/elements/merge/'
+
+    def _dup_url(self):
+        return f'/api/ui-automation/elements/duplicates/?project={self.project.id}'
+
+    def test_duplicates_detects_same_locator_groups(self):
+        resp = self.client.get(self._dup_url())
+        self.assertEqual(resp.status_code, 200)
+        groups = resp.data['groups']
+        self.assertEqual(resp.data['total_groups'], 1)
+        self.assertEqual(len(groups[0]['members']), 3)
+        self.assertEqual(groups[0]['locator_value'], '#login-btn')
+        by_name = {m['name']: m for m in groups[0]['members']}
+        self.assertEqual(by_name['登录按钮-B']['step_count'], 2)
+        self.assertEqual(by_name['登录按钮-C']['step_count'], 0)
+        self.assertEqual(groups[0]['total_steps'], 2)
+
+    def test_duplicates_requires_project(self):
+        resp = self.client.get('/api/ui-automation/elements/duplicates/')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_merge_moves_step_references_and_deletes_duplicates(self):
+        resp = self.client.post(self._merge_url(), {
+            'primary_id': self.e1.id,
+            'duplicate_ids': [self.e2.id, self.e3.id],
+        }, format='json')
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data['merged_count'], 2)
+        self.assertEqual(resp.data['moved_steps'], 2)
+        self.assertFalse(Element.objects.filter(
+            id__in=[self.e2.id, self.e3.id]).exists())
+        kept = Element.objects.get(pk=self.e1.id)
+        self.assertEqual(kept.usage_count, 3)   # 2 + 1（e3 为 0）
+        self.assertTrue(kept.is_unique)
+        steps = TestCaseStep.objects.filter(test_case=self.case)
+        self.assertEqual(
+            list(steps.values_list('element_id', flat=True)),
+            [kept.id, kept.id])
+        # 合并后不再有重复组
+        resp2 = self.client.get(self._dup_url())
+        self.assertEqual(resp2.data['total_groups'], 0)
+
+    def test_merge_rejects_primary_in_duplicates(self):
+        resp = self.client.post(self._merge_url(), {
+            'primary_id': self.e1.id,
+            'duplicate_ids': [self.e1.id],
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+    def test_merge_rejects_cross_project_duplicate(self):
+        other_project = Project.objects.create(name='别的项目', owner=self.user)
+        foreign = Element.objects.create(
+            project=other_project, name='外部元素', page='x',
+            locator_strategy=self.loc(), locator_value='#login-btn')
+        resp = self.client.post(self._merge_url(), {
+            'primary_id': self.e1.id,
+            'duplicate_ids': [foreign.id],
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+        self.assertTrue(Element.objects.filter(pk=foreign.id).exists())

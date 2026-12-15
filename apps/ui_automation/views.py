@@ -246,6 +246,87 @@ class ElementViewSet(viewsets.ModelViewSet):
         suggestions = self._generate_element_suggestions(element)
         return Response({'suggestions': suggestions})
 
+    @action(detail=False, methods=['get'])
+    def duplicates(self, request):
+        """检测同项目内定位表达式完全相同的重复元素（WP5 元素去重）。"""
+        from django.db.models import Count
+        from .models import ScriptStep, TestCaseStep
+
+        project_id = request.query_params.get('project')
+        if not project_id:
+            return Response({'error': '需要指定项目ID'}, status=status.HTTP_400_BAD_REQUEST)
+
+        dup_keys = (Element.objects.filter(project_id=project_id)
+                    .values('locator_strategy', 'locator_value')
+                    .annotate(cnt=Count('id')).filter(cnt__gt=1))
+        groups = []
+        for key in dup_keys:
+            members = list(Element.objects.filter(
+                project_id=project_id,
+                locator_strategy_id=key['locator_strategy'],
+                locator_value=key['locator_value']).select_related('locator_strategy'))
+            members_data = [{
+                'id': el.id,
+                'name': el.name,
+                'page': el.page,
+                'usage_count': el.usage_count,
+                # TestCaseStep 的元素外键字段名为 element；ScriptStep 为 target_element
+                'step_count': (TestCaseStep.objects.filter(element=el).count()
+                               + ScriptStep.objects.filter(target_element=el).count()),
+            } for el in members]
+            groups.append({
+                'locator_strategy': members[0].locator_strategy.name if members else '',
+                'locator_value': key['locator_value'],
+                'members': members_data,
+                'total_steps': sum(m['step_count'] for m in members_data),
+            })
+        groups.sort(key=lambda g: (-g['total_steps'], g['locator_value']))
+        return Response({'groups': groups, 'total_groups': len(groups)})
+
+    @action(detail=False, methods=['post'], url_path='merge')
+    def merge_duplicates(self, request):
+        """合并重复元素：保留 primary，重复元素的步骤引用迁移后删除（WP5 元素去重）。"""
+        from django.db import transaction
+        from .models import ScriptStep, TestCaseStep
+
+        primary_id = request.data.get('primary_id')
+        duplicate_ids = request.data.get('duplicate_ids') or []
+        if not primary_id or not duplicate_ids:
+            return Response({'error': 'primary_id 和 duplicate_ids 都是必需的'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if primary_id in duplicate_ids:
+            return Response({'error': '保留元素不能出现在待合并列表中'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        primary = Element.objects.filter(id=primary_id).first()
+        if not primary:
+            return Response({'error': '保留元素不存在'}, status=status.HTTP_400_BAD_REQUEST)
+        duplicates = list(Element.objects.filter(
+            id__in=duplicate_ids, project=primary.project))
+        if len(duplicates) != len(set(duplicate_ids)):
+            return Response({'error': '部分待合并元素不存在或与保留元素不在同一项目'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            moved_steps = 0
+            for dup in duplicates:
+                moved_steps += TestCaseStep.objects.filter(
+                    element=dup).update(element=primary)
+                moved_steps += ScriptStep.objects.filter(
+                    target_element=dup).update(target_element=primary)
+                primary.usage_count += dup.usage_count
+                log_operation('merge', 'element', dup.id, dup.name, request.user)
+                dup.delete()
+            primary.is_unique = True
+            primary.save(update_fields=['usage_count', 'is_unique'])
+        log_operation('merge', 'element', primary.id, primary.name, request.user)
+        return Response({
+            'message': f'合并完成：{len(duplicates)} 个重复元素已并入「{primary.name}」，'
+                       f'迁移 {moved_steps} 个步骤引用',
+            'merged_count': len(duplicates),
+            'moved_steps': moved_steps,
+            'primary_id': primary.id,
+        })
+
     def _perform_element_validation(self, element):
         """执行元素验证（模拟实现）"""
         try:
