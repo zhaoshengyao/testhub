@@ -102,6 +102,26 @@ class MatcherTests(TestCase):
         el, _ = match_element_by_description(self.project, '点击登录按钮', page_hint='/home')
         self.assertEqual(el.id, self.other_page_btn.id)
 
+    def test_quoted_name_exact_match(self):
+        """WP6：引号内名字与元素 label 完全相等 → 满分确定匹配。"""
+        el, conf = match_element_by_description(
+            self.project, '点击“登录按钮”完成登录', page_hint='/login')
+        self.assertEqual(el.id, self.login_btn.id)
+        self.assertGreaterEqual(conf, 0.99)
+
+    def test_quoted_core_word_exact_match(self):
+        """WP6：引号内为核心词（去掉类型后缀）也命中。"""
+        el, conf = match_element_by_description(
+            self.project, '在“登录”处点击', page_hint='/login')
+        self.assertEqual(el.id, self.login_btn.id)
+        self.assertGreaterEqual(conf, 0.99)
+
+    def test_quoted_name_no_false_positive(self):
+        """WP6：引号名与元素完全无关时不误配。"""
+        el, conf = match_element_by_description(
+            self.project, '点击“购物车”', page_hint='/login')
+        self.assertIsNone(el)
+
 
 class CreateFlowTests(TestCase):
     """触发校验（服务端）。"""

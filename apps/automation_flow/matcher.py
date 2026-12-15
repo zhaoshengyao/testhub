@@ -139,11 +139,29 @@ def match_element_by_description(project, step_text, page_hint=None):
     if not step_kw:
         return None, 0.0
 
+    # 引号内精确名（WP6 生成时绑定增强）：AI 步骤常用「点击"登录按钮"」写法，
+    # 引号内的名字是对目标元素的明确指称——与元素 label 或核心词完全相等时
+    # 视为确定匹配（confidence=1.0），优先级高于词重叠打分
+    quoted_names = set()
+    for m in re.finditer(r'[“"]([^”"]{1,40})[”"]', step_text or ''):
+        q = m.group(1).strip()
+        if q:
+            quoted_names.add(q)
+
     def _best_in(qs, score_factor=1.0):
         best, best_score = None, 0.0
         for el in qs.iterator():
             # Element.name 形如 "label@page_url"（_ensure_element 命名约定），也可解析
             name_label = el.name.split('@')[0] if el.name else ''
+            core = re.sub(
+                r'(输入框|文本框|下拉框|复选框|单选框|按钮|链接|图标|标签|字段|页面|弹窗|对话框)+$',
+                '', name_label or '').strip()
+            # 引号名精确命中：直接满分
+            if name_label and (name_label in quoted_names
+                               or (len(core) >= 2 and core in quoted_names)):
+                if score_factor > best_score:
+                    best, best_score = el, score_factor
+                continue
             candidate_text = f'{name_label} {el.description or ""}'
             el_kw = _extract_keywords(candidate_text)
             if not el_kw:
@@ -156,12 +174,10 @@ def match_element_by_description(project, step_text, page_hint=None):
             # label 精确出现在步骤文本中 → 强信号加分
             if name_label and len(name_label) >= 2 and name_label in (step_text or ''):
                 score = min(1.0, score + 0.3)
-            else:
+            elif len(core) >= 2 and core in (step_text or ''):
                 # 核心词包含：元素名去掉类型后缀后的核心词出现在步骤文本
                 # （如元素「用户名输入框」核心词「用户名」∈ 步骤「输入正确的用户名」）
-                core = re.sub(r'(输入框|文本框|下拉框|复选框|单选框|按钮|链接|图标|标签|字段|页面|弹窗|对话框)+$', '', name_label or '').strip()
-                if len(core) >= 2 and core in (step_text or ''):
-                    score = min(1.0, score + 0.3)
+                score = min(1.0, score + 0.3)
             score *= score_factor
             if score > best_score:
                 best, best_score = el, score
