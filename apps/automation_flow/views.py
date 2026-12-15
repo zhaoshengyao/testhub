@@ -12,6 +12,7 @@ from .serializers import (
     AutomationFlowCreateSerializer,
     AutomationFlowRunSerializer,
     AutomationFlowRunListSerializer,
+    AutomationFlowScheduleSerializer,
 )
 from . import services
 
@@ -282,3 +283,101 @@ class AutomationFlowViewSet(viewsets.ModelViewSet):
         except ValueError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(AutomationFlowRunSerializer(flow, context={'request': request}).data)
+
+
+class AutomationFlowScheduleViewSet(viewsets.ModelViewSet):
+    """编排定时调度 API（WP7）：到点自动用快照配置重跑编排。
+
+    create 语义：从模板 run（template_run，可为 null 但必须有 allocation/ui_base_url
+    等入参）快照触发配置；pause/resume 推进 next_run_time。
+    """
+
+    permission_classes = [IsAuthenticated]
+    serializer_class = AutomationFlowScheduleSerializer
+    http_method_names = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options']
+    pagination_class = StandardPagination
+
+    def get_queryset(self):
+        from .models import AutomationFlowSchedule
+        qs = AutomationFlowSchedule.objects.select_related(
+            'project', 'created_by', 'last_flow')
+        project = self.request.query_params.get('project')
+        if project:
+            qs = qs.filter(project_id=project)
+        if self.request.user.is_staff or self.request.user.is_superuser:
+            return qs
+        return qs.filter(project__members=self.request.user) | qs.filter(created_by=self.request.user)
+
+    def perform_create(self, serializer):
+        from .models import AutomationFlowSchedule
+        schedule = serializer.save(created_by=self.request.user)
+        # 从模板 run 快照触发配置（前端可不传快照字段，只传 template_run）
+        template = schedule.template_run
+        if template is not None:
+            updates = []
+            if not schedule.allocation and template.allocation:
+                schedule.allocation = template.allocation
+                updates.append('allocation')
+            if not schedule.ui_base_url and template.ui_base_url:
+                schedule.ui_base_url = template.ui_base_url
+                updates.append('ui_base_url')
+            if not schedule.input_config and template.input_config:
+                schedule.input_config = template.input_config
+                updates.append('input_config')
+            if not schedule.execution_config and template.execution_config:
+                schedule.execution_config = template.execution_config
+                updates.append('execution_config')
+            if schedule.api_environment_id is None and template.api_environment_id:
+                schedule.api_environment_id = template.api_environment_id
+                updates.append('api_environment_id')
+            if schedule.source_pipeline_run_id is None and template.source_run_id:
+                schedule.source_pipeline_run_id = template.source_run_id
+                updates.append('source_pipeline_run')
+            if not schedule.project_id:
+                schedule.project = template.project
+                updates.append('project')
+            if updates:
+                schedule.save(update_fields=updates)
+        schedule.next_run_time = schedule.calculate_next_run()
+        schedule.save(update_fields=['next_run_time', 'updated_at'])
+
+    def perform_update(self, serializer):
+        schedule = serializer.save()
+        schedule.next_run_time = schedule.calculate_next_run()
+        schedule.save(update_fields=['next_run_time', 'updated_at'])
+
+    def destroy(self, request, *args, **kwargs):
+        schedule = self.get_object()
+        if schedule.created_by_id != request.user.id and not (
+                request.user.is_staff or request.user.is_superuser):
+            return Response({'detail': '仅创建人或管理员可删除'}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)
+
+    @action(detail=True, methods=['post'])
+    def pause(self, request, pk=None):
+        schedule = self.get_object()
+        schedule.status = 'PAUSED'
+        schedule.save(update_fields=['status', 'updated_at'])
+        return Response({'detail': '已暂停', 'status': schedule.status})
+
+    @action(detail=True, methods=['post'])
+    def resume(self, request, pk=None):
+        schedule = self.get_object()
+        schedule.status = 'ACTIVE'
+        schedule.next_run_time = schedule.calculate_next_run()
+        schedule.save(update_fields=['status', 'next_run_time', 'updated_at'])
+        return Response({'detail': '已启用', 'status': schedule.status,
+                         'next_run_time': schedule.next_run_time})
+
+    @action(detail=True, methods=['post'])
+    def trigger_now(self, request, pk=None):
+        """手动立即触发一次（触发后照常推进 next_run_time）。"""
+        schedule = self.get_object()
+        if schedule.created_by_id != request.user.id and not (
+                request.user.is_staff or request.user.is_superuser):
+            return Response({'detail': '仅创建人或管理员可触发'}, status=status.HTTP_403_FORBIDDEN)
+        try:
+            flow = services.trigger_schedule(schedule)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'detail': '已触发', 'flow_id': str(flow.id), 'status': flow.status})

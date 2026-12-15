@@ -166,3 +166,153 @@ class SelfHealAudit(models.Model):
 
     def __str__(self):
         return f'编排报告 v{self.version} ({self.flow_id})'
+
+
+class AutomationFlowSchedule(models.Model):
+    """编排定时调度（WP7）：按节奏自动重跑一组固定用例配置。
+
+    创建时从某个既有编排（模板 run）**快照**用例分配 / UI 地址 / 加密凭据 /
+    执行配置——之后模板 run 被删除也不影响调度触发（配置自带，不回查）。
+    触发 = 用快照参数 create_flow + run_flow，等价于人工点一次「重跑」。
+    """
+
+    TRIGGER_DAILY = 'DAILY'
+    TRIGGER_WEEKLY = 'WEEKLY'
+    TRIGGER_INTERVAL = 'INTERVAL'
+    TRIGGER_CHOICES = [
+        (TRIGGER_DAILY, '每天'),
+        (TRIGGER_WEEKLY, '每周'),
+        (TRIGGER_INTERVAL, '间隔小时'),
+    ]
+
+    STATUS_ACTIVE = 'ACTIVE'
+    STATUS_PAUSED = 'PAUSED'
+    STATUS_CHOICES = [
+        (STATUS_ACTIVE, '启用'),
+        (STATUS_PAUSED, '暂停'),
+    ]
+
+    project = models.ForeignKey(
+        'projects.Project', on_delete=models.CASCADE,
+        related_name='automation_flow_schedules', verbose_name='所属项目')
+    name = models.CharField(max_length=200, verbose_name='调度名称')
+    trigger_type = models.CharField(
+        max_length=10, choices=TRIGGER_CHOICES, default=TRIGGER_DAILY, verbose_name='触发类型')
+    # DAILY: {'time': 'HH:MM'}；WEEKLY: {'weekday': 0-6 周一=0, 'time': 'HH:MM'}；
+    # INTERVAL: {'hours': N}（N∈1..168）
+    trigger_config = models.JSONField(default=dict, verbose_name='触发配置')
+    status = models.CharField(
+        max_length=10, choices=STATUS_CHOICES, default=STATUS_ACTIVE,
+        db_index=True, verbose_name='状态')
+
+    # 触发配置快照（来源 run 删除后仍可触发）
+    template_run = models.ForeignKey(
+        AutomationFlowRun, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='schedules_using_template', verbose_name='模板编排')
+    allocation = models.JSONField(default=dict, blank=True, verbose_name='用例分配快照')
+    ui_base_url = models.CharField(max_length=500, blank=True, default='', verbose_name='UI基础URL快照')
+    input_config = models.JSONField(default=dict, blank=True, verbose_name='输入配置快照(含加密凭据)')
+    execution_config = models.JSONField(default=dict, blank=True, verbose_name='执行配置快照')
+    api_environment_id = models.IntegerField(null=True, blank=True, verbose_name='接口环境ID快照')
+    source_pipeline_run = models.ForeignKey(
+        'pipeline.PipelineRun', on_delete=models.SET_NULL, null=True,
+        blank=True, related_name='schedules_using_pipeline',
+        verbose_name='流水线来源快照')
+
+    # 运行统计
+    last_run_time = models.DateTimeField(null=True, blank=True, verbose_name='上次触发时间')
+    next_run_time = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name='下次触发时间')
+    total_runs = models.IntegerField(default=0, verbose_name='累计触发')
+    successful_runs = models.IntegerField(default=0, verbose_name='触发成功')
+    failed_runs = models.IntegerField(default=0, verbose_name='触发失败')
+    last_result = models.JSONField(default=dict, blank=True, verbose_name='最近触发结果')
+    last_flow = models.ForeignKey(
+        AutomationFlowRun, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='scheduled_from', verbose_name='最近触发的编排')
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+        related_name='automation_flow_schedules', verbose_name='创建人')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
+
+    class Meta:
+        db_table = 'automation_flow_schedules'
+        verbose_name = '编排定时调度'
+        verbose_name_plural = '编排定时调度'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.name} ({self.get_trigger_type_display()})'
+
+    # ---------------- 调度核心（对齐 UiScheduledTask 模式） ----------------
+
+    def calculate_next_run(self, from_time=None):
+        """按触发类型计算下次触发时间（项目本地时区）。"""
+        from datetime import timedelta
+        from django.utils import timezone as dj_tz
+
+        base = dj_tz.localtime(from_time or dj_tz.now())
+        cfg = self.trigger_config or {}
+
+        if self.trigger_type == self.TRIGGER_DAILY:
+            hh, mm = self._parse_hhmm(cfg.get('time'), '09:00')
+            nxt = base.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if nxt <= base:
+                nxt += timedelta(days=1)
+            return nxt
+
+        if self.trigger_type == self.TRIGGER_WEEKLY:
+            hh, mm = self._parse_hhmm(cfg.get('time'), '09:00')
+            weekday = int(cfg.get('weekday', 1))  # 周一=0 … 周日=6
+            days_ahead = (weekday - base.weekday()) % 7
+            nxt = (base + timedelta(days=days_ahead)).replace(
+                hour=hh, minute=mm, second=0, microsecond=0)
+            if nxt <= base:
+                nxt += timedelta(days=7)
+            return nxt
+
+        # INTERVAL：从基准时间起每 N 小时
+        hours = max(1, min(168, int(cfg.get('hours', 24))))
+        return base + timedelta(hours=hours)
+
+    @staticmethod
+    def _parse_hhmm(value, default='09:00'):
+        try:
+            parts = str(value or default).split(':')
+            hh = max(0, min(23, int(parts[0])))
+            mm = max(0, min(59, int(parts[1])))
+            return hh, mm
+        except (ValueError, IndexError):
+            hh, mm = default.split(':')
+            return int(hh), int(mm)
+
+    def should_run_now(self):
+        return (self.status == self.STATUS_ACTIVE
+                and self.next_run_time is not None
+                and self.next_run_time <= dj_now())
+
+    def mark_triggered(self, ok, result=None, flow=None):
+        """触发后推进统计与 next_run_time。"""
+        self.last_run_time = dj_now()
+        self.total_runs += 1
+        if ok:
+            self.successful_runs += 1
+        else:
+            self.failed_runs += 1
+        self.last_result = result or {}
+        if flow is not None:
+            self.last_flow = flow
+        try:
+            self.next_run_time = self.calculate_next_run()
+        except Exception:
+            self.next_run_time = None
+        self.save(update_fields=[
+            'last_run_time', 'total_runs', 'successful_runs', 'failed_runs',
+            'last_result', 'last_flow', 'next_run_time', 'updated_at',
+        ])
+
+
+def dj_now():
+    from django.utils import timezone as dj_tz
+    return dj_tz.now()

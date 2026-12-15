@@ -56,12 +56,15 @@ class Command(BaseCommand):
                 # 调度性能测试模块的定时任务（P4-a）
                 perf_count = self.schedule_perf_tasks()
 
+                # 调度自动化编排的定时重跑（WP7）
+                flow_count = self.schedule_flow_tasks()
+
                 # 长任务维护作业（R9 产物清理 / R15 僵尸判定）
                 maint_count = self.run_maintenance()
 
-                total_count = api_count + ui_count + app_count + perf_count + maint_count
+                total_count = api_count + ui_count + app_count + perf_count + flow_count + maint_count
                 if total_count > 0:
-                    self.stdout.write(self.style.SUCCESS(f"✓ 本次调度执行了 {total_count} 个任务 (API: {api_count}, UI: {ui_count}, APP: {app_count}, 性能: {perf_count}, 维护: {maint_count})"))
+                    self.stdout.write(self.style.SUCCESS(f"✓ 本次调度执行了 {total_count} 个任务 (API: {api_count}, UI: {ui_count}, APP: {app_count}, 性能: {perf_count}, 编排: {flow_count}, 维护: {maint_count})"))
                 else:
                     self.stdout.write("  没有需要执行的任务")
 
@@ -849,4 +852,39 @@ class Command(BaseCommand):
         except Exception as e:
             logger.error(f"调度性能测试任务时出错: {e}", exc_info=True)
             self.stdout.write(self.style.ERROR(f"[PERF] 调度失败: {e}"))
+            return 0
+
+    def schedule_flow_tasks(self):
+        """调度自动化编排的定时重跑（WP7）。
+
+        触发逻辑收敛在 ``services.run_due_schedules``（统计推进/失败记录都在
+        ``AutomationFlowSchedule.mark_triggered``），本方法只负责调用与留痕——
+        与 perf 模式同哲学：调度器是哑管道，业务判定只有一份实现。
+        """
+        try:
+            from apps.automation_flow.services import run_due_schedules
+            from apps.automation_flow.models import AutomationFlowSchedule
+
+            active = AutomationFlowSchedule.objects.filter(
+                status=AutomationFlowSchedule.STATUS_ACTIVE)
+            if active.exists():
+                now = timezone.now()
+                self.stdout.write(f"  [FLOW] 活跃编排调度数: {active.count()}")
+                for task in active:
+                    if task.next_run_time:
+                        time_diff = (task.next_run_time - now).total_seconds()
+                        if time_diff > 0:
+                            self.stdout.write(
+                                f"        - {task.name}: 距下次触发还有 {int(time_diff)} 秒")
+                        else:
+                            self.stdout.write(f"        - {task.name}: 应该立即触发！")
+
+            launched = run_due_schedules()
+            if launched:
+                self.stdout.write(self.style.SUCCESS(
+                    f"    ✓ 已触发 {len(launched)} 个编排调度"))
+            return launched
+        except Exception as e:
+            logger.error(f"调度编排任务时出错: {e}", exc_info=True)
+            self.stdout.write(self.style.ERROR(f"[FLOW] 调度失败: {e}"))
             return 0

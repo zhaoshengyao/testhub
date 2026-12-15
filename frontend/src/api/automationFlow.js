@@ -112,6 +112,61 @@ export function revertSelfHeal(id, auditId) {
   });
 }
 
+// ---------- WP7 编排定时调度 ----------
+
+export function getFlowSchedules(params) {
+  return request({
+    url: "/automation-flow/schedules/",
+    method: "get",
+    params,
+  });
+}
+
+export function createFlowSchedule(data) {
+  return request({
+    url: "/automation-flow/schedules/",
+    method: "post",
+    data,
+  });
+}
+
+export function updateFlowSchedule(id, data) {
+  return request({
+    url: `/automation-flow/schedules/${id}/`,
+    method: "patch",
+    data,
+  });
+}
+
+export function deleteFlowSchedule(id) {
+  return request({
+    url: `/automation-flow/schedules/${id}/`,
+    method: "delete",
+  });
+}
+
+export function pauseFlowSchedule(id) {
+  return request({
+    url: `/automation-flow/schedules/${id}/pause/`,
+    method: "post",
+  });
+}
+
+export function resumeFlowSchedule(id) {
+  return request({
+    url: `/automation-flow/schedules/${id}/resume/`,
+    method: "post",
+  });
+}
+
+// 手动立即触发一次（到点节奏照常推进）
+export function triggerFlowScheduleNow(id) {
+  return request({
+    url: `/automation-flow/schedules/${id}/trigger_now/`,
+    method: "post",
+  });
+}
+
 // 状态 → 展示类型（Element tag type）
 export const statusTagType = (status) => {
   if (status === "completed") return "success";

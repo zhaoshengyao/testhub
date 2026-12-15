@@ -107,3 +107,65 @@ class AutomationFlowCreateSerializer(serializers.Serializer):
                                            write_only=True)
     # 执行配置（可选）：{case_interval_ms: 0..60000, retry_failed_once: bool}
     execution_config = serializers.DictField(required=False, default=dict)
+
+
+class AutomationFlowScheduleSerializer(serializers.ModelSerializer):
+    """编排定时调度（WP7）。触发配置快照在 create 时由服务端从模板 run 拷贝。"""
+
+    project_name = serializers.CharField(source='project.name', read_only=True)
+    creator_name = serializers.CharField(source='creator.username', read_only=True, default='')
+    last_flow_status = serializers.CharField(source='last_flow.status', read_only=True, default='')
+
+    class Meta:
+        from .models import AutomationFlowSchedule
+        model = AutomationFlowSchedule
+        fields = [
+            'id', 'project', 'project_name', 'name',
+            'trigger_type', 'trigger_config', 'status',
+            'template_run', 'allocation', 'ui_base_url', 'input_config',
+            'execution_config', 'api_environment_id',
+            'last_run_time', 'next_run_time', 'total_runs', 'successful_runs',
+            'failed_runs', 'last_result', 'last_flow', 'last_flow_status',
+            'created_by', 'creator_name', 'created_at', 'updated_at',
+        ]
+        read_only_fields = [
+            'last_run_time', 'next_run_time', 'total_runs', 'successful_runs',
+            'failed_runs', 'last_result', 'last_flow', 'created_by',
+        ]
+
+    def validate_trigger_config(self, value):
+        from .models import AutomationFlowSchedule as S
+        tt = self.initial_data.get('trigger_type')
+        if tt == S.TRIGGER_DAILY:
+            try:
+                hh, mm = str(value.get('time') or '09:00').split(':')
+                assert 0 <= int(hh) <= 23 and 0 <= int(mm) <= 59
+            except (ValueError, AssertionError, IndexError):
+                raise serializers.ValidationError('DAILY 触发配置需含 time（HH:MM，0-23:0-59）')
+        elif tt == S.TRIGGER_WEEKLY:
+            try:
+                wd = int(value.get('weekday'))
+                assert 0 <= wd <= 6
+                hh, mm = str(value.get('time') or '09:00').split(':')
+                assert 0 <= int(hh) <= 23 and 0 <= int(mm) <= 59
+            except (ValueError, AssertionError, IndexError):
+                raise serializers.ValidationError('WEEKLY 触发配置需含 weekday（0-6，周一=0）与 time（HH:MM）')
+        elif tt == S.TRIGGER_INTERVAL:
+            try:
+                hours = int(value.get('hours'))
+                assert 1 <= hours <= 168
+            except (ValueError, TypeError, AssertionError):
+                raise serializers.ValidationError('INTERVAL 触发配置需含 hours（1-168）')
+        return value
+
+    def validate(self, attrs):
+        # 创建时必须有触发来源：模板编排（快照 allocation/凭据等）
+        # 或显式用例分配——否则到点触发才会失败，问题被推迟。
+        if self.instance is None:
+            has_template = bool(attrs.get('template_run'))
+            has_alloc = bool(attrs.get('allocation'))
+            if not has_template and not has_alloc:
+                raise serializers.ValidationError(
+                    '请选择模板编排（用于快照用例分配与凭据配置），'
+                    '或显式传入用例分配 allocation')
+        return attrs

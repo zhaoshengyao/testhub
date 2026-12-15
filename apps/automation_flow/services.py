@@ -43,7 +43,7 @@ from .matcher import (
     match_element_by_description,
     parse_action,
 )
-from .models import AutomationFlowRun
+from .models import AutomationFlowRun, dj_now
 
 logger = logging.getLogger(__name__)
 
@@ -584,6 +584,14 @@ def run_flow(flow_id):
         _set_status(flow, AutomationFlowRun.STATUS_FAILED, stage='failed', error=str(exc)[:2000])
         _log(flow, f'编排失败: {exc}', level='error')
     finally:
+        # WP7：终态推送通知（取消不推——人为操作无信息量）
+        if flow.status in (AutomationFlowRun.STATUS_AWAITING_CONFIRMATION,
+                           AutomationFlowRun.STATUS_COMPLETED,
+                           AutomationFlowRun.STATUS_FAILED):
+            try:
+                _notify_flow_finished(flow)
+            except Exception:
+                logger.exception('flow %s 通知发送异常（不影响编排结果）', flow_id)
         _beat(flow)
 
 
@@ -592,6 +600,134 @@ def _get_cases(flow, target):
     if not ids:
         return []
     return list(CoreTestCase.objects.filter(id__in=[int(i) for i in ids]).order_by('id'))
+
+
+# ---------------------------------------------------------------------------
+# WP7：终态通知 + 定时调度触发
+# ---------------------------------------------------------------------------
+
+def _notify_flow_finished(flow):
+    """编排到终态（待确认/完成/失败）时推送 Webhook 通知（飞书/企微/钉钉）。
+
+    无启用机器人时静默跳过；发送异常只记日志，绝不影响编排结果。
+    """
+    from django.conf import settings as dj_settings
+    from apps.core.notification_service import NotificationService
+
+    bots = NotificationService.get_active_bots()  # 编排跨 ui/api 两域，不按业务域过滤
+    if not bots:
+        return
+
+    summary = {}
+    report = flow.reports.filter(version=1).first()
+    if report:
+        summary = report.summary or {}
+    passed = summary.get('passed')
+    failed = summary.get('failed')
+    total = summary.get('total')
+    status_text = flow.get_status_display()
+    lines = [f'**自动化编排执行结束**（{status_text}）',
+             f'- 项目：{flow.project.name}']
+
+    if total is not None:
+        flaky = summary.get('flaky') or 0
+        lines.append(f'- 结果：通过 {passed} / 失败 {failed} / 共 {total}'
+                     + (f'（flaky {flaky} 条）' if flaky else ''))
+        breakdown = summary.get('failure_breakdown') or {}
+        parts = [f'{label} {count}' for label, count in [
+            ('断言', breakdown.get('assertion')),
+            ('元素缺失', breakdown.get('element_missing')),
+            ('超时', breakdown.get('timeout')),
+            ('LLM限流', breakdown.get('llm')),
+            ('其他', breakdown.get('other')),
+        ] if count]
+        if parts:
+            lines.append('- 失败分布：' + ' · '.join(parts))
+    elif flow.status == AutomationFlowRun.STATUS_FAILED:
+        lines.append(f'- 失败原因：{(flow.error_message or "未知")[:200]}')
+
+    if flow.status == AutomationFlowRun.STATUS_AWAITING_CONFIRMATION:
+        defect_ids = (flow.artifacts or {}).get('defect_ids') or []
+        lines.append(f'- 待办：{len(defect_ids)} 条自动缺陷待确认后生成终版报告')
+
+    base = (getattr(dj_settings, 'FRONTEND_BASE_URL', '') or '').rstrip('/')
+    if base:
+        lines.append(f'- 详情：{base}/ai-generation/automation-flows/{flow.id}')
+
+    title = f'自动化编排{"待确认" if flow.status == AutomationFlowRun.STATUS_AWAITING_CONFIRMATION else "结束"}'
+    ok_all, results = True, []
+    for bot in bots:
+        try:
+            r = NotificationService.send_webhook(bot, '\n'.join(lines), title=title,
+                                                 is_success=(flow.status != AutomationFlowRun.STATUS_FAILED))
+            results.append({'bot': bot.get('name') or bot.get('type'), 'success': r.get('success')})
+            if not r.get('success'):
+                ok_all = False
+        except Exception as exc:
+            ok_all = False
+            results.append({'bot': bot.get('name') or bot.get('type'), 'error': str(exc)[:200]})
+    _log(flow, f'通知推送完成（{"全部成功" if ok_all else "部分失败"}：'
+               f'{sum(1 for r in results if r.get("success"))}/{len(results)}）', level='info')
+
+
+def trigger_schedule(schedule):
+    """按调度快照创建并启动一次编排（等价人工重跑模板 run）。
+
+    Returns: AutomationFlowRun（已排队）
+    Raises: ValueError（create_flow 校验失败）
+    """
+    from apps.api_testing.crypto import VariableCrypto
+
+    allocation = schedule.allocation or {}
+    case_ids = [int(k) for k in allocation.keys()]
+    if not case_ids:
+        raise ValueError('调度缺少用例分配快照，请删除后重建')
+
+    login_username = login_password = ''
+    enc = (schedule.input_config or {}).get('credentials_enc')
+    if enc:
+        try:
+            cred = json.loads(VariableCrypto().decrypt(enc))
+            login_username = cred.get('account', '')
+            login_password = cred.get('password', '')
+        except Exception as exc:
+            logger.warning('调度 %s 凭据解密失败，本次不带登录态: %s', schedule.name, exc)
+
+    flow = create_flow(
+        user=schedule.created_by,
+        project_id=schedule.project_id,
+        case_ids=case_ids,
+        case_allocations=[{'case_id': int(k), 'target': v} for k, v in allocation.items()],
+        api_environment_id=schedule.api_environment_id,
+        # source_run_id 语义是「流水线探索 run」（PipelineRun），非编排 run
+        source_run_id=schedule.source_pipeline_run_id,
+        ui_base_url=schedule.ui_base_url,
+        login_username=login_username,
+        login_password=login_password,
+        execution_config=schedule.execution_config or None,
+    )
+    enqueue_flow(flow)
+    schedule.mark_triggered(True, {'flow_id': str(flow.id), 'status': flow.status}, flow=flow)
+    logger.info('调度 %s 已触发编排 %s', schedule.name, flow.id)
+    return flow
+
+
+def run_due_schedules():
+    """调度器 tick 调用：触发所有到点的启用调度。Returns: 触发数。"""
+    from .models import AutomationFlowSchedule
+
+    now = dj_now()
+    due = list(AutomationFlowSchedule.objects
+               .filter(status=AutomationFlowSchedule.STATUS_ACTIVE,
+                       next_run_time__isnull=False, next_run_time__lte=now)
+               .select_related('project', 'created_by'))
+    for schedule in due:
+        try:
+            trigger_schedule(schedule)
+        except Exception as exc:
+            logger.error('调度 %s 触发失败: %s', schedule.name, exc, exc_info=True)
+            schedule.mark_triggered(False, {'error': str(exc)[:500]})
+    return len(due)
 
 
 def _api_pool(flow):

@@ -1612,3 +1612,210 @@ class FailureClassificationTests(TestCase):
         # executions[0] 里同样带分类
         ui_entry = next(e for e in report.summary['executions'] if e['source'] == 'ui')
         self.assertEqual(ui_entry['failure_breakdown'], breakdown)
+
+
+class AutomationFlowScheduleTests(TestCase):
+    """WP7：编排定时调度——next_run_time 计算、到点触发建编排、统计推进、API 动作。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='wp7-user', password='x')
+        self.project = _mk_project(self.user, ui_base_url='http://x')
+        self.case = _mk_core_case(self.project)
+        # create_flow 对 target='ui' 要求项目已有 UI 元素资产（否则要求流水线来源）
+        from apps.ui_automation.models import Element, LocatorStrategy
+        strategy, _ = LocatorStrategy.objects.get_or_create(name='CSS选择器')
+        Element.objects.create(
+            project=self.project, name='登录按钮',
+            locator_strategy=strategy, locator_value='#login-btn')
+
+    def _mk_schedule(self, **kw):
+        from ..models import AutomationFlowSchedule
+        defaults = dict(
+            project=self.project, name='每日回归', created_by=self.user,
+            trigger_type=AutomationFlowSchedule.TRIGGER_DAILY,
+            trigger_config={'time': '09:00'},
+            allocation={str(self.case.id): 'ui'},
+        )
+        defaults.update(kw)
+        return AutomationFlowSchedule.objects.create(**defaults)
+
+    # ---- next_run_time 计算 ----
+
+    def test_calculate_next_run_daily(self):
+        import datetime as dt
+        from django.utils import timezone as dj_tz
+        from ..models import AutomationFlowSchedule  # noqa: F401 确保模型已加载
+        s = self._mk_schedule()
+        base = dj_tz.make_aware(dt.datetime(2026, 12, 15, 8, 0))
+        self.assertEqual(
+            dj_tz.localtime(s.calculate_next_run(base)).strftime('%Y-%m-%d %H:%M'),
+            '2026-12-15 09:00')
+        base2 = dj_tz.make_aware(dt.datetime(2026, 12, 15, 10, 0))
+        self.assertEqual(
+            dj_tz.localtime(s.calculate_next_run(base2)).strftime('%Y-%m-%d %H:%M'),
+            '2026-12-16 09:00')
+
+    def test_calculate_next_run_weekly(self):
+        import datetime as dt
+        from django.utils import timezone as dj_tz
+        from ..models import AutomationFlowSchedule
+        s = self._mk_schedule(
+            trigger_type=AutomationFlowSchedule.TRIGGER_WEEKLY,
+            trigger_config={'weekday': 4, 'time': '20:00'})  # 周五
+        base = dj_tz.make_aware(dt.datetime(2026, 12, 14, 8, 0))  # 周一
+        nxt = dj_tz.localtime(s.calculate_next_run(base))
+        self.assertEqual((nxt.weekday(), nxt.hour, nxt.day), (4, 20, 18))  # 12-18 周五
+        base2 = dj_tz.make_aware(dt.datetime(2026, 12, 18, 21, 0))  # 周五已过点
+        nxt2 = dj_tz.localtime(s.calculate_next_run(base2))
+        self.assertEqual((nxt2.weekday(), nxt2.day), (4, 25))  # 下周五
+
+    def test_calculate_next_run_interval(self):
+        import datetime as dt
+        from django.utils import timezone as dj_tz
+        from ..models import AutomationFlowSchedule
+        s = self._mk_schedule(
+            trigger_type=AutomationFlowSchedule.TRIGGER_INTERVAL,
+            trigger_config={'hours': 2})
+        base = dj_tz.make_aware(dt.datetime(2026, 12, 15, 8, 0))
+        self.assertEqual(
+            dj_tz.localtime(s.calculate_next_run(base)).strftime('%Y-%m-%d %H:%M'),
+            '2026-12-15 10:00')
+
+    def test_parse_hhmm(self):
+        from ..models import AutomationFlowSchedule
+        self.assertEqual(AutomationFlowSchedule._parse_hhmm('9:5'), (9, 5))
+        self.assertEqual(AutomationFlowSchedule._parse_hhmm('bad'), (9, 0))
+        self.assertEqual(AutomationFlowSchedule._parse_hhmm('25:70'), (23, 59))
+
+    # ---- 到点触发 ----
+
+    def test_run_due_schedules_creates_flow_and_marks(self):
+        import datetime as dt
+        from django.utils import timezone
+        from ..models import AutomationFlowSchedule  # noqa: F401
+        from ..services import run_due_schedules
+        s = self._mk_schedule(
+            next_run_time=timezone.now() - dt.timedelta(minutes=5))
+        with mock.patch('apps.automation_flow.tasks.run_automation_flow.delay') as mock_delay:
+            n = run_due_schedules()
+        self.assertEqual(n, 1)
+        mock_delay.assert_called()
+        s.refresh_from_db()
+        self.assertEqual(s.total_runs, 1)
+        self.assertEqual(s.successful_runs, 1)
+        self.assertIsNotNone(s.last_flow)
+        self.assertEqual(s.last_flow.status, 'queued')
+        self.assertEqual(s.last_flow.allocation, {str(self.case.id): 'ui'})
+        self.assertGreater(s.next_run_time, timezone.now())
+
+    def test_run_due_schedules_skips_future(self):
+        import datetime as dt
+        from django.utils import timezone
+        from ..services import run_due_schedules
+        s = self._mk_schedule(next_run_time=timezone.now() + dt.timedelta(hours=1))
+        self.assertEqual(run_due_schedules(), 0)
+        s.refresh_from_db()
+        self.assertEqual(s.total_runs, 0)
+
+    def test_trigger_schedule_failure_recorded(self):
+        """create_flow 抛错（如 allocation 指向不存在的用例）→ 计入 failed_runs。"""
+        import datetime as dt
+        from django.utils import timezone
+        from ..models import AutomationFlowSchedule
+        from ..services import run_due_schedules
+        sched = self._mk_schedule(
+            allocation={'999999999': 'ui'},
+            next_run_time=timezone.now() - dt.timedelta(minutes=1))
+        run_due_schedules()
+        sched.refresh_from_db()
+        self.assertEqual(sched.total_runs, 1)
+        self.assertEqual(sched.failed_runs, 1)
+        self.assertIn('error', sched.last_result)
+
+    # ---- API ----
+
+    def _api(self):
+        api = APIClient()
+        api.force_authenticate(self.user)
+        return api
+
+    def test_schedule_api_create_and_actions(self):
+        api = self._api()
+        payload = {
+            'project': self.project.id, 'name': '每日回归',
+            'trigger_type': 'DAILY', 'trigger_config': {'time': '09:00'},
+            'allocation': {str(self.case.id): 'ui'},
+        }
+        resp = api.post('/api/automation-flow/schedules/', payload, format='json')
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertIn('next_run_time', resp.data)
+        sid = resp.data['id']
+
+        resp = api.post(f'/api/automation-flow/schedules/{sid}/pause/')
+        self.assertEqual(resp.data['status'], 'PAUSED')
+        resp = api.post(f'/api/automation-flow/schedules/{sid}/resume/')
+        self.assertEqual(resp.data['status'], 'ACTIVE')
+        self.assertIn('next_run_time', resp.data)
+
+        with mock.patch('apps.automation_flow.tasks.run_automation_flow.delay'):
+            resp = api.post(f'/api/automation-flow/schedules/{sid}/trigger_now/')
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertIn('flow_id', resp.data)
+
+        resp = api.delete(f'/api/automation-flow/schedules/{sid}/')
+        self.assertIn(resp.status_code, (200, 204))
+
+    def test_serializer_rejects_bad_trigger_config(self):
+        api = self._api()
+        resp = api.post('/api/automation-flow/schedules/', {
+            'project': self.project.id, 'name': 'x',
+            'trigger_type': 'DAILY', 'trigger_config': {'time': '99:99'},
+            'allocation': {},
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+        resp = api.post('/api/automation-flow/schedules/', {
+            'project': self.project.id, 'name': 'x',
+            'trigger_type': 'INTERVAL', 'trigger_config': {'hours': 0},
+            'allocation': {},
+        }, format='json')
+        self.assertEqual(resp.status_code, 400)
+
+
+class FlowNotifyTests(TestCase):
+    """WP7：编排终态钉钉通知（_notify_flow_finished）。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='wp7n-user', password='x')
+        self.project = _mk_project(self.user)
+        self.case = _mk_core_case(self.project)
+        self.flow = AutomationFlowRun.objects.create(
+            project=self.project, creator=self.user,
+            source_case_ids=[self.case.id],
+            allocation={str(self.case.id): 'ui'},
+            status='awaiting_confirmation',
+            artifacts={
+                'defect_ids': [11, 22],
+                'executions': [{'source': 'ui', 'id': None, 'status': 'FAILED',
+                                'passed': 3, 'failed': 2, 'total': 5}],
+            })
+
+    def test_awaiting_flow_notifies_with_defect_count(self):
+        from ..services import _notify_flow_finished
+        # services 里是函数内 import，需 patch 真实模块属性
+        with mock.patch(
+                'apps.core.notification_service.NotificationService') as NS:
+            NS.get_active_bots.return_value = [{'name': 'test-bot'}]
+            NS.send_webhook.return_value = None
+            _notify_flow_finished(self.flow)
+            NS.get_active_bots.assert_called()
+            NS.send_webhook.assert_called()
+            payload = NS.send_webhook.call_args[0][1]
+            self.assertIn('2', payload)  # 待确认缺陷数
+
+    def test_no_bots_is_silent(self):
+        from ..services import _notify_flow_finished
+        with mock.patch(
+                'apps.core.notification_service.NotificationService') as NS:
+            NS.get_active_bots.return_value = []
+            _notify_flow_finished(self.flow)  # 不抛错即通过
+            NS.send_webhook.assert_not_called()
