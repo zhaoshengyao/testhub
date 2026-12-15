@@ -157,6 +157,14 @@ export default {
     bindAllDone: "{n} steps bound",
     bindPartial: "{ok} bound, {err} failed",
 
+    // Failure breakdown (WP3)
+    failureBreakdown: "Failure Breakdown",
+    fbAssertion: "Assertion",
+    fbElementMissing: "Element missing",
+    fbLlm: "LLM rate limit",
+    fbTimeout: "Env timeout",
+    fbOther: "Other",
+
     // Self-heal audit
     selfHealAudit: "Self-heal Audit (AI registered/reused elements)",
     selfHealTime: "Time",

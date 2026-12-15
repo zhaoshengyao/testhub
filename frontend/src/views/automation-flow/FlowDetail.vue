@@ -485,6 +485,27 @@
                 width="90"
               />
               <el-table-column
+                :label="$t('automationFlow.failureBreakdown')"
+                min-width="240"
+              >
+                <template #default="{ row }">
+                  <template v-if="row.failure_breakdown">
+                    <el-tag
+                      v-for="b in breakdownEntries(row.failure_breakdown)"
+                      :key="b.key"
+                      size="small"
+                      :type="b.type"
+                      style="margin-right: 4px"
+                      >{{ b.label }} {{ b.count }}</el-tag
+                    >
+                    <span v-if="!breakdownEntries(row.failure_breakdown).length"
+                      >-</span
+                    >
+                  </template>
+                  <span v-else>-</span>
+                </template>
+              </el-table-column>
+              <el-table-column
                 prop="total"
                 :label="$t('automationFlow.reportTotal')"
                 width="90"
@@ -744,6 +765,21 @@ const bindingItems = ref([]);
 const bindingElements = ref([]);
 // 自愈审计面板：AI 自动登记/复用元素的历史
 const healAuditRows = ref([]);
+
+// 失败分布：按错误类型分桶展示（与 services._FAILURE_CLASS_RULES 桶一致）
+const FAILURE_BUCKETS = [
+  { key: "assertion", labelKey: "fbAssertion", type: "danger" },
+  { key: "element_missing", labelKey: "fbElementMissing", type: "warning" },
+  { key: "llm", labelKey: "fbLlm", type: "info" },
+  { key: "timeout", labelKey: "fbTimeout", type: "warning" },
+  { key: "other", labelKey: "fbOther", type: "info" },
+];
+const breakdownEntries = (bd) =>
+  FAILURE_BUCKETS.filter((b) => (bd[b.key] || 0) > 0).map((b) => ({
+    ...b,
+    label: t(`automationFlow.${b.labelKey}`),
+    count: bd[b.key],
+  }));
 const bindingSaving = ref(false);
 // B5：操作权限（后端 retrieve 注入 can_operate = 创建人/管理员）
 const canOperate = computed(() => flow.value.can_operate !== false);

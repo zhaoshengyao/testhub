@@ -154,6 +154,14 @@ export default {
     bindAllDone: "已绑定 {n} 个步骤",
     bindPartial: "已绑定 {ok} 个，{err} 个失败",
 
+    // 失败分布（WP3）
+    failureBreakdown: "失败分布",
+    fbAssertion: "断言",
+    fbElementMissing: "元素缺失",
+    fbLlm: "LLM限流",
+    fbTimeout: "环境超时",
+    fbOther: "其他",
+
     // 自愈审计
     selfHealAudit: "自愈审计（AI 自动登记/复用元素）",
     selfHealTime: "时间",

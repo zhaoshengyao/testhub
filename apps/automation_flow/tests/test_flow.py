@@ -1516,3 +1516,79 @@ class SelfHealAuditTests(TestCase):
         services.revert_self_heal_audit(flow, audit.id)
         with self.assertRaises(ValueError):
             services.revert_self_heal_audit(flow, audit.id)
+
+
+class FailureClassificationTests(TestCase):
+    """WP3：报告失败自动分类（_classify_failure_message / _ui_failure_breakdown）。"""
+
+    def test_classify_message_buckets(self):
+        cases = [
+            ('候选定位诊断：0 个匹配「保存」', 'element_missing'),
+            ('元素未找到: 登录按钮', 'element_missing'),
+            ('断言失败：URL 未包含 finance/detail', 'assertion'),
+            ('期望文本「保存成功」未出现', 'assertion'),
+            ('LLM 自愈失败: 429 rate limit exceeded', 'llm'),
+            ('TimeoutError: Timeout 30000ms exceeded', 'timeout'),
+            ('等待页面加载超时', 'timeout'),
+            ('页面被目标系统强制登出', 'other'),
+            (None, 'other'),
+            ('', 'other'),
+        ]
+        for msg, expected in cases:
+            with self.subTest(msg=msg):
+                self.assertEqual(services._classify_failure_message(msg), expected)
+
+    def test_breakdown_in_report_summary(self):
+        """失败分类随 v1 报告落 summary，且按 error_message 分桶计数。"""
+        from apps.ui_automation.models import TestCaseExecution
+        user = User.objects.create_user(username='cls-user', password='x')
+        project = _mk_project(user, ui_base_url='http://u')
+        case = _mk_core_case(project)
+        ui_case = UiTestCase.objects.create(
+            name='分类用例', project=project, status='draft', created_by=user)
+        suite = TestSuite.objects.create(project=project, name='编排-cls-ui')
+        messages = [
+            ('候选定位诊断：0 个匹配「保存」', 'element_missing'),
+            ('TimeoutError: Timeout 30000ms exceeded', 'timeout'),
+            ('断言失败：URL 未包含 finance/detail', 'assertion'),
+            ('页面被目标系统强制登出', 'other'),
+        ]
+        for msg, _bucket in messages:
+            TestCaseExecution.objects.create(
+                test_case=ui_case, project=project, test_suite=suite,
+                execution_source='suite', status='failed',
+                error_message=msg, created_by=user)
+        TestCaseExecution.objects.create(
+            test_case=ui_case, project=project, test_suite=suite,
+            execution_source='suite', status='passed',
+            error_message='', created_by=user)
+        flow = AutomationFlowRun.objects.create(
+            project=project, creator=user,
+            source_case_ids=[case.id], allocation={str(case.id): 'ui'},
+            artifacts={
+                'ui_suite_id': suite.id,
+                'ui_case_ids': [ui_case.id],
+                'ui_execution_id': 1,  # 仅触发 UI executions 分支读取
+                'case_map': {str(case.id): {
+                    'status': 'generated', 'ui_case_id': ui_case.id,
+                    'steps': 1, 'needs_binding': 0}},
+            })
+        # 关联真实执行记录：_ui_failure_breakdown 按 ui_execution_id 找执行
+        from apps.ui_automation.models import TestExecution as UiExecution
+        ui_exec = UiExecution.objects.create(
+            test_suite=suite, project=project, status='FAILED',
+            passed_cases=1, failed_cases=4, total_cases=5)
+        flow.artifacts['ui_execution_id'] = ui_exec.id
+        flow.save(update_fields=['artifacts'])
+
+        services._stage_reporting_initial(flow)
+        report = AutomationReport.objects.get(flow=flow, version=1)
+        breakdown = report.summary['failure_breakdown']
+        self.assertEqual(breakdown['element_missing'], 1)
+        self.assertEqual(breakdown['timeout'], 1)
+        self.assertEqual(breakdown['assertion'], 1)
+        self.assertEqual(breakdown['other'], 1)
+        self.assertEqual(breakdown['llm'], 0)
+        # executions[0] 里同样带分类
+        ui_entry = next(e for e in report.summary['executions'] if e['source'] == 'ui')
+        self.assertEqual(ui_entry['failure_breakdown'], breakdown)

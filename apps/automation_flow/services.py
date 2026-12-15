@@ -459,6 +459,57 @@ def _auto_create_defects(flow):
                + (f'（超出上限截断 {truncated} 项）' if truncated else ''))
 
 
+# UI 失败用例错误分类规则：按 error_message 关键词归桶（顺序即优先级，
+# 先判精确的诊断文案，再判超时兜底）
+_FAILURE_CLASS_RULES = (
+    ('assertion', ('断言', '期望', '预期结果不符')),
+    ('element_missing', ('候选定位诊断', '0 个匹配', '未找到匹配元素', '未找到', '没有可见')),
+    ('llm', ('LLM', '429', '限流', 'rate limit')),
+    ('timeout', ('Timeout', '超时', 'timed out', 'TimeoutError')),
+)
+
+_FAILURE_CLASS_ORDER = ('assertion', 'element_missing', 'llm', 'timeout', 'other')
+
+
+def _classify_failure_message(message):
+    msg = message or ''
+    for key, words in _FAILURE_CLASS_RULES:
+        if any(w in msg for w in words):
+            return key
+    return 'other'
+
+
+def _ui_case_executions_qs(flow):
+    """UI 用例级执行记录：TestCaseExecution 只关联 suite（无 execution 外键），按 ui_suite_id 归集。"""
+    from apps.ui_automation.models import TestCaseExecution
+    qs = TestCaseExecution.objects.all()
+    suite_id = (flow.artifacts or {}).get('ui_suite_id')
+    return qs.filter(test_suite_id=suite_id) if suite_id else qs
+
+
+def _ui_flaky_count(flow):
+    return _ui_case_executions_qs(flow).filter(is_flaky=True).count()
+
+
+def _ui_failure_breakdown(flow):
+    """把 UI 执行的失败用例按错误关键词归类，用于报告失败分布展示。"""
+    breakdown = {k: 0 for k in _FAILURE_CLASS_ORDER}
+    rows = _ui_case_executions_qs(flow).filter(
+        status__in=('failed', 'error')).only('error_message')
+    for row in rows:
+        breakdown[_classify_failure_message(row.error_message)] += 1
+    return breakdown
+
+
+def _merge_failure_breakdown(executions):
+    totals = {k: 0 for k in _FAILURE_CLASS_ORDER}
+    for e in executions:
+        for k, v in (e.get('failure_breakdown') or {}).items():
+            if k in totals:
+                totals[k] += v
+    return totals
+
+
 def _collect_execution_summaries(flow):
     """终版报告用：按 DB 现状实时汇总执行记录（与 Stage E 口径一致）。"""
     artifacts = flow.artifacts or {}
@@ -472,7 +523,8 @@ def _collect_execution_summaries(flow):
                 'source': 'ui', 'id': ui_exec.id, 'status': ui_exec.status,
                 'passed': ui_exec.passed_cases, 'failed': ui_exec.failed_cases,
                 'total': ui_exec.total_cases,
-                'flaky': ui_exec.case_executions.filter(is_flaky=True).count(),
+                'flaky': _ui_flaky_count(flow),
+                'failure_breakdown': _ui_failure_breakdown(flow),
                 'suite_id': artifacts.get('ui_suite_id'),
             })
     api_exec_id = artifacts.get('api_execution_id')
@@ -1036,7 +1088,8 @@ def _stage_reporting_initial(flow):
                 'passed': ui_exec.passed_cases,
                 'failed': ui_exec.failed_cases,
                 'total': ui_exec.total_cases,
-                'flaky': ui_exec.case_executions.filter(is_flaky=True).count(),
+                'flaky': _ui_flaky_count(flow),
+                'failure_breakdown': _ui_failure_breakdown(flow),
                 'suite_id': artifacts.get('ui_suite_id'),
             })
 
@@ -1066,6 +1119,7 @@ def _stage_reporting_initial(flow):
         'api_matched': artifacts.get('api_matched', 0),
         'api_unmatched': artifacts.get('api_unmatched', 0),
         'executions': executions,
+        'failure_breakdown': _merge_failure_breakdown(executions),
     }
 
     from .models import AutomationReport
@@ -1127,6 +1181,7 @@ def generate_final_report(flow, user, comment=''):
     }
     executions = _collect_execution_summaries(flow)
     summary['executions'] = executions
+    summary['failure_breakdown'] = _merge_failure_breakdown(executions)
 
     AutomationReport.objects.update_or_create(
         flow=flow, version=2,
