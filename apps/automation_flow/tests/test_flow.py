@@ -25,7 +25,14 @@ from ..matcher import (
     parse_action,
 )
 from ..models import AutomationFlowRun, AutomationReport
-from ..services import confirm_defects, create_flow, generate_final_report, list_flow_defects, run_flow
+from ..services import (
+    _auto_create_defects,
+    confirm_defects,
+    create_flow,
+    generate_final_report,
+    list_flow_defects,
+    run_flow,
+)
 from .. import services
 
 User = get_user_model()
@@ -1819,3 +1826,93 @@ class FlowNotifyTests(TestCase):
             NS.get_active_bots.return_value = []
             _notify_flow_finished(self.flow)  # 不抛错即通过
             NS.send_webhook.assert_not_called()
+
+
+class InferredManualFailureTests(TestCase):
+    """提示词改造（2026-12-16）：推断规则(人工)失败不建账 + 设计方法覆盖统计。"""
+
+    def _mk_flow_with_ui(self, core_tags, infer_tags=None):
+        """核心用例(带 tags) + 对应 UiTestCase + 失败执行 + 编排 case_map。"""
+        from apps.ui_automation.models import TestCase as UiTestCase
+        from apps.ui_automation.models import TestCaseExecution
+        from apps.ui_automation.models import TestExecution as UiExecution
+
+        user = User.objects.create_user(username='infer-user', password='x')
+        project = _mk_project(user, ui_base_url='http://u')
+        core = _mk_core_case(project)
+        core.tags = core_tags
+        core.save(update_fields=['tags'])
+        ui_case = UiTestCase.objects.create(
+            name='推断用例', project=project, status='draft', created_by=user)
+        suite = TestSuite.objects.create(project=project, name='编排-infer')
+        TestCaseExecution.objects.create(
+            test_case=ui_case, project=project, test_suite=suite,
+            execution_source='suite', status='failed',
+            error_message='候选定位诊断：0 个匹配「保存」', created_by=user)
+        TestCaseExecution.objects.create(
+            test_case=ui_case, project=project, test_suite=suite,
+            execution_source='suite', status='failed',
+            error_message='TimeoutError: Timeout 30000ms exceeded', created_by=user)
+        ui_exec = UiExecution.objects.create(
+            test_suite=suite, project=project, status='FAILED',
+            passed_cases=0, failed_cases=2, total_cases=2)
+        flow = AutomationFlowRun.objects.create(
+            project=project, creator=user,
+            source_case_ids=[core.id], allocation={str(core.id): 'ui'},
+            status='awaiting_confirmation',
+            artifacts={
+                'ui_suite_id': suite.id,
+                'ui_case_ids': [ui_case.id],
+                'ui_execution_id': ui_exec.id,
+                'case_map': {str(core.id): {
+                    'status': 'generated', 'ui_case_id': ui_case.id,
+                    'steps': 1, 'needs_binding': 0}},
+            })
+        return flow, ui_case
+
+    def test_inferred_manual_failure_skipped(self):
+        """rule:IN- 用例失败 → 不建账、计数 inferred_manual_skipped。"""
+        flow, _ui_case = self._mk_flow_with_ui(
+            ['rule:IN-001', 'rule:IN-002', 'design:边界值'])
+        flow = AutomationFlowRun.objects.get(id=flow.id)
+        _auto_create_defects(flow)
+        flow.refresh_from_db()
+        # 全部为推断规则失败：无建账（defect_ids 未写入），跳过计数为 2
+        self.assertFalse(flow.artifacts.get('defect_ids'))
+        self.assertEqual(flow.artifacts.get('inferred_manual_skipped'), 2)
+        self.assertFalse(
+            Defect.objects.filter(
+                project=flow.project, is_auto_generated=True).exists())
+
+    def test_normal_failure_still_creates_defect(self):
+        """普通用例失败仍建账（回归保护）。"""
+        flow, _ui_case = self._mk_flow_with_ui(['design:场景法'])
+        flow = AutomationFlowRun.objects.get(id=flow.id)
+        _auto_create_defects(flow)
+        flow.refresh_from_db()
+        self.assertEqual(len(flow.artifacts.get('defect_ids') or []), 2)
+
+    def test_ui_failure_breakdown_inferred_bucket(self):
+        """失败分布：rule:IN- 优先归 inferred_manual 桶，不按关键词细分。"""
+        from ..services import _ui_failure_breakdown
+        flow, _ui_case = self._mk_flow_with_ui(['rule:IN-001'])
+        breakdown = _ui_failure_breakdown(flow)
+        self.assertEqual(breakdown['inferred_manual'], 2)
+        self.assertEqual(breakdown['element_missing'], 0)
+        self.assertEqual(breakdown['timeout'], 0)
+
+    def test_design_method_coverage(self):
+        """报告覆盖统计：按 tags design: 前缀聚合 + unlabeled。"""
+        flow, _ui_case = self._mk_flow_with_ui(
+            ['design:等价类', 'rule:IN-009'])
+        user = flow.creator
+        extra = _mk_core_case(flow.project)
+        extra.tags = []
+        extra.save(update_fields=['tags'])
+        flow.artifacts['case_map'][str(extra.id)] = {
+            'status': 'generated', 'steps': 1, 'needs_binding': 0}
+        flow.save(update_fields=['artifacts'])
+        coverage = services._design_method_coverage(flow)
+        self.assertEqual(coverage['total'], 2)
+        self.assertEqual(coverage['methods'], {'等价类': 1})
+        self.assertEqual(coverage['unlabeled'], 1)

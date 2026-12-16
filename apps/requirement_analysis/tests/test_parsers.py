@@ -349,3 +349,44 @@ class ReconstructTableFormatTest(TestCase):
         result = self.viewset._reconstruct_text_format(test_cases)
         self.assertNotIn('|', result)
         self.assertIn('My Test', result)
+
+
+class DesignMethodParseTest(TestCase):
+    """2026-12-16 第 9 列「设计方法」解析（表格 + 文本两种格式）。"""
+
+    def setUp(self):
+        self.viewset = TestCaseGenerationTaskViewSet()
+
+    def test_parse_table_with_design_method_column(self):
+        content = (
+            "| 用例ID | 测试目标 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 测试类型 | 测试数据 | 设计方法 |\n"
+            "|--------|--------|--------|--------|--------|--------|--------|--------|--------|\n"
+            "| TC-001 | 新增合同正向 | 已登录 | 打开新增页 | 保存成功 | P0 | 功能 | AUTO_01 | 场景法 |\n"
+            "| TC-002 | 合同名超长 | 已登录 | 输入31字 | 拦截 | P1 | 功能 | 31字串 | 边界值 |\n"
+        )
+        parsed = self.viewset._parse_test_cases_content(content)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]['design_method'], '场景法')
+        self.assertEqual(parsed[1]['design_method'], '边界值')
+
+    def test_parse_table_without_design_method_column(self):
+        content = (
+            "| 用例ID | 测试目标 | 前置条件 | 测试步骤 | 预期结果 | 优先级 |\n"
+            "|--------|--------|--------|--------|--------|--------|\n"
+            "| TC-001 | 登录成功 | 已注册 | 输入凭据 | 进入首页 | P0 |\n"
+        )
+        parsed = self.viewset._parse_test_cases_content(content)
+        self.assertEqual(len(parsed), 1)
+        self.assertNotIn('design_method', parsed[0])
+
+    def test_parse_text_with_design_method_line(self):
+        content = (
+            "1. 登录功能\n"
+            "前置条件: 用户存在\n"
+            "测试步骤: 输入凭据\n"
+            "预期结果: 登录成功\n"
+            "设计方法: 等价类\n"
+        )
+        parsed = self.viewset._parse_test_cases_content(content)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]['design_method'], '等价类')

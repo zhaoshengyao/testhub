@@ -2545,6 +2545,11 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                 adopted_count = 0
                 with transaction.atomic():
                     for test_case in test_cases:
+                        # 2026-12-16 设计方法溯源 tags（等价类/边界值/场景法…）
+                        _dm = (test_case.get('design_method') or '').strip()
+                        _tags = ['AI生成', f'source:{task.task_id}']
+                        if _dm:
+                            _tags.append(f'design:{_dm[:30]}')
                         tc = TestCase.objects.create(
                             project=project,
                             author=task.created_by,
@@ -2556,7 +2561,7 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                             priority=map_priority(test_case.get('priority', '中')),
                             test_type='functional',
                             status='draft',
-                            tags=['AI生成', f'source:{task.task_id}']
+                            tags=_tags
                         )
                         # 写结构化步骤（从扁平 steps 文本拆分），与 batch_adopt 保持一致的模板
                         steps_text = test_case.get('steps', '')
@@ -2694,6 +2699,11 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
                 adopted_count = 0
                 for test_case in test_cases:
+                    # 2026-12-16 设计方法溯源 tags（等价类/边界值/场景法…）
+                    _dm = (test_case.get('design_method') or '').strip()
+                    _tags = ['AI生成', f'source:{task.task_id}']
+                    if _dm:
+                        _tags.append(f'design:{_dm[:30]}')
                     tc = TestCase.objects.create(
                         project=project,
                         author=task.created_by,
@@ -2705,7 +2715,7 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                         priority=map_priority(test_case.get('priority', '中')),
                         test_type='functional',
                         status='draft',
-                        tags=['AI生成', f'source:{task.task_id}']
+                        tags=_tags
                     )
                     # 写结构化步骤（从扁平 steps 文本拆分）
                     steps_text = test_case.get('steps', '')
@@ -2802,6 +2812,11 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
                 adopted_count = 0
                 for case_data in test_cases_data:
+                    # 2026-12-16 设计方法溯源 tags（等价类/边界值/场景法…）
+                    _dm = (case_data.get('design_method') or case_data.get('design') or '').strip()
+                    _tags = ['AI生成', f'source:{task.task_id}']
+                    if _dm:
+                        _tags.append(f'design:{_dm[:30]}')
                     tc = TestCase.objects.create(
                         project=project,
                         author=task.created_by,
@@ -2813,7 +2828,7 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                         priority=map_priority(case_data.get('priority', 'P2')),
                         test_type=case_data.get('test_type', 'functional'),
                         status=case_data.get('status', 'draft'),
-                        tags=['AI生成', f'source:{task.task_id}']
+                        tags=_tags
                     )
                     # 写结构化步骤
                     steps_text = case_data.get('steps', '')
@@ -3182,15 +3197,42 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
             return self._reconstruct_text_format(test_cases)
 
     def _reconstruct_table_format(self, test_cases):
-        """重构为表格格式"""
+        """重构为表格格式。
+
+        2026-12-16：任一用例带 design_method（第 9 列「设计方法」）时输出 9 列表格，
+        与 tester.md 新版提示词的输出格式对齐；其余情况维持原 8/7 列。
+        """
         content_lines = []
         content_lines.append("```markdown")
 
         # 检查是否有任何测试用例包含steps字段
         has_steps = any(
             test_case.get('steps') and test_case.get('steps') != '参考测试目标执行相应操作' for test_case in test_cases)
+        has_design_method = any((test_case.get('design_method') or '').strip() for test_case in test_cases)
 
-        if has_steps:
+        if has_steps and has_design_method:
+            # 9 列：带测试步骤 + 设计方法（2026-12-16 提示词改造输出格式）
+            content_lines.append(
+                "| 用例ID | 测试目标 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 测试类型 | 测试数据 | 设计方法 |")
+            content_lines.append("|--------|--------|--------|--------|--------|--------|--------|--------|--------|")
+
+            for test_case in test_cases:
+                case_id = test_case.get('caseId', '')
+                scenario = test_case.get('scenario', '')
+                precondition = test_case.get('precondition', '')
+                steps = test_case.get('steps', '参考测试目标执行相应操作')
+                expected = test_case.get('expected', '')
+                priority = test_case.get('priority', 'P2')
+                design_method = (test_case.get('design_method') or '').strip()
+
+                # 保持原有格式，将换行符转换为<br>
+                precondition = precondition.replace('\n', '<br>')
+                steps = steps.replace('\n', '<br>')
+                expected = expected.replace('\n', '<br>')
+
+                content_lines.append(
+                    f"| {case_id} | {scenario} | {precondition} | {steps} | {expected} | {priority} | 功能验证 | - | {design_method} |")
+        elif has_steps:
             # 包含测试步骤的表格格式
             content_lines.append(
                 "| 用例ID | 测试目标 | 前置条件 | 测试步骤 | 预期结果 | 优先级 | 测试类型 | 关联需求 |")
@@ -3211,6 +3253,25 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
 
                 content_lines.append(
                     f"| {case_id} | {scenario} | {precondition} | {steps} | {expected} | {priority} | 功能验证 | 需求1 |")
+        elif has_design_method:
+            # 无步骤但带设计方法：7+1 列
+            content_lines.append(
+                "| 用例ID | 测试目标 | 前置条件 | 预期结果 | 优先级 | 测试类型 | 关联需求 | 设计方法 |")
+            content_lines.append("|--------|--------|--------|--------|--------|--------|--------|--------|")
+
+            for test_case in test_cases:
+                case_id = test_case.get('caseId', '')
+                scenario = test_case.get('scenario', '')
+                precondition = test_case.get('precondition', '')
+                expected = test_case.get('expected', '')
+                priority = test_case.get('priority', 'P2')
+                design_method = (test_case.get('design_method') or '').strip()
+
+                precondition = precondition.replace('\n', '<br>')
+                expected = expected.replace('\n', '<br>')
+
+                content_lines.append(
+                    f"| {case_id} | {scenario} | {precondition} | {expected} | {priority} | 功能验证 | 需求1 | {design_method} |")
         else:
             # 原始格式（没有测试步骤列）
             content_lines.append("| 用例ID | 测试目标 | 前置条件 | 预期结果 | 优先级 | 测试类型 | 关联需求 |")

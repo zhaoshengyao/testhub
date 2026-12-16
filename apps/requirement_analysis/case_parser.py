@@ -84,6 +84,10 @@ def parse_table_format(content):
                 test_case['expected'] = value
             elif any(keyword in header for keyword in ['优先级', 'priority']):
                 test_case['priority'] = value
+            elif any(keyword in header for keyword in ['设计方法', '测试设计', 'design_method', 'design']):
+                # 2026-12-16 第 9 列「设计方法」（等价类/边界值/判定表/场景法/错误推测…），
+                # 供前端覆盖统计与用例库 tags 溯源。
+                test_case['design_method'] = value
 
         if test_case.get('scenario') or test_case.get('steps'):
             test_cases.append(test_case)
@@ -134,6 +138,8 @@ def parse_text_format(content):
                 current_case['expected'] = extract_field_value(line)
             elif '优先级' in line:
                 current_case['priority'] = extract_field_value(line)
+            elif '设计方法' in line or '测试设计' in line:
+                current_case['design_method'] = extract_field_value(line)
 
     if current_case:
         test_cases.append(current_case)

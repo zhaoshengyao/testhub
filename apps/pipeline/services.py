@@ -302,10 +302,16 @@ def _extract_business_model_from_snapshots_stage(run, task):
     ai_recognition 模式手上只有登录页初始内容，提不出真实业务规则（实测
     财务系统 14 条全是登录校验）。本阶段用快照的 title/按钮/导航链接补提，
     幂等键 `_snapshot_extracted`，失败只 warning 不阻断。
+
+    2026-12-16 追加竞品推断层：提取完成后依次跑
+    ① 系统画像（system_type/子域/实体 CRUD 映射）；
+    ② 画像命中域白名单时，推断同类系统惯例规则（IN-xxx，带 confidence 与
+    executable 分级）。两步失败都不阻断主流程。
     """
     from apps.requirement_analysis.business_model import (
         extract_business_model_from_snapshots, merge_business_models,
         build_snapshot_business_material,
+        infer_system_profile, infer_business_rules_from_profile,
     )
 
     existing = run.artifacts.get('business_model') or {}
@@ -326,6 +332,18 @@ def _extract_business_model_from_snapshots_stage(run, task):
                 snaps, task.writer_model_config, '页面快照业务语义',
             )
         )
+        # ── 2026-12-16 竞品推断层：画像 + 惯例规则（失败不阻断）──
+        profile = loop.run_until_complete(
+            infer_system_profile(snaps, task.writer_model_config))
+        inferred_rules = []
+        if profile:
+            model['system_profile'] = profile
+            if profile.get('infer_enabled'):
+                inferred_rules = loop.run_until_complete(
+                    infer_business_rules_from_profile(
+                        profile, snaps, task.writer_model_config))
+                if inferred_rules:
+                    model['inferred_rules'] = inferred_rules
     except Exception as exc:
         logger.warning('Stage 3.25 快照业务语义提取异常（跳过）: %s', exc)
         model = {}
@@ -337,10 +355,13 @@ def _extract_business_model_from_snapshots_stage(run, task):
     merged['_snapshot_extracted'] = True
     run.artifacts['business_model'] = merged
     run.save(update_fields=['artifacts'])
+    profile = merged.get('system_profile') or {}
     append_stage_log(
         run,
         f"快照业务语义提取：规则 {len(merged.get('business_rules', []))} 条、"
-        f"状态机 {len(merged.get('state_machines', []))} 个",
+        f"状态机 {len(merged.get('state_machines', []))} 个"
+        + (f"；系统画像 {profile.get('system_type')}（推断规则 "
+           f"{len(merged.get('inferred_rules', []))} 条）" if profile else ''),
         'info',
     )
     return merged
@@ -439,6 +460,10 @@ def _generate_business_cases_from_model(run, task):
         tags = ['business_deep'] + [f'rule:{r}' for r in matched_rules]
         if edges:
             tags.append('cross_page_candidate')
+        # 2026-12-16 设计方法溯源（等价类/边界值/场景法…），供报告覆盖统计
+        dm = (tc_data.get('design_method') or '').strip()
+        if dm:
+            tags.append(f'design:{dm[:30]}')
         tc = TestCase.objects.create(
             project=run.project,
             author=run.created_by,
@@ -488,6 +513,8 @@ def _adopt_to_testcases_with_steps(task, project, user):
 
     testcase_ids = []
     for tc_data in test_cases:
+        # 2026-12-16 设计方法溯源 tags（等价类/边界值/场景法…）
+        _dm = (tc_data.get('design_method') or '').strip()
         tc = TestCase.objects.create(
             project=project,
             author=user,
@@ -499,6 +526,7 @@ def _adopt_to_testcases_with_steps(task, project, user):
             priority=map_priority(tc_data.get('priority', '中')),
             test_type='functional',
             status='draft',
+            tags=[f'design:{_dm[:30]}'] if _dm else [],
         )
         # 写结构化步骤
         steps_text = tc_data.get('steps', '')
@@ -993,14 +1021,31 @@ _UI_CASE_SYSTEM_PROMPT = (
     "【单一】后台管理系统（SPA）页面快照，包含页面 URL、标题、可交互元素"
     "（按钮及其文本、输入框及其 placeholder、链接），以及【对话框表单】区块"
     "（点击『新增/新建/创建』按钮后弹窗里才出现的表单字段）。\n\n"
-    "请【仅为这一个页面】生成 3~5 条可直接落地的 UI 自动化测试用例，"
-    "必须覆盖该页面的核心业务操作：新增、查询、查看、编辑、删除。\n\n"
+    "请【仅为这一个页面】生成 6~8 条可直接落地的 UI 自动化测试用例，"
+    "按下面的 CRUD 矩阵抽样覆盖（该页面没有对应入口的类型跳过，不要硬造）：\n\n"
+    "【优先级与数量约定】priority 取值含义：\n"
+    "  - high（P0，无人值守跑批必跑）：新增 1 条完整正向、查询 1 条、编辑 1 条、删除 1 条。\n"
+    "  - medium（P1）：必填校验 1 条（必填字段留空提交）+ 边界输入 1 条（按字段类型取对抗数据）。\n"
+    "  - low（P2）：其余低频组合，宁缺毋滥。\n\n"
+    "【对抗性测试数据】fill 的 input_value 不再是『随便填个合理值』，按字段语义设计：\n"
+    "  - 正向用例：真实合理的业务数据（如项目名称『自动化测试项目』）；\n"
+    "  - 必填校验用例：目标必填字段留空（跳过该字段不 fill），其余字段正常填写；\n"
+    "  - 边界用例：手机号填 10 位数字、金额填负数（如 -100）、日期填 2024-02-30、"
+    "名称类填超长文本（30 个『测』字）、文本框填特殊字符 !@#￥%；\n"
+    "  - 每个对抗性步骤的 description 必须写明设计意图，"
+    "如『填写手机号字段为10位数字，验证格式校验』。\n\n"
+    "【校验类用例的断言约定】拦截提示的具体文案不可预知：assert_value 填宽泛关键词"
+    "（如『不能』『请输入』『失败』『错误』中最可能出现的一个）；"
+    "若无法判断，改用 waitFor 步骤等待提示/弹窗出现，不强断言具体文案。\n\n"
+    "【删除类用例的状态保护】若页面列表有状态列（如『已审批』『已禁用』『草稿』），"
+    "删除操作必须选『草稿』『新建』等可安全删除状态的数据行，"
+    "并在 description 里写明所选状态，如『删除一条草稿状态的记录』。\n\n"
     "★★★ 最高优先级铁律：每条用例必须是一个【完整、可执行的业务事务】，"
     "禁止停留在『点开弹窗→断言弹窗可见』这种无业务价值的浅用例。★★★\n\n"
     "各类用例的标准写法（步骤必须连贯成完整流）：\n"
     "1) 新增类（最重要，必须有完整填表）：\n"
     "   click 新增按钮 → waitFor 等待弹窗 → "
-    "fill 对话框里【每一个必填字段】到合理测试数据(引用对话框字段的 element_ref) → "
+    "fill 对话框里【每一个必填字段】(引用对话框字段的 element_ref) → "
     "click 保存/提交按钮 → waitFor 等待 → "
     "assert 成功提示（assert_type=textContains, assert_value='成功' 或 '新增成功'）"
     "或断言列表出现刚新增的数据。\n"
@@ -1012,10 +1057,13 @@ _UI_CASE_SYSTEM_PROMPT = (
     "assert 详情/弹窗可见，并尽量 assert 详情中含某已知文本。\n"
     "4) 编辑类：click 列表第一行【编辑】→ waitFor 弹窗 → fill 修改某字段 → click 保存 → waitFor → assert 成功。\n"
     "5) 删除类：click 列表第一行【删除】→ 若出现确认弹窗则 click 确认 → waitFor → "
-    "assert 成功提示或列表该项消失。\n\n"
+    "assert 成功提示或列表该项消失。\n"
+    "6) 校验类（medium）：按【对抗性测试数据】构造步骤，预期系统拦截并出现提示；"
+    "若系统未拦截（校验缺失），assert 会失败——这正是测试要暴露的问题。\n\n"
+    "【测试数据可清理】新增类用例的业务数据统一加前缀 AUTO_ 或『自动化测试』，便于事后清理。\n\n"
     "步骤 action_type 仅取枚举：click / fill / getText / waitFor / hover / scroll / "
     "screenshot / assert / wait / switchTab / keyPress。\n"
-    "   - fill 必须带 input_value（合理中文测试数据，如『自动化测试项目』『测试』）。\n"
+    "   - fill 必须带 input_value（按上面的对抗性数据规范构造）。\n"
     "   - assert 必须带 assert_type(textContains/textEquals/isVisible/exists/urlContains/urlEquals 之一)"
     " 与 assert_value。\n"
     "   - 涉及具体元素的步骤（click / fill / hover / getText / keyPress）【必须】带 'element_ref'（整数），"
@@ -1121,6 +1169,18 @@ def _build_ui_prompt_for_page(snap, max_elements=160):
                 bits.append(f'name={e["name"]}')
             if e.get('type'):
                 bits.append(f'type={e["type"]}')
+            # 2026-12-16 输入约束属性透传：LLM 据此设计边界值用例，
+            # 执行器据 maxlength/min 校验超限数据是否被前端拦截。
+            if e.get('maxlength'):
+                bits.append(f'maxlength={e["maxlength"]}')
+            if e.get('min') not in (None, ''):
+                bits.append(f'min={e["min"]}')
+            if e.get('max') not in (None, ''):
+                bits.append(f'max={e["max"]}')
+            if e.get('required'):
+                bits.append('required')
+            if e.get('readonly'):
+                bits.append('readonly')
             lines.append(f'    - [{seq}] 输入框：{e.get("placeholder", "")} ({" ".join(bits)}){loc_desc}')
         elif tag == 'link':
             lines.append(f'    - [{seq}] 链接：{e.get("text", "")} -> {e.get("href", "")}{loc_desc}')

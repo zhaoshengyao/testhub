@@ -336,14 +336,44 @@ def _source_case_for(flow, kind, key):
     return None
 
 
+def _inferred_ui_case_ids(flow):
+    """「推断规则(人工)」UI 用例 id 集合：case_map 反查源核心用例，tags 含 rule:IN- 前缀。
+
+    IN-xxx 来自竞品惯例推断（business_model.inferred_rules），confidence < 1，
+    其失败可能是推断本身不成立——不自动建缺陷，归入「待人工甄别」。
+    tags 落在核心用例（testcases.TestCase）上；UiTestCase 无 tags 字段，故走 case_map。
+    """
+    from apps.testcases.models import TestCase as CoreTestCase
+
+    case_map = (flow.artifacts or {}).get('case_map') or {}
+    pairs = []
+    for core_id, info in case_map.items():
+        ui_id = (info or {}).get('ui_case_id')
+        if str(core_id).isdigit() and ui_id:
+            pairs.append((int(core_id), int(ui_id)))
+    if not pairs:
+        return set()
+    inferred_core = set()
+    for cid, tags in CoreTestCase.objects.filter(
+            id__in=[c for c, _ in pairs]).values_list('id', 'tags'):
+        if any(str(t).startswith('rule:IN-') for t in (tags or [])):
+            inferred_core.add(cid)
+    return {ui for core, ui in pairs if core in inferred_core}
+
+
 def _collect_failed_items(flow, executions):
-    """收集失败明细：[{'kind','row','message','suite_request','source_case_id'}]。
+    """收集需要自动建账的失败项。
 
     UI 侧 executions 里的 id 是套件级 TestExecution，逐用例失败行要按
     ui_suite_id（重跑后随套件级联删除，天然不串批）反查 TestCaseExecution。
+
+    Returns: (failed, inferred_manual_count)——inferred_manual_count 为因
+    「推断规则(人工)」被跳过、待人工甄别的失败条数。
     """
     artifacts = flow.artifacts or {}
+    inferred_ids = _inferred_ui_case_ids(flow)
     failed = []
+    inferred_manual = 0
     for entry in executions:
         kind = entry.get('source', 'ui')
         if str(entry.get('status') or '').lower() == 'passed':
@@ -358,6 +388,9 @@ def _collect_failed_items(flow, executions):
             for row in rows:
                 if row.is_flaky:
                     continue  # flaky（重试通过）属环境抖动，不建缺陷账
+                if row.test_case_id in inferred_ids:
+                    inferred_manual += 1  # 推断规则(人工)失败：不建账，待人工甄别
+                    continue
                 message = (row.error_message or '') or f'用例执行状态: {row.status}'
                 failed.append({
                     'kind': 'ui', 'row': row, 'message': message, 'suite_request': None,
@@ -385,7 +418,7 @@ def _collect_failed_items(flow, executions):
                         _source_case_for(flow, 'api', suite_request.request_id)
                         if suite_request else None),
                 })
-    return failed
+    return failed, inferred_manual
 
 
 def _auto_create_defects(flow):
@@ -395,9 +428,16 @@ def _auto_create_defects(flow):
     executions = artifacts.get('executions') or _collect_execution_summaries(flow)
     if not executions:
         return
-    failed = _collect_failed_items(flow, executions)
+    failed, inferred_manual = _collect_failed_items(flow, executions)
     if not failed:
-        _log(flow, '自动建账：无失败项，跳过缺陷登记')
+        if inferred_manual:
+            # 全部失败均为推断规则(人工)类：无建账也要落 skipped 计数供报告展示
+            artifacts['inferred_manual_skipped'] = inferred_manual
+            flow.artifacts = artifacts
+            flow.save(update_fields=['artifacts'])
+        _log(flow, '自动建账：无失败项，跳过缺陷登记'
+                   + (f'（另有 {inferred_manual} 条推断规则(人工)类失败待人工甄别，未建账）'
+                      if inferred_manual else ''))
         return
 
     from apps.defects.models import Defect
@@ -453,10 +493,15 @@ def _auto_create_defects(flow):
     artifacts['defect_map'] = defect_map
     if truncated:
         artifacts['defect_truncated'] = truncated
+    if inferred_manual:
+        # 2026-12-16 推断规则(人工)类失败不建账，计数入 artifacts 供报告展示
+        artifacts['inferred_manual_skipped'] = inferred_manual
     flow.artifacts = artifacts
     flow.save(update_fields=['artifacts'])
     _log(flow, f'自动建账：登记 {len(defect_ids)} 条待确认缺陷'
-               + (f'（超出上限截断 {truncated} 项）' if truncated else ''))
+               + (f'（超出上限截断 {truncated} 项）' if truncated else '')
+               + (f'；另有 {inferred_manual} 条推断规则(人工)类失败待人工甄别，未建账'
+                  if inferred_manual else ''))
 
 
 # UI 失败用例错误分类规则：按 error_message 关键词归桶（顺序即优先级，
@@ -468,7 +513,8 @@ _FAILURE_CLASS_RULES = (
     ('timeout', ('Timeout', '超时', 'timed out', 'TimeoutError')),
 )
 
-_FAILURE_CLASS_ORDER = ('assertion', 'element_missing', 'llm', 'timeout', 'other')
+_FAILURE_CLASS_ORDER = ('assertion', 'element_missing', 'llm', 'timeout',
+                        'inferred_manual', 'other')
 
 
 def _classify_failure_message(message):
@@ -492,12 +538,20 @@ def _ui_flaky_count(flow):
 
 
 def _ui_failure_breakdown(flow):
-    """把 UI 执行的失败用例按错误关键词归类，用于报告失败分布展示。"""
+    """把 UI 执行的失败用例按错误关键词归类，用于报告失败分布展示。
+
+    2026-12-16 新增 inferred_manual 桶：源核心用例 tags 含 rule:IN-（竞品推断
+    规则生成，需人工甄别）的失败优先归入该桶，不再按错误关键词细分。
+    tags 在核心用例上（UiTestCase 无 tags 字段），经 case_map 反查。
+    """
     breakdown = {k: 0 for k in _FAILURE_CLASS_ORDER}
-    rows = _ui_case_executions_qs(flow).filter(
-        status__in=('failed', 'error')).only('error_message')
+    inferred_ids = _inferred_ui_case_ids(flow)
+    rows = _ui_case_executions_qs(flow).filter(status__in=('failed', 'error'))
     for row in rows:
-        breakdown[_classify_failure_message(row.error_message)] += 1
+        if row.test_case_id in inferred_ids:
+            breakdown['inferred_manual'] += 1
+        else:
+            breakdown[_classify_failure_message(row.error_message)] += 1
     return breakdown
 
 
@@ -1279,6 +1333,32 @@ def _stage_reporting_initial(flow):
     _log(flow, '初版报告已生成（version=1）')
 
 
+def _design_method_coverage(flow):
+    """设计方法覆盖统计：按 case_map 源用例的 tags 前缀 ``design:`` 聚合。
+
+    2026-12-16 配套提示词改造（tester.md 第 9 列「设计方法」→ 落库 tags）。
+    返回 {'total': N, 'methods': {方法名: 条数}, 'unlabeled': 未标注条数}；
+    无用例时返回 {}。
+    """
+    from apps.testcases.models import TestCase as CoreTestCase
+
+    case_map = (flow.artifacts or {}).get('case_map') or {}
+    case_ids = [int(k) for k in case_map.keys() if str(k).isdigit()]
+    if not case_ids:
+        return {}
+    methods = {}
+    unlabeled = 0
+    for tags in CoreTestCase.objects.filter(id__in=case_ids).values_list('tags', flat=True):
+        labels = {str(t)[7:].strip() for t in (tags or [])
+                  if str(t).startswith('design:') and str(t)[7:].strip()}
+        if labels:
+            for m in labels:
+                methods[m] = methods.get(m, 0) + 1
+        else:
+            unlabeled += 1
+    return {'total': len(case_ids), 'methods': methods, 'unlabeled': unlabeled}
+
+
 def generate_final_report(flow, user, comment=''):
     """B4：终版报告 v2 = v1 基础 + 缺陷确认统计 + 实时执行复核（幂等覆盖）。"""
     from apps.defects.models import Defect
@@ -1318,6 +1398,8 @@ def generate_final_report(flow, user, comment=''):
     executions = _collect_execution_summaries(flow)
     summary['executions'] = executions
     summary['failure_breakdown'] = _merge_failure_breakdown(executions)
+    summary['design_method_coverage'] = _design_method_coverage(flow)
+    summary['inferred_manual_skipped'] = artifacts.get('inferred_manual_skipped', 0)
 
     AutomationReport.objects.update_or_create(
         flow=flow, version=2,

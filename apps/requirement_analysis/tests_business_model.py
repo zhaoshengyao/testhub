@@ -181,3 +181,83 @@ class ExtractFailureTests(SimpleTestCase):
                    new=AsyncMock(side_effect=RuntimeError('gateway 403'))):
             out = asyncio.run(extract_business_model_from_text('需求文档内容', config))
         self.assertEqual(out['business_rules'], [])
+
+
+class InferredRulesTests(SimpleTestCase):
+    """2026-12-16 竞品推断层：域白名单开关、规则校验、模型合并与 prompt 注入。"""
+
+    def test_infer_enabled_by_system_type(self):
+        from apps.requirement_analysis.business_model import _infer_enabled
+
+        self.assertTrue(_infer_enabled('财务管理系统'))
+        self.assertTrue(_infer_enabled('Oracle ERP'))
+        self.assertTrue(_infer_enabled('CRM 客户关系管理'))
+        self.assertTrue(_infer_enabled('后台管理系统'))
+        self.assertFalse(_infer_enabled('斗地主游戏'))
+        self.assertFalse(_infer_enabled(''))
+        self.assertFalse(_infer_enabled(None))
+
+    def test_validate_inferred_rules_filters_bad_entries(self):
+        from apps.requirement_analysis.business_model import validate_inferred_rules
+
+        rules = validate_inferred_rules([
+            {'id': 'IN-001', 'description': '已审批合同不可删除', 'confidence': 0.8,
+             'based_on': '合同管理', 'rule_kind': 'state'},
+            {'id': 'IN-002', 'description': '必填校验', 'confidence': 0.9,
+             'based_on': '新增弹窗', 'rule_kind': 'page'},
+            {'description': '无 based_on 应被丢弃', 'confidence': 0.9, 'based_on': '', 'rule_kind': 'page'},
+            {'description': 'kind 非法应被丢弃', 'confidence': 0.9, 'based_on': 'X', 'rule_kind': 'weird'},
+            {'description': 'confidence 越界应被丢弃', 'confidence': 1.5, 'based_on': 'X', 'rule_kind': 'page'},
+            'not-a-dict',
+        ])
+        self.assertEqual(len(rules), 2)
+        self.assertEqual(rules[0]['executable'], 'manual')
+        self.assertEqual(rules[1]['executable'], 'page')
+        self.assertEqual(rules[1]['id'], 'IN-002')
+
+    def test_merge_keeps_system_profile(self):
+        m1 = {'entities': [], 'business_rules': [], 'state_machines': [], 'page_graph': [], 'pages': []}
+        m2 = {'entities': [], 'business_rules': [], 'state_machines': [], 'page_graph': [], 'pages': [],
+              'system_profile': {'system_type': '财务管理系统', 'confidence': 0.9},
+              'inferred_rules': [{'id': 'IN-001', 'description': 'x', 'confidence': 0.8,
+                                  'based_on': '合同', 'rule_kind': 'state', 'executable': 'manual'}]}
+        merged = merge_business_models(m1, m2)
+        self.assertEqual(merged['system_profile']['system_type'], '财务管理系统')
+        self.assertEqual(len(merged['inferred_rules']), 1)
+
+    def test_prompt_text_includes_inferred_rules(self):
+        model = {
+            'business_rules': [],
+            'state_machines': [],
+            'system_profile': {'system_type': '财务管理系统', 'confidence': 0.9},
+            'inferred_rules': [{'id': 'IN-001', 'description': '有下游的凭证不可删除',
+                                'confidence': 0.8, 'based_on': '凭证管理',
+                                'rule_kind': 'state', 'executable': 'manual'}],
+        }
+        text = format_business_model_for_prompt(model)
+        self.assertIn('财务管理系统', text)
+        self.assertIn('IN-001', text)
+        self.assertIn('有下游的凭证不可删除', text)
+
+    def test_infer_rules_skips_llm_when_domain_disabled(self):
+        from apps.requirement_analysis.business_model import infer_business_rules_from_profile
+
+        config = SimpleNamespace(model_name='x', api_key='x', base_url='http://x/v1',
+                                 max_tokens=100, temperature=0, top_p=1)
+        profile = {'system_type': '斗地主游戏', 'infer_enabled': False,
+                   'page_entities': [{'page_id': '/p', 'entity': '牌局', 'crud_entries': []}]}
+        with patch('apps.requirement_analysis.models.AIModelService.call_openai_compatible_api',
+                   new=AsyncMock(side_effect=AssertionError('域白名单未命中时不应调用 LLM'))):
+            rules = asyncio.run(infer_business_rules_from_profile(profile, [], config))
+        self.assertEqual(rules, [])
+
+    def test_infer_failure_returns_empty_not_raises(self):
+        from apps.requirement_analysis.business_model import infer_business_rules_from_profile
+
+        config = SimpleNamespace(model_name='x', api_key='x', base_url='http://127.0.0.1:1/v1',
+                                 max_tokens=100, temperature=0, top_p=1)
+        profile = {'system_type': '财务管理系统', 'infer_enabled': True, 'page_entities': []}
+        with patch('apps.requirement_analysis.models.AIModelService.call_openai_compatible_api',
+                   new=AsyncMock(side_effect=RuntimeError('gateway 403'))):
+            rules = asyncio.run(infer_business_rules_from_profile(profile, [], config))
+        self.assertEqual(rules, [])
