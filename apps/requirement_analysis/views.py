@@ -1672,8 +1672,12 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                                             # AI识别模式：先访问页面并分析内容
                                             logger.info(f"任务 {task.task_id} 开始访问页面: {task.target_url}")
                                             from .services import AIService
+                                            from apps.ui_automation.element_persist import persist_page_elements
                                             analysis_result = loop.run_until_complete(
-                                                AIService.access_and_analyze_page(task.target_url, task.ai_instruction)
+                                                AIService.access_and_analyze_page(
+                                                    task.target_url, task.ai_instruction,
+                                                    project=task.project, user=task.created_by,
+                                                )
                                             )
                                             page_content = analysis_result.get('page_content', '')
                                             if not page_content:
@@ -1682,6 +1686,17 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                                                 task.error_message = f"页面访问失败: {analysis_result.get('analysis_summary', '未知错误')}"
                                                 task.save()
                                                 return
+                                            # 2026-12-16：沉淀页面元素到项目元素库，
+                                            # 编排时无需再走流水线探索（免重复爬站）。
+                                            try:
+                                                persist_stats = persist_page_elements(
+                                                    task.project, task.created_by,
+                                                    analysis_result.get('page_elements') or [],
+                                                    source_label='AI页面识别')
+                                                logger.info(f"任务 {task.task_id} 元素沉淀: {persist_stats}")
+                                            except Exception as persist_err:
+                                                # 沉淀失败不影响用例生成主流程
+                                                logger.warning(f"任务 {task.task_id} 元素沉淀失败: {persist_err}")
                                             logger.info(f"任务 {task.task_id} 页面访问成功，开始生成测试用例")
                                             # 基于页面内容生成测试用例
                                             generated_cases = loop.run_until_complete(
@@ -1875,8 +1890,12 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                                             # AI识别模式：先访问页面并分析内容
                                             logger.info(f"任务 {task.task_id} 开始访问页面: {task.target_url}")
                                             from .services import AIService
+                                            from apps.ui_automation.element_persist import persist_page_elements
                                             analysis_result = loop.run_until_complete(
-                                                AIService.access_and_analyze_page(task.target_url, task.ai_instruction)
+                                                AIService.access_and_analyze_page(
+                                                    task.target_url, task.ai_instruction,
+                                                    project=task.project, user=task.created_by,
+                                                )
                                             )
                                             page_content = analysis_result.get('page_content', '')
                                             if not page_content:
@@ -1885,6 +1904,17 @@ class TestCaseGenerationTaskViewSet(viewsets.ModelViewSet):
                                                 task.error_message = f"页面访问失败: {analysis_result.get('analysis_summary', '未知错误')}"
                                                 task.save()
                                                 return
+                                            # 2026-12-16：沉淀页面元素到项目元素库，
+                                            # 编排时无需再走流水线探索（免重复爬站）。
+                                            try:
+                                                persist_stats = persist_page_elements(
+                                                    task.project, task.created_by,
+                                                    analysis_result.get('page_elements') or [],
+                                                    source_label='AI页面识别')
+                                                logger.info(f"任务 {task.task_id} 元素沉淀: {persist_stats}")
+                                            except Exception as persist_err:
+                                                # 沉淀失败不影响用例生成主流程
+                                                logger.warning(f"任务 {task.task_id} 元素沉淀失败: {persist_err}")
                                             logger.info(f"任务 {task.task_id} 页面访问成功，开始生成测试用例")
                                             # 基于页面内容生成测试用例
                                             generated_cases = loop.run_until_complete(

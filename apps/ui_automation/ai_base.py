@@ -1083,6 +1083,42 @@ async def capture_page_text(agent_instance) -> dict | None:
         return None
 
 
+async def capture_interactive_elements(agent_instance) -> dict | None:
+    """从 browser-use agent 当前页面采集可交互元素快照（2026-12-16）。
+
+    背景：AI 页面识别（ai_recognition）链路的 Agent 访问了目标系统页面，
+    但只采集正文文本——可交互元素被丢弃，导致该链路生成的用例在自动化
+    编排时项目元素库为空，被迫再走一遍流水线探索（重复劳动）。
+
+    复用 site_explorer.capture_page_snapshot_js（纯 page.evaluate，兼容
+    browser-use Page），与 AI 探索链路产出同构的元素快照（含 index+locator）。
+    采集纯 DOM 读，不点击任何东西，不影响 Agent 正在进行的操作；
+    任何异常返回 None，不影响主流程（与 capture_page_text 同等克制）。
+    """
+    try:
+        from .site_explorer import capture_page_snapshot_js
+
+        session = getattr(agent_instance, 'browser_session', None)
+        if session is None:
+            return None
+        page = await session.get_current_page()
+        if page is None:
+            return None
+        snapshot = await capture_page_snapshot_js(page)
+        elements = snapshot.get('elements') or []
+        if not elements:
+            return None
+        return {
+            'url': snapshot.get('url') or '',
+            'page_id': snapshot.get('page_id') or '',
+            'title': snapshot.get('title') or '',
+            'elements': elements,
+        }
+    except Exception as e:
+        logger.debug(f"capture_interactive_elements 跳过本步: {e}")
+        return None
+
+
 class BaseBrowserAgent:
     def __init__(self, execution_mode='text', enable_gif=True, case_name=None):
         self.execution_mode = 'text'
@@ -1092,6 +1128,9 @@ class BaseBrowserAgent:
         # [{'url','title','text'}]，供 extract_structured_page_content 优先使用。
         # 初始化在 __init__ 而不是 run_task，是为了让测试替身/子类也能读到空列表。
         self.page_texts = []
+        # 2026-12-16：AI 页面识别链路逐步采集的可交互元素快照
+        # [{'url','page_id','title','elements':[...]}]，供编排元素库沉淀。
+        self.page_elements = []
 
         # Load Config from DB
         from apps.requirement_analysis.models import AIModelConfig
@@ -1391,12 +1430,13 @@ class BaseBrowserAgent:
         )
 
     async def run_task(self, task_description: str, planned_tasks=None, callback=None, should_stop=None,
-                       collect_page_text=False):
+                       collect_page_text=False, collect_elements=False):
         # Cleanup potential zombie processes before starting
         self._cleanup_zombie_chrome()
 
         # 批次5：采集开关按次重置，避免同一实例多次 run_task 累积旧页面
         self.page_texts = []
+        self.page_elements = []
 
         try:
             loop = asyncio.get_running_loop()
@@ -1502,6 +1542,14 @@ class BaseBrowserAgent:
                 captured = await capture_page_text(agent_instance)
                 if captured:
                     self.page_texts.append(captured)
+
+            # 2026-12-16：AI 页面识别链路顺手采集可交互元素（按 URL 去重，同页只采一次）。
+            # 采集在 should_stop raise 之前，与 page_text 同等时机。
+            if collect_elements:
+                captured_el = await capture_interactive_elements(agent_instance)
+                if captured_el and not any(
+                        p.get('url') == captured_el.get('url') for p in self.page_elements):
+                    self.page_elements.append(captured_el)
 
             if should_stop:
                 do_stop = await should_stop() if asyncio.iscoroutinefunction(should_stop) else should_stop()
@@ -1659,7 +1707,7 @@ class BaseBrowserAgent:
         }
 
     async def run_full_process(self, task_description: str, analysis_callback=None, step_callback=None,
-                               should_stop=None, collect_page_text=False):
+                               should_stop=None, collect_page_text=False, collect_elements=False):
         planned_tasks = await self.analyze_task(task_description)
         if analysis_callback:
             if asyncio.iscoroutinefunction(analysis_callback):
@@ -1668,4 +1716,4 @@ class BaseBrowserAgent:
                 analysis_callback(planned_tasks)
 
         return await self.run_task(task_description, planned_tasks, step_callback, should_stop,
-                                  collect_page_text=collect_page_text)
+                                  collect_page_text=collect_page_text, collect_elements=collect_elements)

@@ -160,16 +160,18 @@ def extract_structured_page_content(history, page_texts=None) -> Dict:
     return result
 
 
-def run_full_process_sync(task_description: str, analysis_callback=None, step_callback=None, should_stop=None, execution_mode='text', enable_gif=True, case_name=None, return_structured=False, collect_page_text=False):
+def run_full_process_sync(task_description: str, analysis_callback=None, step_callback=None, should_stop=None, execution_mode='text', enable_gif=True, case_name=None, return_structured=False, collect_page_text=False, collect_elements=False):
     logger.info(f"DEBUG: Entering run_full_process_sync with execution_mode=text, enable_gif={enable_gif}")
 
     agent = BrowserAgent(execution_mode='text', enable_gif=enable_gif, case_name=case_name)
 
     logger.info(f"DEBUG: Agent created successfully ({type(agent).__name__}), starting asyncio.run")
-    history = asyncio.run(agent.run_full_process(task_description, analysis_callback, step_callback, should_stop, collect_page_text=collect_page_text))
+    history = asyncio.run(agent.run_full_process(task_description, analysis_callback, step_callback, should_stop, collect_page_text=collect_page_text, collect_elements=collect_elements))
 
     if return_structured:
         structured = extract_structured_page_content(history, page_texts=getattr(agent, 'page_texts', None))
+        # 2026-12-16：AI 页面识别链路顺手采集的可交互元素快照（编排元素库沉淀用）
+        structured['page_elements'] = getattr(agent, 'page_elements', [])
         structured['history'] = history  # 保留原始对象，供调用方兜底
         return structured
     return history

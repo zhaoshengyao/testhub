@@ -127,6 +127,7 @@ class AIService:
     @staticmethod
     async def access_and_analyze_page(
         url: str, instruction: str, credentials: dict | None = None,
+        project=None, user=None,
     ) -> Dict[str, Any]:
         """
         访问页面并分析内容
@@ -185,6 +186,9 @@ class AIService:
                     should_stop=lambda: time.monotonic() >= deadline,
                     return_structured=True,
                     collect_page_text=True,  # 批次5：确定性采集 DOM 正文
+                    # 2026-12-16：顺手采集可交互元素（编排元素库沉淀，免重走流水线探索）。
+                    # 仅在调用方给出 project+user 时开启（入库需要归属）。
+                    collect_elements=bool(project is not None and user is not None),
                 )
 
             # 使用线程池执行器来运行同步/异步混合操作
@@ -243,7 +247,10 @@ class AIService:
                 'url': url,
                 'instruction': instruction,
                 'page_content': page_content,
-                'analysis_summary': analysis_summary
+                'analysis_summary': analysis_summary,
+                # 2026-12-16：Agent 逐步采集的可交互元素快照（编排元素库沉淀用）
+                'page_elements': (result.get('page_elements') or [])
+                                 if isinstance(result, dict) else [],
             }
             
             return analysis_result
@@ -256,7 +263,8 @@ class AIService:
                 'url': url,
                 'instruction': instruction,
                 'page_content': '',
-                'analysis_summary': f"访问页面失败: {str(e)}"
+                'analysis_summary': f"访问页面失败: {str(e)}",
+                'page_elements': [],
             }
     
     @staticmethod
