@@ -156,31 +156,23 @@ class AIService:
                 "\n采集要求：每个业务页面到达后，如需记录页面内容请调用 extract_content 输出页面正文；"
                 "重点浏览菜单、列表、表单、详情与状态流转页面。"
             )
-            # 2026-11-23：注入登录凭据。凭据只存在于内存中拼进 agent 任务描述，
-            # 不写日志、不落产物（analysis_result 仅回 instruction 原值，不含 task_description）。
-            # 语义与浏览器探索阶段一致：先完成登录，再分析登录后的业务页面。
-            creds = credentials or {}
-            if creds.get('account') or creds.get('password'):
-                task_description += (
-                    "\n\n【站点登录凭据】目标站点需要先登录才能看到业务页面。"
-                    f"登录账号：{creds.get('account', '')}；登录密码：{creds.get('password', '')}。"
-                    "请先用以上凭据完成登录；若跳转登录页，定位账号/密码输入框填入并提交，"
-                    "登录成功后继续访问系统内部的业务页面（菜单、列表、表单、详情、状态流转），"
-                    "再基于登录后的真实业务页面内容做分析。"
-                    "不要只分析登录表单本身，不要把凭据写入任何输出文件或用例正文。"
-                )
-            
-            def run_browser_agent():
-                """在线程池中运行浏览器代理"""
+            # 2026-12-17：凭据注入统一移入 _build_task()（覆盖校验补探索轮复用同一逻辑），
+            # 语义不变：凭据只存在于内存中拼进 agent 任务描述，不写日志、不落产物。
+
+            def run_browser_agent(task_desc, budget_seconds):
+                """在线程池中运行浏览器代理
+
+                2026-12-17：参数化任务描述与预算，供覆盖校验后的补探索轮复用。
+                """
                 # 时钟从线程真正启动时算起
-                deadline = time.monotonic() + BROWSER_EXPLORATION_TIME_BUDGET_SECONDS
+                deadline = time.monotonic() + budget_seconds
                 # 直接使用run_full_process_sync函数；
                 # should_stop 绑定同一预算：到点后代理在下一步边界抛 KeyboardInterrupt 自行退出，
                 # 使下方 executor.shutdown(wait=True) 有界（2026-10-13 修复）
                 # 2026-11-23：return_structured=True 让 agent 回传抽取的页面文本，
                 # 替代原先 str(history) 的动作日志（详见 ai_agent.extract_structured_page_content）
                 return run_full_process_sync(
-                    task_description,
+                    task_desc,
                     execution_mode='text',
                     enable_gif=False,
                     should_stop=lambda: time.monotonic() >= deadline,
@@ -191,6 +183,21 @@ class AIService:
                     collect_elements=bool(project is not None and user is not None),
                 )
 
+            def _build_task(desc):
+                """组装含凭据注入的完整任务描述（两轮共用）。"""
+                full = desc
+                c = credentials or {}
+                if c.get('account') or c.get('password'):
+                    full += (
+                        "\n\n【站点登录凭据】目标站点需要先登录才能看到业务页面。"
+                        f"登录账号：{c.get('account', '')}；登录密码：{c.get('password', '')}。"
+                        "请先用以上凭据完成登录；若跳转登录页，定位账号/密码输入框填入并提交，"
+                        "登录成功后继续访问系统内部的业务页面（菜单、列表、表单、详情、状态流转），"
+                        "再基于登录后的真实业务页面内容做分析。"
+                        "不要只分析登录表单本身，不要把凭据写入任何输出文件或用例正文。"
+                    )
+                return full
+
             # 使用线程池执行器来运行同步/异步混合操作
             loop = asyncio.get_running_loop()
             # 关键修复（2026-10-13）：弃用 with ThreadPoolExecutor()。
@@ -200,7 +207,70 @@ class AIService:
             # 最坏也只等多完一个在途 LLM 调用（受 llm_timeout=240 约束）。
             executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
             try:
-                result = await loop.run_in_executor(executor, run_browser_agent)
+                result = await loop.run_in_executor(
+                    executor, run_browser_agent, _build_task(task_description),
+                    BROWSER_EXPLORATION_TIME_BUDGET_SECONDS)
+
+                # ── 2026-12-17 页面覆盖硬校验（方案1）──
+                # Agent 偶发"登录后只逛 1-2 页就收工"（12-16 TASK_EE719203 只识别登录页
+                # +首页 → 生成仅 20 条用例）。识别页面数低于阈值时，带已访问清单补探索一轮。
+                min_pages = int(getattr(settings, 'AI_MIN_EXPLORED_PAGES', 6))
+
+                def _unique_urls(elems):
+                    urls = set()
+                    for snap in elems or []:
+                        u = (snap or {}).get('url') if isinstance(snap, dict) else None
+                        if u:
+                            urls.add(u)
+                    return urls
+
+                first_urls = _unique_urls(
+                    result.get('page_elements') if isinstance(result, dict) else None)
+                if first_urls and len(first_urls) < min_pages:
+                    logger.info(
+                        f"[页面覆盖校验] 第一轮仅识别 {len(first_urls)} 页"
+                        f"（阈值 {min_pages}），触发补探索一轮"
+                    )
+                    visited = '\n'.join(f'- {u}' for u in sorted(first_urls))
+                    extra_task = (
+                        f"{instruction}\n\n请访问以下URL并分析页面内容：{url}"
+                        f"\n\n【补探索任务】前一轮仅访问了以下 {len(first_urls)} 个页面：\n"
+                        f"{visited}\n覆盖不充分。请继续访问该系统中尚未访问的其他"
+                        "菜单/业务页面（导航栏、左侧菜单逐个点开），"
+                        f"至少再访问 {min_pages - len(first_urls) + 2} 个不同页面；"
+                        "每个新页面到达后调用 extract_content 输出页面正文。"
+                        "不要重复访问上面已列出的页面。"
+                    )
+                    extra_budget = int(getattr(
+                        settings, 'AI_EXTRA_EXPLORATION_BUDGET_SECONDS',
+                        BROWSER_EXPLORATION_TIME_BUDGET_SECONDS // 2))
+                    try:
+                        extra_result = await loop.run_in_executor(
+                            executor, run_browser_agent, _build_task(extra_task),
+                            extra_budget)
+                        if isinstance(extra_result, dict) and isinstance(result, dict):
+                            # 按 URL 去重合并两轮页面元素快照
+                            by_url = {}
+                            for snap in (result.get('page_elements') or []) + \
+                                        (extra_result.get('page_elements') or []):
+                                u = (snap or {}).get('url') if isinstance(snap, dict) else None
+                                if u and u not in by_url:
+                                    by_url[u] = snap
+                            merged_pages = list(by_url.values())
+                            merged_content = (
+                                (result.get('page_content') or '') + '\n\n'
+                                + (extra_result.get('page_content') or ''))
+                            result = dict(result)
+                            result['page_elements'] = merged_pages
+                            result['page_content'] = merged_content
+                            logger.info(
+                                f"[页面覆盖校验] 补探索完成：页面 "
+                                f"{len(first_urls)} → {len(merged_urls) if (merged_urls := _unique_urls(merged_pages)) else len(merged_pages)}，"
+                                f"正文合并后 {len(merged_content)} 字符"
+                            )
+                    except Exception as extra_err:
+                        # 补探索失败不致命：沿用第一轮结果继续生成
+                        logger.warning(f"[页面覆盖校验] 补探索失败，沿用第一轮结果: {extra_err}")
             finally:
                 executor.shutdown(wait=True)
             
